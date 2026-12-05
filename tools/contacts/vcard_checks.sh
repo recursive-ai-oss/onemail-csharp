@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# vCard checks on the worker: the typed view against vobject and FolkerKinzel.VCards, over the fetched corpus, the generated vCards and the
+# vCard checks on the Linux test machine: the typed view against vobject and FolkerKinzel.VCards, over the fetched corpus, the generated vCards and the
 # vCards the contact conversion produces; and the byte-identical round trip of the untouched files.
 #   vcard_checks.sh            needs the corpora (tools/calendar/corpus.py fetch) and run.sh's export stage first
 # State goes under $WORK (default ~/onemail/work). Prints one summary block per root.

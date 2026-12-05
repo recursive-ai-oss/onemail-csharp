@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Builds the PST writer's test tools on the worker (Checked, so the unsafe decoders assert their bounds) and runs the PST writer tests and
+# Builds the PST writer's test tools (Checked, so the unsafe decoders assert their bounds) and runs the PST writer tests and
 # the write-check over the corpora in ~/onemail/corpus. Output goes to <out>/report.txt.
 #
-#   bash tools/pst/worker-check.sh <out-dir>
+#   bash tools/pst/corpus-check.sh <out-dir>
 set -u
 out="${1:?out dir}"; mkdir -p "$out"
 export PATH=~/dotnet10:$PATH DOTNET_ROOT=~/dotnet10 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 MSBUILDDISABLENODEREUSE=1

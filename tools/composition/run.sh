@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The composition checks on the worker. Stages (default: all):
+# The composition checks on the Linux test machine. Stages (default: all):
 #   build     publishes CompositionTool and the oracle drivers into $W/bin
 #   sweep     replies, reply-alls and both forwards of the corpus samples: in-process checks, counts per format
 #   oracles   parses what the sweep wrote with MimeKit, Python email and Go net/mail and compares headers and recipients with it

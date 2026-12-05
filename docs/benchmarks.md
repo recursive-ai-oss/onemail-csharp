@@ -18,14 +18,14 @@ Rows re-run for 1.0 are on commit be1a504 (the frozen tree); rows marked **reuse
 | ICS build-write | Ical.Net 5.2.3 | 0.123 / 0.163 | 0.153 / 0.248 | **reused** 2026-11-01, 9ec14a0 | pass |
 | ICS edit-write | Ical.Net 5.2.3 | 0.040 / 0.058 | 0.040 / 0.074 | **reused** 2026-11-01, 9ec14a0 | pass |
 | Recurrence expansion | Ical.Net 5.2.3 | 0.274 / 0.470 | 0.334 / 0.589 | **reused** 2026-11-01, 9ec14a0 | pass |
-| IMAP fetch, SMTP send | MailKit 4.18.2 | 0.92 / 1.03 (smtp-small) | not gated (servers run on the worker only) | **reused** 2026-11-04, 3b51281; `git log 6ebb90f..be1a504 -- src/OneMail.Client` is empty | pass |
+| IMAP fetch, SMTP send | MailKit 4.18.2 | 0.92 / 1.03 (smtp-small) | not gated (the test servers run on the x64 machine only) | **reused** 2026-11-04, 3b51281; `git log 6ebb90f..be1a504 -- src/OneMail.Client` is empty | pass |
 | PST builder, in-place writing | none | reported only | reported only | 2026-11-05, be1a504 | n/a |
 
 No re-run row is over 1.25 and no geomean is over 1.0. Two non-gating notes: the PST row `PstRow cfreds-ost` has no arm64 value (the Mac has no copy of that
 corpus file), and the MIME build row allocates about 1 MB per message against MimeKit's 37 KB while running 6.7x faster (allocations per message are reported, not gated).
 On the MIME rows most of the peak-working-set columns is the runtime's own allocation budget.
 
-**Recurrence and ICS parse after the scan-limit fix (indicative, `wq` heavy, 4 cores, load 3-8).** The reused recurrence and ICS parse rows were re-measured on the tree before the fix and after it, each side twice (base, new, then new, base), medians in ns: ICS parse invite 4,119 / 4,024 (before / after), holidays 967,274 / 979,681; recurrence daily UTC 527,418 / 529,347, weekly floating 243,820 / 236,640, monthly New York 172,643 / 171,139, yearly Berlin 42,455 / 42,268, daily New York 10.11 M / 10.11 M. The largest change is +1.3% (holidays), the geometric mean of the after/before ratios 0.993: within noise, so the dated rows above stand. The 50k-event ICS row was not re-run.
+**Recurrence and ICS parse after the scan-limit fix (indicative, a 4-core run on a shared machine, load 3-8).** The reused recurrence and ICS parse rows were re-measured on the tree before the fix and after it, each side twice (base, new, then new, base), medians in ns: ICS parse invite 4,119 / 4,024 (before / after), holidays 967,274 / 979,681; recurrence daily UTC 527,418 / 529,347, weekly floating 243,820 / 236,640, monthly New York 172,643 / 171,139, yearly Berlin 42,455 / 42,268, daily New York 10.11 M / 10.11 M. The largest change is +1.3% (holidays), the geometric mean of the after/before ratios 0.993: within noise, so the dated rows above stand. The 50k-event ICS row was not re-run.
 
 ## 1.0 re-run, 2026-11-05, commit be1a504
 
@@ -92,18 +92,18 @@ peak resident set 4-9 MiB for the small files, 47 MiB (10k) and 206 MiB (50k).
 
 ### PST builder and in-place writing (reported only)
 
-`PstOracle pstgen` through `PstBuilder` (messages of about 2.5 KB with two recipients), x64, one process per size, in the exclusive bench job. Peak resident set, elapsed:
+`PstOracle pstgen` through `PstBuilder` (messages of about 2.5 KB with two recipients), x64, one process per size, in the exclusive run. Peak resident set, elapsed:
 
-| Messages | Folders | File | Peak RSS | Elapsed, bench job | Elapsed, same run in the 4-core heavy job |
+| Messages | Folders | File | Peak RSS | Elapsed, exclusive run | Elapsed, same run on 4 cores of a shared machine |
 |---|---|---|---|---|---|
 | 10,000 | 10 | 37 MiB | 105 MiB | 0.83 s | 1.07 s |
 | 100,000 | 10 | 377 MiB | 114 MiB | 2.80 s | 3.69 s |
 | 1,000,000 | 10 | 3,766 MiB | 121 MiB | 17.4 s | 24.9 s |
 | 600,000 | 1 | 2,260 MiB | 129 MiB | 11.4 s | 15.1 s |
 
-The resident set stops growing at about 110-120 MiB from 40,000 messages on: the working set is constant in the store size (the heavy job's peaks, 105 to 127 MiB, agree).
+The resident set stops growing at about 110-120 MiB from 40,000 messages on: the working set is constant in the store size (the shared run's peaks, 105 to 127 MiB, agree).
 
-In-place commit of a big folder's table (`tools/pst/tables-bench.sh`, one run each; indicative: a `wq` heavy 4-core job beside other work, load 14-18, because the bench-class attempt waited behind the queue for over 2.5 hours and was cancelled). Commit ms / MiB written, `rewrite` against `incremental`:
+In-place commit of a big folder's table (`tools/pst/tables-bench.sh`, one run each; indicative: a 4-core run on a shared machine beside other work, load 14-18; no exclusive run was made). Commit ms / MiB written, `rewrite` against `incremental`:
 
 | Rows | Change | rewrite | incremental |
 |---|---|---|---|
@@ -121,16 +121,16 @@ These agree with the earlier row-by-row run in the PST in-place section below (1
 | CPU | AMD Ryzen 9 7950X3D, 32 logical cores, AVX-512 | Apple M2, 8 cores |
 | Runtime, SDK | .NET 10.0.14, SDK 10.0.403 | .NET 10.0.14, SDK 10.0.403 |
 | Commit | be1a504 | be1a504 |
-| Jobs, `wq` class bench | g1 004130 (MIME parse/headers/bodies, 08:45 to 09:00 UTC), g2 004131 (MIME write/build/mbox + Rust native, 09:03 to 09:11), g3 004132 (PST/OST, 09:12 to 09:23), g4 004133 (MSG/TNEF + pffexport, 09:23 to 09:37), g5 004134 (PST builder, about 09:40) | g1 (05:34 to 05:48 UTC, remote job 60xqxa23), g2 (05:48 to 05:56, job hai0uejt), g3 (05:56 to 06:05, job 2ien9n3s), g4 (06:05 to 06:17, job fjd5gts6) |
-| Bench-class run time | 15 + 8 + 11 + 14 + 1 = 49 min | 14.4 + 7.3 + 9.0 + 11.9 = 42.6 min |
+| Exclusive runs | g1 (MIME parse/headers/bodies, 08:45 to 09:00 UTC), g2 (MIME write/build/mbox + Rust native, 09:03 to 09:11), g3 (PST/OST, 09:12 to 09:23), g4 (MSG/TNEF + pffexport, 09:23 to 09:37), g5 (PST builder, about 09:40) | g1 (05:34 to 05:48 UTC), g2 (05:48 to 05:56), g3 (05:56 to 06:05), g4 (06:05 to 06:17) |
+| Exclusive run time | 15 + 8 + 11 + 14 + 1 = 49 min | 14.4 + 7.3 + 9.0 + 11.9 = 42.6 min |
 | Load before, 1/5/15 min | 3.32 / 3.68 / 6.60; 2.05 / 2.64 / 4.05; 2.33 / 2.91 / 3.72; 2.30 / 2.80 / 3.35; 1.87 / 2.93 / 3.32 | 2.13 / 2.34 / 2.55; 2.02 / 2.19 / 2.39; 2.20 / 2.22 / 2.34; 2.14 / 2.33 / 2.39 |
 | Load during (1 min, every 2 min) | 2.4 to 4.0 | 1.9 to 3.0 |
 | Load after | 3.19 / 3.13 / 4.49; 2.78 / 3.12 / 3.84; 2.54 / 2.86 / 3.38; 3.50 / 3.31 / 3.44 (g4 timed rows) | 2.02 / 2.19 / 2.39; 2.20 / 2.22 / 2.34; 2.14 / 2.33 / 2.39; 2.29 / 2.38 / 2.48 |
-| Non-timing stages (peak, curve, equal work, allocation columns) | heavy `wq` 004087, 4 cores | heavy `wq` 000659, 4 cores |
+| Non-timing stages (peak, curve, equal work, allocation columns) | 4 cores, shared machine | 4 cores, shared machine |
 
-The worker's baseline load of 2 to 4 is the machine's background (other users' sessions); the queue starts a bench-class job only when no heavy or bench job runs, and its settle check
-read 5% CPU busy before g5. No group overlapped other queued work, so none was re-run. MimeKit 4.18.2, MsgReader 6.2.0, XstReader.Api 1.0.6, BenchmarkDotNet 0.15.8. Raw `report.tsv`,
-`peak.tsv`, `curve.tsv`, `verify.tsv`, `native.tsv`, `pffexport.tsv` and `machine.txt` per group are in the job directories on each machine and in the build's results directory.
+The x64 machine's baseline load of 2 to 4 is its background (other users' sessions); each exclusive run started only once no other heavy work was running, and the machine
+read 5% CPU busy before g5. No group overlapped other work, so none was re-run. MimeKit 4.18.2, MsgReader 6.2.0, XstReader.Api 1.0.6, BenchmarkDotNet 0.15.8. Raw `report.tsv`,
+`peak.tsv`, `curve.tsv`, `verify.tsv`, `native.tsv`, `pffexport.tsv` and `machine.txt` per group were kept with the run results.
 
 # Benchmarks: MIME rows
 
@@ -175,7 +175,7 @@ Things that make the rows differ in kind, not only speed:
 ## Results, 2026-11-04 (publishable)
 
 Medians in ns per operation (per message for mbox); B/op is bytes allocated per operation. Ratio is OneMail / MimeKit. Two filtered
-bench-class groups per machine: parse, headers and bodies; then write, build and mbox. Peak working set (x64, one process per side,
+exclusive groups per machine: parse, headers and bodies; then write, build and mbox. Peak working set (x64, one process per side,
 `peak.tsv`, KiB) is in the last column as ours / MimeKit.
 
 | Row | Input | OneMail x64 | MimeKit x64 | ratio x64 | ratio arm64 | B/op ours | B/op MimeKit | peak ours / MimeKit |
@@ -204,13 +204,13 @@ Arm64 peak working set is not measured: the memory helper reads Linux's `/proc`,
 are the same as x64's. OneMail allocates more than MimeKit only in `build`, which base64-encodes the attachment when the content is set
 (MimeKit encodes while writing).
 
-**Tuning (before / after, same machine and job type, x64, indicative heavy-class runs with 4 cores):** `TransferEncoder.Base64` encoded
+**Tuning (before / after, same machine and job type, x64, indicative 4-core runs on a shared machine):** `TransferEncoder.Base64` encoded
 per 57-byte line and copied the result; it now encodes once and spreads the 76-character lines in place. `build`: 750,527 ns and
-4,112,670 B before (ratio 0.777), 444,552 ns and 2,744,093 B after (0.447). The bench-class row above is 371,640 ns.
+4,112,670 B before (ratio 0.777), 444,552 ns and 2,744,093 B after (0.447). The exclusive-run row above is 371,640 ns.
 
 **Native reference (not gating, target <= 1.5x), x64.** Rust `mail-parser` 1.0.1 and `mail-builder` 2.0.1 from crates.io (released
 crates, built with cargo, documented API only; `bench/native/mimeparse`), same four inputs, median of seven timed batches in one
-process. Ratio is OneMail's bench-class median / native median (the two were not measured at the same instant):
+process. Ratio is OneMail's exclusive-run median / native median (the two were not measured at the same instant):
 
 | Row | enron-2k | enron-20k | dovecot-multipart | generated 6 MB |
 |---|---:|---:|---:|---:|
@@ -229,9 +229,9 @@ and the build row are the gaps to native. None gates. GMime has no distribution 
 
 The native Rust references (above) were 23.6x ahead on decoding the 6 MB message's bodies, 1.8x to 3.4x on decoded headers, 7.4x on building a
 message with a 1 MB attachment, and 1.3x to 1.9x on parse. This round of tuning changed the MIME hot paths only; parse results, defects and written
-bytes are unchanged (below). All numbers are indicative: one launch of ten iterations per row, run as ordinary (not bench-class) jobs on the same
+bytes are unchanged (below). All numbers are indicative: one launch of ten iterations per row, run as ordinary shared (not exclusive) runs on the same
 x64 machine (AMD Ryzen 9 7950X3D, 32 cores, .NET 10.0.403, BenchmarkDotNet 0.15.8, MimeKit 4.18.2), the "before" tree and the "after" tree one after
-the other in one job. The machine was shared with other work (load average 13 at the start, 6.6 in the middle and 15 at the end of the job), so
+the other in one run. The machine was shared with other work (load average 13 at the start, 6.6 in the middle and 15 at the end of the run), so
 absolute times move by tens of percent between runs; the ratios between rows and the allocation figures are the reliable part. The native column is the
 median of the earlier native run, not measured at the same instant.
 
@@ -286,7 +286,7 @@ The next round added body APIs that avoid copies (`TryGetDecodedContentMemory`, 
 gave a parsed entity's header fields one shared array, and made the general address parser reuse its token lists. The rows above stay on the
 existing copying API, so the MimeKit comparison is still equal work. The rows below are labelled as borrowing: they compare the same work
 through the copying and the borrowing API inside one BenchmarkDotNet class (so the pairs ran back to back), on the same machine as above, 10 iterations
-times 3 launches, ordinary (not bench-class) jobs while the machine's load average was 5 to 26: absolute times are noisy, allocation figures are reliable.
+times 3 launches, ordinary shared (not exclusive) runs while the machine's load average was 5 to 26: absolute times are noisy, allocation figures are reliable.
 
 | Row | Input | Copying ns | Borrowing ns | Native ns | Borrowing / native | B/op copying | B/op borrowing |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -328,15 +328,14 @@ Equality checks: the dump driver built from the tree before and after produced b
 | CPU | AMD Ryzen 9 7950X3D, 32 logical cores, AVX-512 | Apple M2, 8 cores |
 | Runtime, SDK | .NET 10.0.14, SDK 10.0.403 | .NET 10.0.14, SDK 10.0.403 |
 | Commit | 3b51281 (rows) and 4b962c1 (servers script) | the same |
-| Jobs, `wq` class bench | 003583 (MIME parse/headers/bodies, 20:57 to 21:12 UTC), 003584 (MIME write/build/mbox and native, 21:13 to 21:21), 003585 (vCard parse and write, 21:21 to 21:26), 003588 (IMAP and SMTP, 21:26 to 21:31) | 000599 (20:49 to 21:03), 000600 (21:03 to 21:10), 000601 (vCard, 21:10 to 21:16) |
-| Bench-class run time | 14.8 + 8.0 + 4.9 + 4.7 = 32 min | 14.0 + 7.1 + 5.1 = 26 min |
+| Exclusive runs | MIME parse/headers/bodies (20:57 to 21:12 UTC), MIME write/build/mbox and native (21:13 to 21:21), vCard parse and write (21:21 to 21:26), IMAP and SMTP (21:26 to 21:31) | MIME parse/headers/bodies (20:49 to 21:03), MIME write/build/mbox and native (21:03 to 21:10), vCard (21:10 to 21:16) |
+| Exclusive run time | 14.8 + 8.0 + 4.9 + 4.7 = 32 min | 14.0 + 7.1 + 5.1 = 26 min |
 | Load before, 1/5/15 min | 3.76 / 7.84 / 9.65 (M1); 3.25 / 2.96 / 5.04 (M2); 1.60 / 2.02 / 3.71 (vCard); 2.57 / 2.37 / 3.39 (P) | 1.70 / 2.64 / 2.63 (M1); 2.06 / 2.19 / 2.40; 2.12 / 2.39 / 2.49 |
-| Load during (1 min, every 2 min) | 1.7 to 3.0, most of it the job | 1.9 to 3.0 |
+| Load during (1 min, every 2 min) | 1.7 to 3.0, most of it the run | 1.9 to 3.0 |
 | Load after | 2.62 / 2.71 / 5.16 (M1); 1.71 / 2.05 / 3.75; 1.05 / 1.75 / 2.87 (P) | 2.06 / 2.19 / 2.40 (M1); 2.13 / 2.39 / 2.50; 2.00 / 2.43 / 2.54 |
-| Non-timing stages (peak, equal work, B/op) | heavy job 003551, 4 cores | heavy job 000598, 6 cores |
+| Non-timing stages (peak, equal work, B/op) | 4 cores, shared machine | 6 cores, shared machine |
 
-BenchmarkDotNet 0.15.8, MimeKit 4.18.2. Raw `report.tsv`, `peak.tsv`, `native.tsv` and `machine.txt` per group are in the job directories on each machine and were pulled to the
-build's results directory. Rows other than these (PST/OST, MSG, TNEF, ICS, recurrence, the forms, vCard edit) have no code change in these
+BenchmarkDotNet 0.15.8, MimeKit 4.18.2. Raw `report.tsv`, `peak.tsv`, `native.tsv` and `machine.txt` per group were kept with the run results. Rows other than these (PST/OST, MSG, TNEF, ICS, recurrence, the forms, vCard edit) have no code change in these
 areas since their last publishable run and keep the dated rows below; they are re-run in the 1.0 matrix after the code freeze.
 
 # Benchmarks: Outlook-format rows (PST/OST, MSG, TNEF)
@@ -414,7 +413,7 @@ Things that make the rows differ in kind or in work:
 
 ## Results
 
-_Rows of the 0.4 bench-class run (2026-11-01, commit 9ec14a0, .NET 10.0.402/10.0.400). No code in these areas has changed since; re-run in the 1.0 matrix after the code freeze._
+_Rows of the exclusive run of 2026-11-01 ( commit 9ec14a0, .NET 10.0.402/10.0.400). No code in these areas has changed since; re-run in the 1.0 matrix after the code freeze._
 
 Medians; B/msg is bytes allocated per message (for `msg-corpus`, per file). Ratios are OneMail / comparator.
 
@@ -476,9 +475,9 @@ The real files take under 0.03 s. Reported, not gating.
 |---|---|---|
 | CPU | AMD Ryzen 9 7950X3D, 32 logical cores, AVX-512 | Apple M2, 8 cores |
 | Runtime, SDK | .NET 10.0.13, SDK 10.0.402 | .NET 10.0.11, SDK 10.0.400 |
-| Job | `wq` bench 000847, 14:32 to 15:01 UTC, 28.5 min of running | `wq` bench on the Mac, 14:01 to 14:26 UTC |
-| Load, 1/5/15 min, before | 6.01 / 8.49 / 10.41 (the previous job's tail) | 2.08 / 3.19 / 3.11 |
-| Load, 1 min, during (every 2 min) | 1.56 to 2.93, almost all of it this job | 2.05 to 2.42 |
+| Run | exclusive, 14:32 to 15:01 UTC, 28.5 min | exclusive, 14:01 to 14:26 UTC |
+| Load, 1/5/15 min, before | 6.01 / 8.49 / 10.41 (the tail of earlier work) | 2.08 / 3.19 / 3.11 |
+| Load, 1 min, during (every 2 min) | 1.56 to 2.93, almost all of it this run | 2.05 to 2.42 |
 | Load after | 1.65 / 1.89 / 3.45 | 1.77 / 2.00 / 2.26 |
 
 BenchmarkDotNet 0.15.8, MimeKit 4.18.2, MsgReader 6.2.0, XstReader.Api 1.0.6. The raw tables are `report.tsv`, `peak.tsv`,
@@ -544,7 +543,7 @@ Native reference (libical 3.0.17 from the distribution package, parse only): inv
 
 ## Results, arm64, 2026-11-01 (kept for 1.0 re-run; the vCard parse rows are superseded below) (Apple M2, 8 cores, .NET 10.0.400, load 1.7-2.1 before, 3.0-4.3 shortly after start, 1.9-2.4 at the end of each group)
 
-Three filtered groups, each its own queued bench job of at most 20 minutes (ICS parse and edit; ICS build and vCard; recurrence and
+Three filtered groups, each its own exclusive run of at most 20 minutes (ICS parse and edit; ICS build and vCard; recurrence and
 jCal), run after the tuning above. The first column is before tuning (one 43-minute matrix), the second after.
 
 | Area | geomean before | geomean after | worst after | status |
@@ -562,8 +561,8 @@ faster than the x64 machine does (x64 ratio 1.046 on the same rows); a further c
 
 ## Results, vCard parse and write, 2026-11-04 (publishable, both machines)
 
-One bench-class job per machine (x64 `wq` 003585, 21:21 to 21:26 UTC, 4.9 min; arm64 `wq` 000601, 21:10 to 21:16 UTC, 5.1 min), commit 3b51281,
-after the typed lists were made lazy. Load before / after (1/5/15): x64 1.60 / 2.02 / 3.71 and 1.05 / 1.75 / 2.87 (through the next job); arm64 2.12 / 2.39 / 2.49 and 2.00 / 2.43 / 2.54.
+One exclusive run per machine (x64 21:21 to 21:26 UTC, 4.9 min; arm64 21:10 to 21:16 UTC, 5.1 min), commit 3b51281,
+after the typed lists were made lazy. Load before / after (1/5/15): x64 1.60 / 2.02 / 3.71 and 1.05 / 1.75 / 2.87 (through the next run); arm64 2.12 / 2.39 / 2.49 and 2.00 / 2.43 / 2.54.
 This replaces the arm64 vCard rows above (parse 1.093, worst 1.181), which missed the bar before the change.
 
 | Row | Input | x64 ours ns | x64 FolkerKinzel ns | x64 ratio | arm64 ratio | B/card ours | B/card comparator |
@@ -574,14 +573,14 @@ This replaces the arm64 vCard rows above (parse 1.093, worst 1.181), which misse
 | build-write | 10,000 cards | 75,567,889 | 126,408,232 | 0.598 | 0.608 | 7,466 | 12,171 |
 
 Geometric mean, parse: 0.707 (x64), 0.846 (arm64); worst 0.732 and 0.864. Build-write: 0.486 and 0.530; worst 0.598 and 0.608. The bar holds on both.
-Peak working set, x64 (heavy-class job 003551, `peak.tsv`): parse 10k cards 252 / 183 MiB (ours / comparator), write 10k 213 / 262 MiB; the
+Peak working set, x64 (a 4-core run on a shared machine, `peak.tsv`): parse 10k cards 252 / 183 MiB (ours / comparator), write 10k 213 / 262 MiB; the
 Mac's helper doesn't report peak working set. vCard edit-write and every other calendar row keep the dated rows above (0.4 run); they are re-run in the 1.0 matrix after the code freeze.
 
 # Benchmarks: PST building (memory)
 
 `tools/pst/memory.sh` runs `PstOracle pstgen`, which writes a generated store through `PstBuilder` (messages of about 2.5 KB with two recipients, spread over the
 given number of folders), and prints the peak resident set of each run (GNU time). Only memory is reported: there is no comparator that builds PSTs in .NET, so there is no
-speed gate for this area. Release build, one process per run, x64 (AMD Ryzen 9 7950X3D, 32 cores, .NET 10.0.402); run as a light job beside other work (load 37-40 throughout), so
+speed gate for this area. Release build, one process per run, x64 (AMD Ryzen 9 7950X3D, 32 cores, .NET 10.0.402); run beside other work (load 37-40 throughout), so
 the times are indicative only.
 
 | Messages | Folders | File | Peak RSS | Elapsed |
@@ -597,7 +596,7 @@ libpff; the 20,000-message run was (`propexact` 0 differences, 0 defects).
 
 # PST in-place writing: durability, consistency, memory
 
-Run by `tools/pst/inplace-check.sh` and `Durability memory` (`tests/Durability`, Checked build), x64 worker (AMD Ryzen 9 7950X3D, 32 cores, .NET 10.0.402), as queued jobs of 4-8 cores beside other work.
+Run by `tools/pst/inplace-check.sh` and `Durability memory` (`tests/Durability`, Checked build), x64 (AMD Ryzen 9 7950X3D, 32 cores, .NET 10.0.402), as 4-8 core runs beside other work.
 Three bases: a file `PstBuilder` wrote (`ours`: three folders of 40 items) and the two Outlook-written Tika files (`tika1` = `testPST.pst`, `tika2` = `testPST_variousBodyTypes.pst`).
 Seven scenarios on each: `add` items, `delete` items, `folders` (create, rename, move, delete), `grow` (past an allocation-map range), `split` (a contacts table of 1,200 rows that splits pages), `named` (new named properties), `mixed`.
 
@@ -609,8 +608,8 @@ With the commit's invalid-flag header write skipped on purpose, 35 of 240 replay
 **Process kills.** The scenario runs in a child process on a real file and receives SIGKILL at the Nth write or flush (deterministic) or after a random delay: 3,150 runs, **2,539 killed** (2,100 at a chosen write or flush, 439 at random times; the rest of the random runs finished first), **0 failures**.
 Every leftover opened as the old state, the new state or (several-commit scenarios) a state between. (The kill phase ran before the folder-move fix below, which only changes what one commit stages in memory.)
 
-**Soak.** 1,000 random operations (about 455 adds, 210 deletes, 130 moves, 60 replaces, 130 folder operations) in 10 commits on each base, seeds 11 to 13 locally, seed 11 on the worker. After every commit: allocation maps, counts, hierarchy rows, read-back of every kept item property by property,
-and a scan of freed space for non-zero bytes. **0 problems** after the fix below. Before it, the first worker run found 1 to 3 problems on two bases, all from one cause: a folder moved twice in one commit left a stale hierarchy row in the middle parent.
+**Soak.** 1,000 random operations (about 455 adds, 210 deletes, 130 moves, 60 replaces, 130 folder operations) in 10 commits on each base, seeds 11 to 13 locally, seed 11 on the x64 test machine. After every commit: allocation maps, counts, hierarchy rows, read-back of every kept item property by property,
+and a scan of freed space for non-zero bytes. **0 problems** after the fix below. Before it, the first run on the x64 test machine found 1 to 3 problems on two bases, all from one cause: a folder moved twice in one commit left a stale hierarchy row in the middle parent.
 **libpff** (`pffinfo`, `pffexport` against our reader, `libpff-messaging.sh`) on the three soak files: folders, items, recipients, attachments and every exported field agree, 0 differences, 0 defects. The same on the 21 scenario files:
 18 of 21 agree entirely. Four `tika1` files (add, grow, named, split) show 17 or 18 differences, all about one item that libpff does not export through the live tree even in the unedited file (it reports it as *recovered* from free space, where our reader reads it from the tree) with an embedded message;
 our read of that item is unchanged by the edits (the corpus test compares every untouched item's properties before and after), and the recovered copy libpff finds lies in space our writes reuse. That reading is not separately verified.
@@ -620,7 +619,7 @@ our read of that item is unchanged by the edits (the corpus test compares every 
 **Memory** (`Durability memory`): a store of 100,000 items in 100 folders built by `PstBuilder` (96 MiB file; 2.2 s, peak working set 116 MiB), then 1,000 in-place operations (adds, with every third followed by a delete, committed every 50 operations): 20.1 s, **peak working set 123 MiB**.
 Edits hold state only for the changes since the last commit, the touched tables' rows and the page cache. A big folder table changes row by row at a commit (see the next block); cost is proportional to the rows changed plus the table's block count, memory does not grow with the rows.
 
-**Big folder tables, row by row** (`tools/pst/tables-bench.sh`, `Durability tables`; indicative, one run each, `wq` heavy 4 cores, not a bar row). A store with one folder of N items; one commit adds, deletes or moves 1, 100 or 1,000 items; `rewrite` writes the folder's table whole at commit, `incremental` changes it row by row. Commit time (ms) / bytes written by the commit (MiB) / peak working set (MiB, x64 only):
+**Big folder tables, row by row** (`tools/pst/tables-bench.sh`, `Durability tables`; indicative, one run each, 4 cores on a shared machine, not a bar row). A store with one folder of N items; one commit adds, deletes or moves 1, 100 or 1,000 items; `rewrite` writes the folder's table whole at commit, `incremental` changes it row by row. Commit time (ms) / bytes written by the commit (MiB) / peak working set (MiB, x64 only):
 
 | rows | change | rewrite 1 / 100 / 1,000 | incremental 1 / 100 / 1,000 |
 |---|---|---|---|
@@ -678,7 +677,7 @@ and no row above 1.25.
 
 ## Results, x64, 2026-11-04 (publishable)
 
-One bench-class job (`wq` 003588, 21:26 to 21:31 UTC, 4.7 min of running; the sides listed below, three repetitions each after a warm-up).
+One exclusive run (21:26 to 21:31 UTC, 4.7 min; the sides listed below, three repetitions each after a warm-up).
 The gate side for SMTP is `mailkit-nodelay` (MailKit with Nagle off, which is its fastest). MailKit as it ships (Nagle on) was left out of this
 run to stay inside the time budget; its last measurement (2026-11-01) was 42 s for smtp-small and 2.9 s for smtp-big.
 
@@ -695,8 +694,8 @@ of 0.68 compared against a `mailkit-nodelay` that ran at 1,555 ms; it ran at 961
 and harness), so the SMTP comparator numbers moved more than ours. Ours holds more at the 1 MB peak because the prepared messages are
 held as an entity tree plus the converted SMTP message. `imap-full` is dominated by the server and the copy of each body, so the two sides land together.
 
-**arm64: protocol rows are gated on x64 only.** The servers run in a private network namespace on the worker, the Mac has no container
-or VM runtime, and client-only rows against the worker over the LAN would measure the network. The protocol code has no architecture-specific paths.
+**arm64: protocol rows are gated on x64 only.** The servers run in a private network namespace on the x64 machine, the arm64 machine has no container
+or virtual-machine runtime, and client-only rows against the x64 machine over the network would measure the network. The protocol code has no architecture-specific paths.
 
 ### Allocation per message in enumeration and download
 
@@ -727,11 +726,11 @@ plain FETCH lines decoded in place, SMTP scan buffers pooled, `CopyToAsync` on t
 | CPU | AMD Ryzen 9 7950X3D, 32 logical cores |
 | SDK | .NET 10.0.403, Release build |
 | Servers | Dovecot `docker.io/dovecot/dovecot@sha256:1b3041c0...db4c6`; Postfix 3.7 in the Debian 12 guest (`tools/servers/guest-*.sh`) |
-| Job | `wq` bench 003588, 2026-11-04 21:26 to 21:31 UTC, commit 4b962c1 |
+| Run | exclusive, 2026-11-04 21:26 to 21:31 UTC, commit 4b962c1 |
 | Load before (1/5/15 min) | 2.57 / 2.37 / 3.39 |
 | Load during (every minute) | 1.05 to 2.57 |
 | Load after | 1.05 / 1.75 / 2.87 |
 
 MailKit 4.18.2. The harness's per-container session keyring is off (`tools/servers/setup-podman.sh`, `keyring=false`) and `userns.sh` stops
 podman's pause helper after each run: before, every run left one holding kernel session keys, and the per-user quota of 200 ran out
-(`crun: join keyctl: Quota exceeded`, Dovecot did not start). After, over repeated servers runs the user's key count stayed at 188 to 193 (other sessions of that user move it by one), and no pause helper was left behind. Measured on the worker before the change: 192 keys with 8 stale helpers present, quota 200.
+(`crun: join keyctl: Quota exceeded`, Dovecot did not start). After, over repeated servers runs the user's key count stayed at 188 to 193 (other sessions of that user move it by one), and no pause helper was left behind. Measured on the x64 test machine before the change: 192 keys with 8 stale helpers present, quota 200.

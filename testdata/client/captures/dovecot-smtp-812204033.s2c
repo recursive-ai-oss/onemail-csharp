@@ -1,5 +1,5 @@
-220 princess-donut Dovecot ready.
-250-princess-donut
+220 mail.example.test Dovecot ready.
+250-mail.example.test
 250-8BITMIME
 250-AUTH PLAIN
 250-SMTPUTF8
@@ -9,11 +9,11 @@
 250-SIZE
 250 PIPELINING
 235 2.7.0 Logged in.
-250-princess-donut
+250-mail.example.test
 250-8BITMIME
 250-SMTPUTF8
 250-AUTH
-250-BURL imap imap://princess-donut
+250-BURL imap imap://mail.example.test
 250-CHUNKING
 250-ENHANCEDSTATUSCODES
 250-PIPELINING

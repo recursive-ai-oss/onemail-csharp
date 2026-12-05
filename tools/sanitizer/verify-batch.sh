@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One worker job for the display-HTML work: the Checked test suite, the two fuzz targets, the NativeAOT smoke app and the real-mail sweep.
+# One run of the display-HTML checks: the Checked test suite, the two fuzz targets, the NativeAOT smoke app and the real-mail sweep.
 #
 #   tools/sanitizer/verify-batch.sh WORKDIR [FUZZ_SECONDS]
 #
@@ -48,7 +48,7 @@ for d in msg pst tnef mime4j enron-sample; do
 done
 
 # The mail-subset RTF to HTML output (RtfTool html over a set of RTF bodies, files named <id>.ours.html).
-rtfset="${RTF_HTML_SET:-$HOME/onemail/work-u26/set}"
+rtfset="${RTF_HTML_SET:-$HOME/onemail/work-rtf-html/set}"
 if ls "$rtfset"/*.ours.html >/dev/null 2>&1; then
   rm -rf "$work/rtfhtml"; mkdir -p "$work/rtfhtml"; cp "$rtfset"/*.ours.html "$work/rtfhtml/"
   echo "corpus rtf-html ($(ls "$work/rtfhtml" | wc -l) files): $(timeout 600 $tool corpus "$work/rtfhtml" 2>&1 | head -12 | tr '\n' ' ')"

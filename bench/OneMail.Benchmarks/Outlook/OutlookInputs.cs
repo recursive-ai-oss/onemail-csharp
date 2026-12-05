@@ -22,7 +22,7 @@ internal static class OutlookInputs
 
     /// <summary>Where <c>gen</c> writes and the rows read the generated stores.</summary>
     public static string Stores => Environment.GetEnvironmentVariable("ONEMAIL_STORES")
-        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "onemail", "u17", "stores");
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "onemail", "outlook-stores");
 
     /// <summary>The path of the named PST/OST input.</summary>
     public static string PstPath(string name) => name switch

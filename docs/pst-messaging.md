@@ -69,7 +69,7 @@ object), `FolderLoop`, `RowIdMismatch`, and the two ambiguities `AmbiguousAttach
 
 ## How it is checked
 
-Worker, libpff `pffexport` 20180714 (black box), `tests/PstOracle`:
+x64 test machine, libpff `pffexport` 20180714 (black box), `tests/PstOracle`:
 
 - Real files (testPST, testPST_variousBodyTypes, the CFReDS OST): folders, items, recipients, attachments (names, sizes,
   content), embedded messages, subject, sender, body text/HTML/RTF values and times, against `pffexport -f all -m all`:

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The conversion checks on the worker. Stages (default: all):
+# The conversion checks on the Linux test machine. Stages (default: all):
 #   build      publishes OxcMailTool and the oracle drivers into $W/bin
 #   export     converts the MSG, PST and OST items to EML, parses them with OneMail, and runs MimeKit and Python over them
 #   mapi       MAPI -> MIME -> MAPI property comparison over the same items

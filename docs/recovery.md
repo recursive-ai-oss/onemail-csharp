@@ -228,7 +228,7 @@ properties) and ignores `--format`; `--forensic` adds the deleted, stale and fre
 
 ## Method (PST and OST)
 
-`tools/recovery/check-pst.sh <out>` on the worker: a generated store (`PstOracle pstgen`, 3,000 messages) and the corpus files, each damaged in 11 ways
+`tools/recovery/check-pst.sh <out>` on the x64 test machine: a generated store (`PstOracle pstgen`, 3,000 messages) and the corpus files, each damaged in 11 ways
 (`PstOracle pstcampaign`: header zeroed, root pages zeroed, allocation maps zeroed, density list zeroed, random corruption of 0.1, 1 and 5 % of the
 512-byte units (16 random bytes each, seeds 1 to 3), truncation to 25, 50 and 90 %), recovered, compared with the intact original by message signature
 (every property, recipient and attachment), repaired into a new store that is reopened (no defect, same count), and exported by `pffexport -m all` next

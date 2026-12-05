@@ -130,7 +130,7 @@ and depth, expansion ratio) with `OlmReaderOptions.MaxEntryCount` and `MaxTotalS
 
 OneMail still keeps one small record per entry: the record entries it will read and the attachment entries it resolves by name
 (about 0.5 KB per entry). So the working set still grows with the **number of zip entries**, now without the zip reader's own
-1 KB per entry. Measured on the worker (AMD Ryzen 9 7950X3D, .NET 10.0.402, Release, workstation GC; indicative, a heavy-class job
+1 KB per entry. Measured on the x64 test machine (AMD Ryzen 9 7950X3D, .NET 10.0.402, Release, workstation GC; indicative, a shared run
 beside other work), with a generated archive of stored entries (`tools/olm/before-after.sh`), every field of every item read and
 every attachment streamed:
 

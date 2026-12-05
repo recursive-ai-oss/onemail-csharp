@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tb import Thunderbird, SmtpSink
 from interop import prepare_inbox
 
-WORK = os.environ.get("WORK", os.path.expanduser("~/onemail/work-u63"))
+WORK = os.environ.get("WORK", os.path.expanduser("~/onemail/work-thunderbird-smime"))
 KINDS = ("signed", "signed-opaque", "encrypted", "signed-encrypted", "signed-in-wrapper")
 WANT = {  # kind -> (signature icon shown, encryption icon shown)
     "signed": (True, False), "signed-opaque": (True, False), "encrypted": (False, True),

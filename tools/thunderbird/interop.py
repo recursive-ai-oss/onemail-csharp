@@ -15,7 +15,7 @@ import json, os, re, shutil, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tb import Thunderbird, SmtpSink
 
-WORK = os.environ.get("WORK", os.path.expanduser("~/onemail/work-u58"))
+WORK = os.environ.get("WORK", os.path.expanduser("~/onemail/work-thunderbird"))
 
 # Thunderbird's own names for the message states (the constants it exposes in the message window).
 SIG = {0: "none", 1: "valid-self", 2: "valid-verified", 3: "valid-unverified", 4: "uncertain-key-unavailable",

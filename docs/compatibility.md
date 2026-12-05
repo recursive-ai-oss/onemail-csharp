@@ -22,7 +22,7 @@ the earlier tree; none of the later changes is in code they reach. The Outlook a
 
 **Fuzzing, 1.0 pass (2026-11-05, commit be1a504 plus the fuzz-harness commits):** all 53 targets of `fuzz/OneMail.Fuzz` (the 2026-11-04 pass said 52; its table
 already listed these 53 names and no target has been added since) ran 600 s under libFuzzer (SharpFuzz-instrumented, `Checked`), nine side by side per
-queued job (`tools/fuzz/campaign.sh`; worker `wq` heavy jobs, six batches of 8-9 targets). 556.9 M executions in all. Executions in millions, then the `ft` feature
+run (`tools/fuzz/campaign.sh`; six batches of 8-9 targets on a shared x64 machine). 556.9 M executions in all. Executions in millions, then the `ft` feature
 count libFuzzer reported at the end (the host reports a constant `cov: 3` for .NET targets, so only features are comparable):
 
 | Target | Exec (M) | ft | Target | Exec (M) | ft | Target | Exec (M) | ft |
@@ -273,7 +273,7 @@ the olm-reader 1.0.0 npm package (Apache-2.0). Corpus, fetched and never committ
 ## Conversions and store to store
 
 See [`fidelity.md`](fidelity.md) for the matrix (generated from the code; a test fails when a reported loss is not in its cell) and the
-command line. Checked on the worker with `tools/convert/run.sh`:
+command line. Checked on the x64 test machine with `tools/convert/run.sh`:
 
 | Check | Result |
 |---|---|
@@ -355,15 +355,15 @@ PGP/MIME (RFC 3156), inline OpenPGP and Autocrypt headers on OneCrypto 0.4.0-pre
 
 See the note under DKIM and ARC: `.Cryptography` is not part of 1.0.
 
-RFC 8551 on OneCrypto 0.1.0-preview.1's CMS. Oracles, run as released programs: OpenSSL `cms` 3.0.13 (worker) and 3.6.2 (a second build), MimeKit 4.18.2 (public S/MIME API, in `tools/smime`). Rules and method: [`smime.md`](smime.md), ambiguities SM1-SM8; the checks are `tools/smime/`. Reviewed as a crypto path (see the *Review* section of `smime.md`); the counts below are from the runs after the review fixes.
+RFC 8551 on OneCrypto 0.1.0-preview.1's CMS. Oracles, run as released programs: OpenSSL `cms` 3.0.13 (the x64 test machine's distribution package) and 3.6.2 (a second build), MimeKit 4.18.2 (public S/MIME API, in `tools/smime`). Rules and method: [`smime.md`](smime.md), ambiguities SM1-SM8; the checks are `tools/smime/`. Reviewed as a crypto path (see the *Review* section of `smime.md`); the counts below are from the runs after the review fixes.
 
 | Check | Input | Result | Known gaps |
 |---|---|---|---|
-| Ours to OpenSSL, OpenSSL to ours | sign (detached, opaque) x RSA PKCS#1 v1.5, RSA-PSS, ECDSA P-256, Ed25519; encrypt (EnvelopedData CBC, AuthEnvelopedData GCM) x RSA-OAEP, RSA PKCS#1 v1.5, ECDH; sign-then-encrypt | 3.0.13 (the worker's pinned build): ours to OpenSSL 14/16 and OpenSSL to ours 14/16; the misses are the Ed25519 cells, which 3.0 cannot sign or verify in CMS (`eddsa_digest_signverify_init: invalid digest`), so they are oracle limits. 3.6.2 (a local second build): 16/16 each way | Ed25519 S/MIME has no oracle on the worker until OpenSSL 3.6 is pinned there |
+| Ours to OpenSSL, OpenSSL to ours | sign (detached, opaque) x RSA PKCS#1 v1.5, RSA-PSS, ECDSA P-256, Ed25519; encrypt (EnvelopedData CBC, AuthEnvelopedData GCM) x RSA-OAEP, RSA PKCS#1 v1.5, ECDH; sign-then-encrypt | 3.0.13 (the pinned distribution build): ours to OpenSSL 14/16 and OpenSSL to ours 14/16; the misses are the Ed25519 cells, which 3.0 cannot sign or verify in CMS (`eddsa_digest_signverify_init: invalid digest`), so they are oracle limits. 3.6.2 (a local second build): 16/16 each way | Ed25519 S/MIME is checked only against the local OpenSSL 3.6.2 build until 3.6 is pinned on the x64 test machine |
 | Ours to MimeKit, MimeKit to ours | the same cells MimeKit supports (no Ed25519, no GCM sign) | 8/8 and 11/11. MimeKit's default content cipher is 3DES: we refuse it unless `AllowLegacyCiphers` is set, and read it with the flag | |
 | RFC 9216 example keys and certificates (sha256 06fbf1ed...2b71) | Alice, Bob (RSA), Carlos, Dana (Ed25519 with X25519 keys): sign detached and opaque, encrypt Enveloped and AuthEnveloped | 16/16; chains validate to the published roots | the RFC's own messages are not used (its signed examples are not published as MIME) |
 | Tamper classes | body byte, signed header, boundary games, signature swapped, wrong recipient, truncated CMS (unit tests) | each gives its typed status (`ContentModified`, `SignatureInvalid`, `NoMatchingRecipient`, `StructureInvalid`, `Malformed` ...), never an exception | |
-| Outlook S/MIME items (MS-OXOSMIME) | generated `IPM.Note.SMIME` and `IPM.Note.SMIME.MultipartSigned` items in MSG and PST; the corpora | generated items verify and decrypt through the same path; the corpora hold 3,014 items, 78 from Outlook, with 1 S/MIME-class item (`IPM.Note.SMIME.MultipartSigned`, Valid) and 412 MIME messages with S/MIME parts; no Outlook-produced encrypted item | no Outlook-written sample beyond that one until the Outlook VM exists |
+| Outlook S/MIME items (MS-OXOSMIME) | generated `IPM.Note.SMIME` and `IPM.Note.SMIME.MultipartSigned` items in MSG and PST; the corpora | generated items verify and decrypt through the same path; the corpora hold 3,014 items, 78 from Outlook, with 1 S/MIME-class item (`IPM.Note.SMIME.MultipartSigned`, Valid) and 412 MIME messages with S/MIME parts; no Outlook-produced encrypted item | not yet checked against Outlook-written S/MIME items beyond that one |
 | Thunderbird 159.0 (release tarball, headless Marionette; its NSS-based S/MIME), `tools/thunderbird/smime.py` | **Ours opened by Thunderbird:** per key type (RSA-2048, RSA-3072, ECDSA P-256), detached signed, opaque signed, encrypted, signed+encrypted (sign then encrypt), and a signed part beside an unsigned one; the test CA and the user's PKCS #12 file imported through `nsIX509CertDB` (CA trusted for email). **Thunderbird to ours:** it signs, encrypts and signs+encrypts to the key's own address with its own certificate and the mail goes to a local SMTP sink | Ours to Thunderbird 15/15: "Good signature" with the signer's address and the right body where signed (RSA-2048, RSA-3072, ECDSA P-256 x detached and opaque), "Decryption successful" where encrypted (RSA key transport and ECDH), both for signed+encrypted; the signed part beside an unsigned one shows no signature (and Thunderbird shows both parts). Control with the CA imported but not trusted for email: no "Good signature" on any of the 3 keys (3/3). Thunderbird to ours 9/9 (3 key types x signed, encrypted, signed+encrypted; micalg sha-256, enveloped-data, sign-then-encrypt for the combined mode): each verifies against the test CA with the sender matching and decrypts in `SmimeInteropVectors`, together with our 12 messages (21/21 read back with no Thunderbird). 0 unexplained | The harness did not make Thunderbird write opaque signatures, and AuthEnveloped, RSA-PSS and Ed25519 messages were not opened in it; revocation not checked. `smime.md` Re-run on OneCrypto 0.4.0-preview.2 with freshly generated vectors: ours opened 15/15 (the ECDH P-256 encrypted message "Decryption successful"), untrusted-root control 3/3, Thunderbird to ours 9/9. |
 | Structure fuzz `smime-structure` | multipart/signed, pkcs7-mime and triple-wrapped messages, raw and edited from valid ones; 600 s, `Checked` build | 7.7 M executions, 0 findings (peak RSS 33 MB). An earlier run found a certificate with a damaged extended-key-usage extension throwing out of the verifier (now reported as `eku:malformed`; repro `testdata/fuzz/smime-structure-malformed-eku-in-signer-cert.bin`) | CMS parsing is fuzzed in OneCrypto |
 | AOT, trim | `smoke/Aot` NativeAOT publish with warnings as errors | 0 warnings; `smime: ok` | native only |
@@ -382,9 +382,9 @@ RFC 8551 on OneCrypto 0.1.0-preview.1's CMS. Oracles, run as released programs: 
 | Nothing fetched | remote content allowed by policy, no `Resources` callback; 8,420 items | 10 items ask for 33 remote addresses (images, a background, a style sheet); all are listed in `UnservedRequests`, none is fetched (the loader decodes `data:` and otherwise asks only the caller). With the default policy no item asks for any | |
 | Page count against headless Chrome printing the same HTML (A4, 48 px margins) | 75 documents (the first 60 corpus items, 15 generated) | 70 equal, 5 differ: three copies of one Outlook newsletter template with `height:100%` tables (ours 3 pages, Chrome 1), one other mail (3 against 2), the 200,000-character word (39 against 42) | the 100,000-row table could not be printed by Chrome within its limit |
 | Page 1 pixels against Chrome (mean absolute grey difference at 48 dpi, 0 identical, 255 opposite) | the same 75 | median 1.6, p90 22.1, max 25.5 | different fonts and line breaking |
-| Time and memory (indicative, one process on the worker, not a benchmark row) | the 8,757 items | PDF median 2 ms, p90 7 ms, max 276 ms; PNG median 14 ms, p90 39 ms, max 191 ms; process peak 697 MB resident over the whole sweep | the 3,000-row to 100,000-row hostile cases take 0.3 to 6.3 s and 1,662 pages (PDF) |
+| Time and memory (indicative, one process on the x64 test machine, not a benchmark row) | the 8,757 items | PDF median 2 ms, p90 7 ms, max 276 ms; PNG median 14 ms, p90 39 ms, max 191 ms; process peak 697 MB resident over the whole sweep | the 3,000-row to 100,000-row hostile cases take 0.3 to 6.3 s and 1,662 pages (PDF) |
 | Hostile bodies | 3,000-deep blockquotes, 150 nested tables, 100,000-row table, 10,000 images | the sanitiser's limits cut the deep-nesting, nested-table and 100,000-row cases (`DisplayTruncated`); the 10,000 images render in 0.26 s; `MaxPdfPages`, `MaxPngPages`, `MaxDuration` and a 40-million-pixel page cap bound the rest | |
-| PDF structure | the 76 kept PDFs | poppler `pdfinfo` reads all 76 without a message, every one tagged, title = subject | `qpdf --check` and veraPDF were not run (no prebuilt copy on the worker) |
+| PDF structure | the 76 kept PDFs | poppler `pdfinfo` reads all 76 without a message, every one tagged, title = subject | `qpdf --check` and veraPDF were not run (no prebuilt copy on the test machine) |
 | AOT, trim | `smoke/Aot` NativeAOT publish with warnings as errors | 0 warnings; renders one message to PDF and to PNG (`render: ok`); `.Render` is not referenced by the browser smoke | |
 
 ## Browser (WebAssembly)
@@ -469,7 +469,7 @@ The 1.0 rows (OneMail time divided by the comparator's; lower is faster). Method
 | ICS build-write | Ical.Net 5.2.3 | 0.123 / 0.163 | 0.153 / 0.248 | **reused** 2026-11-01, 9ec14a0 | pass |
 | ICS edit-write | Ical.Net 5.2.3 | 0.040 / 0.058 | 0.040 / 0.074 | **reused** 2026-11-01, 9ec14a0 | pass |
 | Recurrence expansion | Ical.Net 5.2.3 | 0.274 / 0.470 | 0.334 / 0.589 | **reused** 2026-11-01, 9ec14a0 | pass |
-| IMAP fetch, SMTP send | MailKit 4.18.2 | 0.92 / 1.03 (smtp-small) | not gated (servers run on the worker only) | **reused** 2026-11-04, 3b51281; `git log 6ebb90f..be1a504 -- src/OneMail.Client` is empty | pass |
+| IMAP fetch, SMTP send | MailKit 4.18.2 | 0.92 / 1.03 (smtp-small) | not gated (the test servers run on the x64 machine only) | **reused** 2026-11-04, 3b51281; `git log 6ebb90f..be1a504 -- src/OneMail.Client` is empty | pass |
 | PST builder, in-place writing | none | reported only | reported only | 2026-11-05, be1a504 | n/a |
 
 No re-run row is over 1.25 and no geomean is over 1.0. Two non-gating notes: the PST row `PstRow cfreds-ost` has no arm64 value (the Mac has no copy of that

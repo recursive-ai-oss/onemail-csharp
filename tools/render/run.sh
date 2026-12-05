@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# The render checks on the worker. Stages (default: gen sweep fonts remote chrome):
+# The render checks on the Linux test machine. Stages (default: gen sweep fonts remote chrome):
 #   build    builds RenderTool (default fonts) and RenderTool with the optional font packages into $W/bin
 #   gen      writes the generated and hostile cases to $W/gen
 #   sweep    every corpus item -> PDF and PNG with the default fonts; PDF text (pdftotext -raw) against the display HTML's text
 #   fonts    the generated cases and the corpus again with the CJK, emoji, Arabic and Hebrew font packages
 #   remote   the remote-image cases with remote content allowed and no Resources callback: every request is listed, nothing is fetched
 #   chrome   headless Chrome prints the same display HTML: page counts and a pixel score against our page 1
-# Output in $W (default ~/onemail/work-u34). Corpora come from tools/corpus/fetch*.sh. Light work: it stops when the worker's
+# Output in $W (default ~/onemail/work-render). Corpora come from tools/corpus/fetch*.sh. Light work: it stops when the machine's
 # benchmark lock appears.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-W="${ONEMAIL_RENDER_WORK:-$HOME/onemail/work-u34}"
+W="${ONEMAIL_RENDER_WORK:-$HOME/onemail/work-render}"
 C="${ONEMAIL_CORPUS:-$HOME/onemail/corpus}"
 export DOTNET_ROOT="$HOME/dotnet10" PATH="$HOME/dotnet10:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 ONEMAIL_ARTIFACTS="$W/artifacts"
 mkdir -p "$W"

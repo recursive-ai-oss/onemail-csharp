@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# One pass of the HTML-to-text comparison on the worker: extracts the HTML bodies of the corpora, generates the cases, converts them,
+# One pass of the HTML-to-text comparison on the Linux test machine: extracts the HTML bodies of the corpora, generates the cases, converts them,
 # and compares with w3m, lynx and html2text. Needs oracles.sh to have run and a built BodiesTool in $W/tool.
-# usage: run-compare.sh [work-dir]   (default ~/onemail/work-u28)
+# usage: run-compare.sh [work-dir]   (default ~/onemail/work-bodies)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
-W=${1:-$HOME/onemail/work-u28}
+W=${1:-$HOME/onemail/work-bodies}
 C=$HOME/onemail/corpus
 export PATH=$HOME/dotnet10:$PATH DOTNET_ROOT=$HOME/dotnet10
 . "$HOME/onemail/oracles/html-text/env.sh"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Contact checks on the worker: reads every contact and distribution list item of the MSG/PST/OST corpora, converts them to vCards and back.
+# Contact checks on the Linux test machine: reads every contact and distribution list item of the MSG/PST/OST corpora, converts them to vCards and back.
 #   run.sh [stage]       stages: build gen dump rt-contact extract-msg export all (default all)
 # State goes under $WORK (default ~/onemail/work); corpora are the ones tools/corpus fetches into ~/onemail/corpus.
 set -euo pipefail

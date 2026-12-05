@@ -120,7 +120,7 @@ next section are always set. The rules follow the examples of MS-OXVCARD 2.1.3 l
 | `make_vcards.py` | seeded vCards 2.1/3.0/4.0 (QP, groups, partial dates, photos, `KIND:group`) |
 | `compare_extract_msg.py` | contact fields against extract-msg 0.55.0 |
 | `compare_vcard.py` + `calendar/oracles` | typed view against vobject 0.9.9 and FolkerKinzel.VCards 8.2.0 (rule classes OL-*, V21COMMA, ESC, K1) |
-| `run.sh`, `vcard_checks.sh` | the worker runs of all of the above |
+| `run.sh`, `vcard_checks.sh` | the x64 test-machine runs of all of the above |
 
 Results are in [compatibility.md](compatibility.md). The fuzz target is `vcard-view` (a vCard, or a damaged contact or list, through the view and
 both conversions; the vCard written must parse again).

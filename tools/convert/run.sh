@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The store-conversion checks on the worker. Stages (default: all):
+# The store-conversion checks on the Linux test machine. Stages (default: all):
 #   build    publishes ConvertTool, OxcMailTool and the onemail tool into $W/bin
 #   bytes    MIME corpora -> eml, mbox, maildir, emlx -> read back: every message byte-identical
 #   store    every store of the corpus -> each target: items in = out + skipped, folder trees, read back, peak working set
@@ -7,12 +7,12 @@
 #            through the MimeKit, Python and Go differential
 #   rt       MAPI -> EML -> MAPI through the engine (OxcMailTool rt-store) and the OLM field check
 #   memory   the CMU Enron maildir (517,401 messages) -> Maildir and mbox: peak working set
-# Output in $W (default ~/onemail/work-u29). Corpora come from tools/corpus/fetch*.sh. Light work: it stops when the worker's
+# Output in $W (default ~/onemail/work-convert). Corpora come from tools/corpus/fetch*.sh. Light work: it stops when the machine's
 # benchmark lock appears.
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-W="${ONEMAIL_CONVERT_WORK:-$HOME/onemail/work-u29}"
+W="${ONEMAIL_CONVERT_WORK:-$HOME/onemail/work-convert}"
 C="${ONEMAIL_CORPUS:-$HOME/onemail/corpus}"
 export DOTNET_ROOT="$HOME/dotnet10" PATH="$HOME/dotnet10:$HOME/go-sdk/bin:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 ONEMAIL_ARTIFACTS="$W/artifacts"
 mkdir -p "$W"

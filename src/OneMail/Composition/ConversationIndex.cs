@@ -44,7 +44,7 @@ public static class ConversationIndex
     /// <summary>Length of one response level.</summary>
     public const int LevelLength = 5;
 
-    /// <summary>The most bytes an index grows to; a longer one is not extended (an agent default: it fits a one-byte length).</summary>
+    /// <summary>The most bytes an index grows to; a longer one is not extended (our choice: it fits a one-byte length).</summary>
     public const int MaxLength = 255;
 
     // FILETIME counts 100 ns ticks from 1601-01-01, which is .NET tick 504911232000000000.
