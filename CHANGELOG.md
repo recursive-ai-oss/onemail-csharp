@@ -99,7 +99,7 @@ Package validation against 0.3.0-preview.2 reports no breaking change, so no sup
 - Span-level `TryParse` for tools that find pieces elsewhere than a file's own structure puts them: `MimeHeaderBlock.TryParse`, `MimeEntity.TryParse`, `NdbSpan.TryParsePage` and `TryParseBlock`, `DbxSpan.TryParseSegment` and `TryParseRecord`, `CfbSpan.TryParseHeader` and `TryParseDirectoryEntry`.
 - `onemail recover`: DBX and OLM recovery with a JSON provenance report; `tools/recovery` (damaged OLM variants, DBX recovery checks against `undbx -r`), `DbxBuild.Deleted`/`Unlinked` in the test builder, fuzz targets `span-ndb`, `span-mime`, `span-cfb`, `dbx-recovery`, `olm-recovery`.
 
-- In-place writing of existing Unicode PSTs (preview; the commit path has had its independent review, see `docs/pst-writing.md`, *Review*): `PstStore.OpenForWriting` returns a `PstWritableStore` with `AddMessage`, `ReplaceMessage`, `MoveMessage`, `DeleteMessage`, `CreateFolder`, `RenameFolder`, `MoveFolder`, `DeleteFolder`, `Commit` and `Rollback`; `NdbEditor` (`.Pst.Ndb`) is the node-database layer under it: exclusive open, header CRC, allocation-map and density-list checks with typed refusals (`NdbEditRefusedException`, `NdbOpenRisks`), allocation from the maps with growth by range, copy-on-write B-trees with splits and merges, block reference counts, zeroing of freed space (opt out with `ZeroFreedSpace`), and a commit that switches the header once so a stop leaves the old or the new state. `docs/pst-writing.md` has the sequence.
+- In-place writing of existing Unicode PSTs (preview; the commit path has had the project's own review (not an external audit), see `docs/pst-writing.md`, *Review*): `PstStore.OpenForWriting` returns a `PstWritableStore` with `AddMessage`, `ReplaceMessage`, `MoveMessage`, `DeleteMessage`, `CreateFolder`, `RenameFolder`, `MoveFolder`, `DeleteFolder`, `Commit` and `Rollback`; `NdbEditor` (`.Pst.Ndb`) is the node-database layer under it: exclusive open, header CRC, allocation-map and density-list checks with typed refusals (`NdbEditRefusedException`, `NdbOpenRisks`), allocation from the maps with growth by range, copy-on-write B-trees with splits and merges, block reference counts, zeroing of freed space (opt out with `ZeroFreedSpace`), and a commit that switches the header once so a stop leaves the old or the new state. `docs/pst-writing.md` has the sequence.
 - `PstCompaction.CompactAsync` streams a PST into a new, smaller file; `StoreConversionOptions.AddToExistingPst` makes `Mail.ConvertAsync(..., ConvertFormat.Pst, existingPst)` add the converted items to that PST in place and commit when the conversion completes.
 - `tests/Durability` and `tools/pst/inplace-check.sh`: power-cut replays of every write and barrier of a scenario, process kills, and a random-operation soak.
 - `INdbNodeSink`: where the PST object writers put nodes (a new file's writer or an editor).
@@ -127,7 +127,7 @@ Package validation against 0.3.0-preview.2 reports no breaking change, so no sup
 - The calendar card and `MimeMailItem.CalendarParts` missed an .ics attachment typed `application/ics`.
 - OLM recovery decompressed each record entry twice (once to judge damage, once to read the records); it decompresses once.
 - `docs/ambiguities.md`: the PST/LTP rows are LT1 to LT4; they shared L1 to L4 with the MIME line-end rows. `docs/pst-writing.md` says why the exclusive open is advisory on Linux and macOS. `docs/compatibility.md` S/MIME results refreshed.
-- In-place writing, found by the independent review of the commit path (`docs/pst-writing.md`, *Review*):
+- In-place writing, found by the project's own review of the commit path (`docs/pst-writing.md`, *Review*):
   - A header with valid checksums and a lowered `ibFileEof` made `NdbEditor.Open` cut the file at that size without any opt-in, destroying everything after it. Both B-trees are now walked when the file is opened, and a file whose pages or blocks lie outside the recorded size, or whose size is not a size, is refused (`NdbRefusalReason.Damage`, never allowable); the file is cut only after that proof.
   - Allocation maps that add up but call space free that a tree reaches are refused (`AllocationMaps`; with the flag the maps are rebuilt) instead of being allocated from over live data.
   - A damaged `ibAMapLast` or `ibFileEof` could make a rebuild loop over a made-up number of ranges, or the next commit grow the file to it; sizes are now clamped to the file's length.
@@ -156,7 +156,7 @@ Package validation against 0.3.0-preview.2 reports no breaking change, so no sup
 
 ## [0.4.0-preview.1]
 
-On the local feed. Bodies, display and conversion close with this preview: RTF to HTML, HTML and text, best body, display HTML with its independent review passed, the calendar card, the Render package, conversions with loss reports, replies and forwards. It also carries the first Outlook writing (MSG and OFT, PST write primitives), opt-in recovery of damaged MSG files, and DKIM and ARC in the Cryptography package. What is checked, and the known gaps, are in [docs/compatibility.md](docs/compatibility.md).
+On the local feed. Bodies, display and conversion close with this preview: RTF to HTML, HTML and text, best body, display HTML with the project's own security review passed, the calendar card, the Render package, conversions with loss reports, replies and forwards. It also carries the first Outlook writing (MSG and OFT, PST write primitives), opt-in recovery of damaged MSG files, and DKIM and ARC in the Cryptography package. What is checked, and the known gaps, are in [docs/compatibility.md](docs/compatibility.md).
 
 ### Added
 
@@ -175,7 +175,7 @@ On the local feed. Bodies, display and conversion close with this preview: RTF t
 
 ### Security
 
-- Display HTML had its independent review (see `docs/display-html.md`, *Review*): no script execution, no fetch under the Block policy and no escape from the scope box in Chrome or Firefox. Fixed on the way: quadratic link-bracket trimming in plain-text display and per-reference part scans in `cid:`/location resolution (both denial of service on crafted input); control characters are no longer written; `format=flowed` quote depth is capped at 32; verify passes keep only URLs the first pass wrote; a parenthesis glued to a CSS value token is refused.
+- Display HTML had the project's own security review (not an external audit) (see `docs/display-html.md`, *Review*): no script execution, no fetch under the Block policy and no escape from the scope box in Chrome or Firefox. Fixed on the way: quadratic link-bracket trimming in plain-text display and per-reference part scans in `cid:`/location resolution (both denial of service on crafted input); control characters are no longer written; `format=flowed` quote depth is capped at 32; verify passes keep only URLs the first pass wrote; a parenthesis glued to a CSS value token is refused.
 
 ### Changed
 
@@ -210,7 +210,7 @@ On the local feed. Calendar and contacts close with this preview (speed rows in 
 - `MaildirStore.DeliverPath`: delivers and returns the path (`Deliver` re-listed the directory per message).
 - Outlook calendar and task items (MS-OXOCAL, MS-OXOTASK): appointments, recurrence blobs with exceptions, time zones, meeting requests, responses and cancellations, and tasks in the shared view, with conversion to and from iCalendar per MS-OXCICAL and loss reports.
 - Outlook for Mac OLM reading (`RecursiveAI.OneMail.Stores.Olm`): archives over the zip reader, every item kind with a lossless element tree, calendar and contact mapping with loss reports, and `Mail.Open` on `.olm`.
-- Display HTML (`RecursiveAI.OneMail.Display`): an allowlist sanitiser on the HTML DOM, a remote-content policy (block, allow or a rewrite callback), `cid:` and attachment resolution, and optional header and attachment blocks. It has not had its independent review yet.
+- Display HTML (`RecursiveAI.OneMail.Display`): an allowlist sanitiser on the HTML DOM, a remote-content policy (block, allow or a rewrite callback), `cid:` and attachment resolution, and optional header and attachment blocks. It has not had the project's own security review (not an external audit) yet.
 - Calendar and contact benchmark rows against Ical.Net and FolkerKinzel.VCards, with a libical reference, in `docs/benchmarks.md`.
 - `RtfHtmlConverter`: RTF written as RTF (no encapsulated HTML or text) becomes HTML and plain text with typed defects and limits; the Outlook item view uses it when no other body exists (`MailBody.Origin`).
 
