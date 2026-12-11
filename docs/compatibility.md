@@ -1,6 +1,6 @@
 # Fidelity and compatibility
 
-What OneMail reads and writes today, how each format is checked, and the gaps we know about. The tables are updated with every release; a gap is listed here, never hidden.
+What OneMail reads and writes today, how each format is checked, and the known gaps. The tables are updated with every release; a gap is listed here, never hidden.
 
 **Oracles** (run as released programs, black-box): MimeKit 4.18.2 (NuGet), Python 3.13.17 `email` and `mailbox`, Go 1.26.8
 `net/mail` and `mime/multipart`, Python `icalendar` 7.3.0 and `vobject` 0.9.9, libpff tools 20180714. Differences between
@@ -10,6 +10,16 @@ normalisation of the comparison; "unexplained" counts the rest.
 **Corpora:** the CMU Enron maildir (May 2015 version, 517,401 messages), Dovecot's `dovecot-crlf` mbox (2,859 messages by
 the oracles' split), Apache James Mime4j test messages (80), our generated probes, and the calendar data files listed in
 [`THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md). None of these is committed; `tools/corpus/` fetches them by pinned URL and hash.
+
+## Known gaps and cautions
+
+- **Writing to an existing PST in place is preview quality: keep a copy of the file before you write to it** ([pst-writing.md](pst-writing.md#in-place)). It commits by MS-PST's two-root protocol; its commit path was reviewed by an engineer who did not write it, and Outlook and its repair tool checked the output. A new PST from the builder is not covered by this caveat.
+- **`RecursiveAI.OneMail.Cryptography` is not published on nuget.org.** S/MIME, OpenPGP, DKIM and ARC are built and tested in this repository on OneCrypto, which is a preview, and a stable package cannot depend on a prerelease. The package publishes at the first 1.x release after OneCrypto 1.0, with prerelease versions on the way.
+- **Outlook.com provider rows have not been run.** Gmail passed over SMTP, IMAP and POP3 (27 pass, 0 fail); Outlook.com needs an OAuth client that is not set up. Yahoo and iCloud have not been run either. The Dovecot, Postfix, Stalwart and Cyrus containers pass.
+- **Outlook's verdict on a signature cannot be read unattended**, so S/MIME signature validity in Outlook's reading window is not checked (the window says "problems with the signature" for valid and tampered messages alike).
+- **The repair tool's 65,535-row limit.** `scanpst.exe` miscounts a table of more than 65,535 rows, on stores Outlook wrote as well as OneMail's, so a folder of 66,000 or more items could not be checked with it. Outlook itself opens those stores.
+- **The protocol rows are x64 only.** The container protocol suites have not been run on arm64.
+- **`LastVerbExecuted` after a real send** (the reply and forward marks Outlook keeps on the original) needs a message that was actually sent, and has not been checked against Outlook.
 
 ## Correctness sweep, 2026-11-04
 

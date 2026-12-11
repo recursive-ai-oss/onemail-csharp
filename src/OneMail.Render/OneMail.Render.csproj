@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Renders an email message to a tagged PDF or PNG pages in one call, on OneRender. Native platforms only (not browser WebAssembly).</Description>
+    <Description>Renders an email message to a tagged PDF or PNG pages in one call, without a browser, for OneMail, the pure C# email library for .NET. Native platforms only (not browser WebAssembly).</Description>
     <PackageTags>$(PackageTags);pdf;png;render</PackageTags>
     <!-- This package's own readme replaces the shared one; it is stamped with the release tag like the shared one. -->
     <PackageReadmeSource>$(MSBuildProjectDirectory)/PACKAGE.md</PackageReadmeSource>

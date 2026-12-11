@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <Description>The onemail command-line tool: inspect, convert, recover and export email files and stores.</Description>
+    <Description>The onemail command-line tool from OneMail, the pure C# email library for .NET: inspect, convert, recover and export email files and stores (PST, OST, MSG, mbox, Maildir, EML and more).</Description>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>onemail</ToolCommandName>
     <!-- A tool is not a library: nothing references it, so API validation and trimming do not apply to the package. -->

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Reads and writes email formats for .NET: MIME/EML, MBOX, Maildir, TNEF, MSG, PST/OST and more, with a lossless model and typed defects.</Description>
+    <Description>Email for .NET in pure C#: read and write MIME/EML, MSG, PST/OST, mbox, Maildir, TNEF, ICS and vCard losslessly, with typed defects instead of exceptions; convert between formats with loss reports and recover damaged stores. 12 to 15 times faster than MimeKit at parsing MIME; NativeAOT, trimming and browser WebAssembly supported.</Description>
     <PackageValidationBaselineVersion>$(OneMailPublishedVersion)</PackageValidationBaselineVersion>
   </PropertyGroup>
 

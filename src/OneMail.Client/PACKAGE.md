@@ -1,8 +1,10 @@
 # OneMail.Client
 
-The raw protocol layer under the IMAP, SMTP and POP3 clients of [OneMail](https://github.com/recursive-ai-oss/onemail-csharp): connections with implicit TLS, STARTTLS and `COMPRESS=DEFLATE`, command writers, response readers that turn every line into a typed tree, SASL, and a protocol trace with credentials redacted. It is for tools that need to drive a server by hand, including extensions no typed client knows.
+SMTP, IMAP and POP3 clients and SASL for [OneMail](https://github.com/recursive-ai-oss/onemail-csharp), the pure C# email library for .NET: send a message in one call, fetch and watch mailboxes with `ImapClient` and `Pop3Client`, or drive a server by hand through the raw protocol layer underneath, including extensions no typed client knows. Connections use implicit TLS, STARTTLS and `COMPRESS=DEFLATE`; SASL covers SCRAM, OAuth, NTLM, GSSAPI and more; the protocol trace redacts credentials. Level with MailKit on speed.
 
-Native platforms only (not browser WebAssembly). Checked against Dovecot, Postfix, Stalwart and Cyrus, and against Gmail over SMTP, IMAP and POP3; Outlook.com and arm64 protocol rows have not been run yet (<https://github.com/recursive-ai-oss/onemail-csharp/blob/main/docs/compatibility.md>). The typed `ImapClient`, `Pop3Client` and `SmtpClient`, `Mail.SendAsync` and the SASL mechanisms (SCRAM, OAuth, NTLM, GSSAPI and more) are on top of it.
+Native platforms only (not browser WebAssembly). Checked against Dovecot, Postfix, Stalwart, Cyrus and Gmail; what is checked and the known gaps: <https://github.com/recursive-ai-oss/onemail-csharp/blob/main/docs/compatibility.md>.
+
+The raw layer, with a message body going straight from the socket into the MIME reader:
 
 ```csharp
 using RecursiveAI.OneMail.Client.Imap.Protocol;

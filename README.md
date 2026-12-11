@@ -1,99 +1,147 @@
 # OneMail
 
-An email library for .NET with no dependency beyond the .NET base class library and its sibling libraries: the packages use OneArchive and OneHtml (the `.Render` package adds OneRender). It reads and writes the formats mail lives in, keeps what it reads lossless, and says what it repaired instead of throwing.
+**Email for .NET in pure C#: read and write every format mail lives in
+(MIME, MSG, PST/OST, mbox, Maildir, ICS, vCard), losslessly, and send and
+fetch over SMTP, IMAP and POP3.** One library in place of MimeKit, MailKit,
+a PST reader, an MSG reader and a calendar library, and 12 to 15 times
+faster than MimeKit at parsing MIME. No native code; NativeAOT, trimming
+and browser WebAssembly supported.
 
-> **1.0.** Reading works for MIME, the mailbox stores, ICS/vCard, MSG/OFT, PST/OST, TNEF, OLM and DBX; writing for MIME, the mailbox stores, ICS/vCard, MSG/OFT and Unicode PST (a new file with the builder, or an existing file in place); recovery of damaged PST/OST, DBX and OLM; SMTP, IMAP and POP3 clients; display HTML and PDF/PNG rendering. In-place PST writing commits by MS-PST's two-root protocol; its commit path was reviewed by an engineer who did not write it, and Outlook and its repair tool checked the output. **Writing to an existing PST in place is preview quality: keep a copy of the file before you write to it** ([docs/pst-writing.md](docs/pst-writing.md#in-place)). A new PST from the builder is not covered by that caveat. What is checked, and the known gaps: [docs/compatibility.md](docs/compatibility.md).
->
-> **`.Cryptography` is not part of 1.0.** S/MIME, OpenPGP, DKIM and ARC (`RecursiveAI.OneMail.Cryptography`) are built and tested in this repository on OneCrypto, which is still a preview, and a stable package cannot depend on a prerelease. The package publishes at the first 1.x release after OneCrypto 1.0, with prerelease versions on the way.
->
-> **Display HTML was reviewed by an engineer who did not write it.** Script execution and network fetch under the Block policy were checked in Chrome and Firefox; the threat model and what the output assumes (one message per frame or document) are in [docs/display-html.md](docs/display-html.md#review).
+[![NuGet](https://img.shields.io/nuget/v/RecursiveAI.OneMail)](https://www.nuget.org/packages/RecursiveAI.OneMail)
+[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4)](#install)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
-## Known gaps
+How many times faster OneMail is than the fastest .NET library for each
+job (median time, geometric mean over each area's benchmark rows, x64 and
+arm64):
 
-Listed in full in [docs/compatibility.md](docs/compatibility.md); none is hidden.
+| Job | Compared with | x64 | arm64 |
+|---|---|---:|---:|
+| Parse MIME: headers, bodies, attachments | MimeKit 4.18.2 | 15× | 12× |
+| Write and build MIME | MimeKit 4.18.2 | 23× | 22× |
+| Read MSG files | MsgReader 6.2.0 | 10× | 9.7× |
+| Read PST and OST stores | XstReader.Api 1.0.6 | 5.1× | 3.1× |
+| Parse ICS calendars | Ical.Net 5.2.3 | 11.5× | 9.6× |
+| Expand recurring events | Ical.Net 5.2.3 | 3.6× | 3.0× |
+| Read TNEF (winmail.dat) | MimeKit 4.18.2 | 2.8× | 3.5× |
+| Parse vCards | FolkerKinzel.VCards 8.2.0 | 1.4× | 1.2× |
+| IMAP fetch, SMTP send | MailKit 4.18.2 | 1.1× (level) | not measured |
 
-- **Outlook.com provider rows have not been run.** Gmail passed over SMTP, IMAP and POP3 (27 pass, 0 fail); Outlook.com needs an OAuth client that is not set up yet. Yahoo and iCloud have not been run either. The Dovecot, Postfix, Stalwart and Cyrus containers pass.
-- **Outlook's verdict on a signature cannot be read unattended**, so S/MIME signature validity in Outlook's reading window is not checked (the window says "problems with the signature" for valid and tampered messages alike).
-- **The repair tool's 65,535-row limit.** `scanpst.exe` miscounts a table of more than 65,535 rows, on stores Outlook wrote as well as ours, so a folder of 66,000 or more items could not be checked with it. Outlook itself opens those stores.
-- **The protocol rows are x64 only.** The container protocol suites have not been run on arm64.
-- **`LastVerbExecuted` after a real send** (the reply and forward marks Outlook keeps on the original) needs a message that was actually sent, and has not been checked against Outlook.
+IMAP and SMTP are level with MailKit: 1.1× faster on average, and 3%
+slower on a small SMTP send. Building a MIME message is
+faster but allocates more memory than MimeKit does. Every row, with allocations and peak memory:
+[benchmarks](docs/benchmarks.md).
+
+## Why OneMail
+
+- **Every format, read and written.** Reads MIME/EML, MHTML (saved web
+  pages), Outlook's MSG/OFT, PST and OST, TNEF (winmail.dat), mbox, Maildir, EMLX, OLM (Outlook for Mac), DBX
+  (Outlook Express), ICS and vCard. Writes MIME, the mailbox stores, MSG/OFT,
+  ICS/vCard and Unicode PST.
+- **Lossless.** An untouched MIME, ICS or vCard file writes back byte for
+  byte; Outlook data round-trips property for property. Converting between
+  formats (PST to mbox, MSG to EML, mbox to PST) returns a report of
+  anything that did not carry over.
+- **Never throws on bad mail.** Malformed input is repaired and every repair
+  is a typed defect with its byte offset. Damaged PST, OST, DBX and OLM
+  files can be recovered into a new store.
+- **Clients included.** SMTP, IMAP (with IDLE) and POP3, with SASL (SCRAM,
+  OAuth, NTLM, GSSAPI and more) and a raw protocol layer for driving a
+  server by hand.
+- **Safe to show.** Display HTML is sanitised, with remote content blocked
+  unless you allow it ([threat model](docs/display-html.md)); the `.Render`
+  package turns a message into a tagged PDF or PNG pages without a browser.
+- **Low-level access when you need it.** The one-line `Mail.*` calls sit
+  on public, documented layers (the MIME reader and writer, the PST
+  structures, the protocol layer) for repair, forensics and tools.
+
+Writing to an existing PST in place is preview quality: keep a copy of
+the file before you write to it ([PST writing](docs/pst-writing.md#in-place)).
+A new PST from the builder is not affected. What is checked, against
+which programs, and the known gaps: [compatibility](docs/compatibility.md).
+
+## Install
+
+```sh
+dotnet add package RecursiveAI.OneMail
+```
+
+The namespace is `RecursiveAI.OneMail`. Target framework `net10.0`.
+
+| Package | Adds |
+|---|---|
+| `RecursiveAI.OneMail` | The formats, the models, conversion and recovery, display HTML |
+| `RecursiveAI.OneMail.Client` | SMTP, IMAP, POP3 and SASL |
+| `RecursiveAI.OneMail.Render` | A message to PDF or PNG pages |
+| `RecursiveAI.OneMail.Calendar` | ICS, vCard, recurrence and time zones on their own; depends on .NET only |
+| `RecursiveAI.OneMail.Cli` | The `onemail` tool: inspect, convert, recover and export (`dotnet tool install -g RecursiveAI.OneMail.Cli`) |
 
 ## Quick start
 
-Each snippet is the whole task; the runnable versions are in [`samples/`](samples).
-
-**Reading** ([ParseMessage](samples/ParseMessage/Program.cs)):
-
 ```csharp
+using RecursiveAI.OneMail;
+using RecursiveAI.OneMail.Conversion.Stores;
+
+// Read a message. Malformed input is repaired and reported in message.Defects, not thrown.
 IMailItem message = Mail.Parse(File.ReadAllBytes("message.eml"));
 Console.WriteLine($"{message.Subject} from {message.From[0]}: {message.BestBody?.ReadText()}");
-```
 
-**Opening stores**: PST, OST, mbox, Maildir, OLM, DBX, MSG and EML, found by content ([OpenStore](samples/OpenStore/Program.cs)):
-
-```csharp
+// Open a mail store (PST, OST, mbox, Maildir, OLM, DBX; the content decides) and stream its items.
 await using MailContainer store = Mail.Open("archive.pst");
-await foreach (IMailItem item in store) Console.WriteLine(item.Subject);
+await foreach (IMailItem item in store) Console.WriteLine($"{item.Provenance.Folder}: {item.Subject}");
+
+// Convert a whole store, with a report of anything that did not carry over.
+StoreConversionReport report = await Mail.ConvertAsync("archive.pst", ConvertFormat.Mbox, "archive.mbox");
+Console.WriteLine($"{report.ItemsWritten} written, {report.ItemsWithContentLoss} with content loss");
 ```
 
-**Converting**, with the loss report ([Convert](samples/Convert/Program.cs)):
+Sending, with `RecursiveAI.OneMail.Client`:
 
 ```csharp
-StoreConversionReport report = await Mail.ConvertAsync("archive.pst", ConvertFormat.Mbox, "out");
+using RecursiveAI.OneMail;
+using RecursiveAI.OneMail.Client.Sasl;
+using RecursiveAI.OneMail.Client.Smtp;
+using RecursiveAI.OneMail.Composition;
+
+// STARTTLS, the strongest login the server offers, send, QUIT.
+SmtpSendResult sent = await Mail.SendAsync(
+    new OutgoingMessage { From = "me@example.com", To = ["you@example.com"], Subject = "Hello", Text = "Hi." },
+    new SmtpClientOptions { Host = "smtp.example.com", Credentials = new SaslCredentials { UserName = "me@example.com", Password = "secret" } });
+Console.WriteLine(sent.Delivered ? "queued" : "not accepted");
 ```
 
-**Sending** (`RecursiveAI.OneMail.Client`; [Sending](samples/Sending/Program.cs)), and **replying** ([ReplyAndSend](samples/ReplyAndSend/Program.cs)):
+Runnable versions of these and more (replying, IMAP, display HTML and PDF)
+are in [`samples/`](samples). Coming from MimeKit or MailKit?
+[The migration guide](docs/migrating-from-mimekit.md) maps the calls.
 
-```csharp
-await Mail.SendAsync(new OutgoingMessage { From = me, To = [you], Subject = "Hello", Text = "Hi." }, new SmtpClientOptions { Host = "smtp.example.com", Credentials = creds });
-await Mail.SendAsync(original.CreateReply(new CompositionOptions { From = me }).Message, server);
-```
+## Where to go
 
-**IMAP** ([Imap](samples/Imap/Program.cs)), **display HTML and PDF** ([Display](samples/Display/Program.cs)):
+- **Messages:** [reading MIME](docs/mime-reading.md), [bodies](docs/bodies.md),
+  [composing, replies and forwards](docs/composition.md),
+  [display HTML](docs/display-html.md), [PDF and PNG](docs/render.md),
+  [reports and MHTML](docs/reports-and-mhtml.md).
+- **Outlook data:** [MSG](docs/msg.md), [TNEF](docs/tnef.md), [MAPI](docs/mapi.md),
+  [PST messaging](docs/pst-messaging.md), [PST writing](docs/pst-writing.md),
+  [OLM](docs/olm.md), [recovery](docs/recovery.md), [conversion](docs/conversion.md).
+- **Mailboxes:** [mbox, Maildir, EMLX and DBX](docs/mailboxes.md).
+- **Calendars and contacts:** [ICS](docs/calendar.md), [recurrence](docs/recurrence.md),
+  [Outlook calendar items](docs/calendar-items.md), [vCard](docs/contacts.md),
+  [jCal and xCal](docs/jcal-xcal.md).
+- **Protocols:** [SMTP](docs/smtp.md), [IMAP](docs/imap.md), [POP3](docs/pop3.md),
+  [SASL](docs/sasl.md), [the protocol layer](docs/client-protocol.md),
+  [tested providers](docs/providers.md).
+- **Evidence:** [compatibility and known gaps](docs/compatibility.md),
+  [fidelity](docs/fidelity.md), [benchmarks](docs/benchmarks.md),
+  [how ambiguous input is resolved](docs/ambiguities.md).
+- **Building from source:** [CONTRIBUTING.md](CONTRIBUTING.md).
+- **What changed:** [CHANGELOG.md](CHANGELOG.md).
 
-```csharp
-await foreach (ImapEvent e in imap.IdleAsync(stop: token)) Console.WriteLine(e.Kind);
-DisplayResult html = message.ToDisplayHtml();   // sanitised; await message.ToPdfAsync(stream) with .Render
-```
+## License
 
-Coming from MimeKit or MailKit? [docs/migrating-from-mimekit.md](docs/migrating-from-mimekit.md) maps the calls.
+Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE)
+at your option. Copyright (c) Recursive AI, LLC.
 
-## Goals
-
-- **Reads:** MIME/EML, MHTML, TNEF, MSG/OFT, PST and OST, MBOX variants, Maildir, EMLX, OLM, DBX, ICS and vCard (and their JSON/XML forms).
-- **Writes:** the exchange formats, MSG/OFT and Unicode PST.
-- **Lossless and lenient:** untouched MIME, ICS and vCard write back byte for byte; Outlook data round-trips property for property; every repair of malformed input is a typed defect with its byte offset.
-- **Every layer public:** random-access sources, the MIME reader and writer, the PST layers and the raw protocol layer, with a one-line happy path on top.
-- **Protocols** in a separate package: SMTP, IMAP, POP3 and SASL. **Cryptography** (DKIM, ARC, S/MIME, OpenPGP) follows the first 1.x after OneCrypto 1.0.
-- **NativeAOT, trimming and browser WebAssembly** (format core) are supported targets from the start.
-
-## Packages
-
-All packages target `net10.0` and share one version.
-
-| Package | Contents | Depends on |
-|---|---|---|
-| `RecursiveAI.OneMail.Calendar` | ICS, vCard, JSON/XML forms, recurrence, time zones | .NET only |
-| `RecursiveAI.OneMail` | the formats, the models and the one-line entry points | `.Calendar`, `RecursiveAI.OneArchive`, `RecursiveAI.OneHtml` |
-| `RecursiveAI.OneMail.Client` | SMTP, IMAP, POP3, SASL and the raw protocol layer | `RecursiveAI.OneMail` |
-| `RecursiveAI.OneMail.Render` | a message to PDF or PNG pages | `RecursiveAI.OneMail`, `RecursiveAI.OneRender` |
-| `RecursiveAI.OneMail.Cli` | the `onemail` command-line tool | `RecursiveAI.OneMail` |
-
-`RecursiveAI.OneMail.Cryptography` (S/MIME, OpenPGP, DKIM, ARC) is not in 1.0.0: it publishes at the first 1.x after OneCrypto 1.0, with previews on the way.
-
-## Clean room
-
-OneMail is written from public specifications (RFCs, Microsoft's Open Specifications, WHATWG) and from observing released programs as black boxes. The source of other mail libraries is not read.
-
-## Not affiliated
-
-This project is unaffiliated with other products named OneMail.
-
-## Building
-
-See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Licence
-
-MIT OR Apache-2.0, at your option: [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE). Copyright (c) Recursive AI, LLC.
-
+OneMail is written from public specifications (RFCs, Microsoft's Open
+Specifications, WHATWG) and from observing released programs as black boxes;
+the source of other mail libraries is not read. It is unaffiliated with
+other products named OneMail.
