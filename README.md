@@ -1,5 +1,7 @@
 # OneMail
 
+[Website](https://recursiveai.org/onemail/) · [Docs](https://recursiveai.org/onemail/docs/) · [Cookbook](https://recursiveai.org/onemail/cookbook/)
+
 **Email for .NET in pure C#: read and write every format mail lives in
 (MIME, MSG, PST/OST, mbox, Maildir, ICS, vCard), losslessly, and send and
 fetch over SMTP, IMAP and POP3.** One library in place of MimeKit, MailKit,
