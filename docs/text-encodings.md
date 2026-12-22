@@ -79,11 +79,11 @@ Decode rules:
 - A fold (CRLF, or a bare CR/LF, followed by space or tab) is removed first; the white space after it stays (RFC 5322 §2.2.3).
 - White space between two adjacent encoded words is dropped; between a word and plain text it stays (RFC 2047 §6.2).
 - `charset*language` is accepted; the language is ignored (RFC 2231 §5).
-- B: characters outside the alphabet and data after padding are skipped; wrong or missing padding and a one-character tail are `InvalidBase64`; the bytes that can be decoded are kept.
+- B: characters outside the alphabet are ignored (RFC 2045 §6.8) and reported (`InvalidBase64`), as are missing or surplus padding. A word that cannot be decoded without losing data (nothing in the alphabet, data after the padding, a single left-over character, or padding alone) stays in the text as written (`InvalidBase64`, RFC 2047 §6.3).
 - Q: `_` is a space; `=XX` is a byte; `=` without two hex digits stays a literal `=` (`InvalidQuotedPrintable`).
 - A word is `=?charset?B|Q?text?=` with the text ending at the first `?=`. White space (space, tab) inside the text is accepted and reported (`MalformedEncodedWord`); CR/LF inside, an encoding other than B/Q (case-insensitive)
   or a missing `?=` make it not a word: the characters stay literal (`MalformedEncodedWord`) and scanning resumes two bytes later. An empty or space-containing charset, or a missing `?` structure, is not
-  recognised as a word at all: literal text, no issue.
+  recognised as a word at all: literal text, no issue, except that a value ending right after `=?charset?` or `=?charset?B` is a word cut off (`MalformedEncodedWord`).
 - Longer than 75 characters: decoded, `EncodedWordTooLong`.
 - Plain 8-bit text: UTF-8 if valid (RFC 6532), else the fallback charset (default windows-1252), `AmbiguousRaw8Bit`.
 
@@ -95,8 +95,11 @@ Ambiguities and their resolutions:
 | Adjacent words with the same charset (case-insensitive) | the bytes of the run are decoded together, so a multibyte character or an ISO-2022 shift split between words survives; words with different charsets are decoded separately | `AmbiguousSplitMultibyte` (UTF-8 only: reported when a word alone is not valid UTF-8) |
 | Encoded word in a quoted string or parameter value | decoded | `AmbiguousEncodedWordInQuotedString` |
 | White space inside an encoded word | decoded | `MalformedEncodedWord` |
-| Invalid base64 / Q escape | repaired as above | `InvalidBase64` / `InvalidQuotedPrintable` |
+| Base64 that cannot be decoded in full | the word stays as written | `InvalidBase64` |
+| Invalid Q escape, wrong base64 padding | the word is decoded; a bad escape stays as written inside it | `InvalidQuotedPrintable` / `InvalidBase64` |
 | `=?` that does not start a word, tried again inside | the scan resumes at the next `=?`, so `=?=?utf-8?Q?abc?=?=` decodes the inner word | none |
+
+Writing a header field: in free text (every field but those with their own syntax, such as addresses, identifiers, `Content-*` except `Content-Description`, `List-*` and signatures) a value with non-ASCII characters is passed through `Rfc2047.Encode`. An ASCII value that holds an encoded word which can be decoded is taken as already encoded by the caller and written as given, so reading the field gives the decoded text. Any other value holding `=?` is passed through `Rfc2047.Encode`, so it reads back as given. With UTF-8 headers non-ASCII characters stay as they are. A display name follows the same rule: one holding `=?` but no encoded word is written as encoded words. `OutgoingMessage.Subject` and the subjects of replies and forwards are plain text: without UTF-8 headers an encoded word in them is encoded again and reads back as written; with UTF-8 headers it is written as given. Parameter values are not treated this way: a printable ASCII value is written as a quoted string.
 
 Encode rules: text without characters outside printable ASCII (and without `=?`) is returned unchanged. Otherwise each maximal group of tokens that need encoding, together with the
 white space between them (a decoder drops it), becomes encoded words of at most 75 characters, never cutting a character (or a surrogate pair), B or Q whichever is shorter. Q uses only

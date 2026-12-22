@@ -106,7 +106,7 @@ public enum MapiDefectKind
     /// <summary>An object property (an embedded message) names its subnode directly instead of through the NID-and-size structure; the NID is used (ambiguity table).</summary>
     AmbiguousObjectReference,
 
-    /// <summary>A table's row identifier is not the NID the object it describes is stored under, or an object is listed twice.</summary>
+    /// <summary>A table's row identifier is not the NID the object it describes is stored under, an object is listed twice, or a stored object is not listed; the stored nodes decide what is read.</summary>
     RowIdMismatch,
 
     // ---- recovered compound files
@@ -118,6 +118,14 @@ public enum MapiDefectKind
 
     /// <summary>Recovery shortened a stream because its sector chain breaks before the size the directory declares; the offset is the length kept. Properties read from it hold only the bytes before the break.</summary>
     StreamDamaged,
+
+    // ---- entry IDs
+    /// <summary>
+    /// A one-off entry ID holds its two option flag bytes in reverse order (<c>90 01</c> where MS-OXCDATA 2.2.5.1 gives <c>01 90</c>),
+    /// as OneMail 1.0.1 and earlier wrote them. Its strings are read as UTF-16; the stored bytes are not changed. Reported by the views
+    /// that read such entry IDs (<c>MapiDistributionList.Defects</c>, the item's <c>Defects</c>), not by the property readers.
+    /// </summary>
+    OneOffFlagsSwapped,
 }
 
 /// <summary>One thing a MAPI reader found wrong, and where.</summary>

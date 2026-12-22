@@ -256,14 +256,80 @@ public sealed class VCardView : IEquatable<VCardView>
     /// <summary>The underlying tree node.</summary>
     public Component Component { get; }
 
-    /// <summary>The declared version.</summary>
-    public VCardVersion Version => (Component.FindProperty("VERSION")?.Value.Trim()) switch
+    // What has been looked up over the component, rebuilt when its items or any property's name or group change.
+    private Index? _index;
+    private VersionValue? _version;
+
+    private sealed record VersionValue(string? Text, VCardVersion Version);
+
+    private sealed class Index(Component component, long edits, long renames)
     {
-        "2.1" => VCardVersion.V21,
-        "3.0" => VCardVersion.V30,
-        "4.0" => VCardVersion.V40,
-        _ => VCardVersion.Unknown,
-    };
+        private Dictionary<string, List<ContentProperty>>? _groups;
+
+        internal long Edits { get; } = edits;
+
+        internal long Renames { get; } = renames;
+
+        internal ContentProperty? Version { get; } = component.FindProperty("VERSION");
+
+        internal Dictionary<string, List<ContentProperty>> Groups => _groups ??= Group();
+
+        private Dictionary<string, List<ContentProperty>> Group()
+        {
+            Dictionary<string, List<ContentProperty>> groups = new(StringComparer.OrdinalIgnoreCase);
+            foreach (ContentProperty p in component.Properties)
+            {
+                if (p.Group is { } name)
+                {
+                    if (!groups.TryGetValue(name, out List<ContentProperty>? members))
+                    {
+                        groups[name] = members = [];
+                    }
+
+                    members.Add(p);
+                }
+            }
+
+            return groups;
+        }
+    }
+
+    private Index Lookups()
+    {
+        Index? index = _index;
+        long edits = Component.Edits;
+        long renames = ContentProperty.Renames;
+        if (index is null || index.Edits != edits || index.Renames != renames)
+        {
+            _index = index = new Index(Component, edits, renames);
+        }
+
+        return index;
+    }
+
+    /// <summary>The declared version.</summary>
+    public VCardVersion Version
+    {
+        get
+        {
+            // Asked for by every text read, so the VERSION line is not searched for (or trimmed) each time.
+            ContentProperty? p = Lookups().Version;
+            string? value = p?.Value;
+            VersionValue? known = _version;
+            if (known is null || !ReferenceEquals(known.Text, value))
+            {
+                _version = known = new VersionValue(value, value?.Trim() switch
+                {
+                    "2.1" => VCardVersion.V21,
+                    "3.0" => VCardVersion.V30,
+                    "4.0" => VCardVersion.V40,
+                    _ => VCardVersion.Unknown,
+                });
+            }
+
+            return known.Version;
+        }
+    }
 
     /// <summary>The VERSION value as written, or null.</summary>
     public string? VersionText => Component.FindProperty("VERSION")?.Value.Trim();
@@ -788,8 +854,24 @@ public sealed class VCardView : IEquatable<VCardView>
     /// <summary>The properties of one group, for example <c>item1.EMAIL</c> and <c>item1.X-ABLabel</c> together.</summary>
     /// <param name="group">The group name (ASCII case-insensitive).</param>
     /// <returns>The properties in order.</returns>
-    public IEnumerable<ContentProperty> GetGroup(string group) =>
-        Component.Properties.Where(p => string.Equals(p.Group, group, StringComparison.OrdinalIgnoreCase));
+    public IEnumerable<ContentProperty> GetGroup(string group)
+    {
+        // Null asks for the ungrouped properties, which the index does not hold.
+        if (group is null)
+        {
+            foreach (ContentProperty p in Component.Properties.Where(p => p.Group is null))
+            {
+                yield return p;
+            }
+        }
+        else if (Lookups().Groups.TryGetValue(group, out List<ContentProperty>? members))
+        {
+            foreach (ContentProperty p in members)
+            {
+                yield return p;
+            }
+        }
+    }
 
     /// <inheritdoc />
     public bool Equals(VCardView? other) => other is not null && ReferenceEquals(Component, other.Component);

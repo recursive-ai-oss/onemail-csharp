@@ -60,6 +60,7 @@ case("bnd-08-inner-prefix-of-outer", "Inner boundary `in` is a prefix of the out
 case("bnd-09-no-boundary-param", "multipart/mixed with no boundary parameter.", crlf(BASE + MIME + "Content-Type: multipart/mixed\n\n--abc\n%s--abc--\n" % P1))
 case("bnd-10-empty-boundary-param", "multipart/mixed with `boundary=\"\"`.", multi('boundary=""', "--abc\n%s--abc--\n" % P1))
 case("bnd-11-boundary-with-space", "Quoted boundary containing a space and a trailing space.", multi('boundary="a b "', "--a b \n%s--a b \n%s--a b --\n" % (P1, P2)))
+case("bnd-27-trailing-space-boundary-trimmed-delimiters", "Boundary with a trailing space; delimiters written without it.", multi('boundary="a b "', "--a b\n%s--a b\n%s--a b--\n" % (P1, P2)))
 case("bnd-12-unquoted-special-chars", "Unquoted boundary containing `/` and `=` (needs quoting per RFC 2045 tspecials).", multi("boundary=a/b=c", "--a/b=c\n%s--a/b=c--\n" % P1))
 case("bnd-13-duplicate-boundary-param", "Two boundary parameters with different values.", multi('boundary="one"; boundary="two"', "--one\n%s--one--\n--two\n%s--two--\n" % (P1, P2)))
 case("bnd-14-case-sensitive", "Delimiter case differs from the parameter (`--ABC` vs `abc`).", multi('boundary="abc"', "--ABC\n%s--abc\n%s--abc--\n" % (P1, P2)))
@@ -204,6 +205,17 @@ case("enc-27-iso2022jp", "ISO-2022-JP encoded word.", simple("").replace(b"Subje
 case("enc-28-empty-word", "Empty encoded text `=?utf-8?q??=`.", simple("").replace(b"Subject: probe", b"Subject: a =?utf-8?q??= b"))
 case("enc-29-comments-subject", "Comments and Keywords with encoded words.", simple("Comments: =?utf-8?q?c=C3=A9?=\nKeywords: =?utf-8?q?k?=, plain\n"))
 case("enc-30-2047-in-ct-name", "Encoded word in the Content-Type `name` parameter, unquoted token form.", multi('boundary="abc"', '--abc\nContent-Type: application/octet-stream; name==?utf-8?q?a=C3=A9.bin?=\n\nDATA\n--abc--\n'))
+def subject(value):
+    return simple("").replace(b"Subject: probe", b"Subject: " + value)
+
+
+case("enc-31-base64-stray-character", "Base64 word with a character outside the alphabet.", subject(b"=?utf-8?B?aGVs!bG8=?= tail"))
+case("enc-32-base64-data-after-padding", "Base64 word with data after its padding.", subject(b"=?utf-8?B?aGk=aGk=?= tail"))
+case("enc-33-base64-one-character-tail", "Base64 word cut to a single trailing character.", subject(b"=?utf-8?B?aGVsb?= tail"))
+case("enc-34-base64-no-padding", "Base64 word without its padding.", subject(b"=?utf-8?B?aGVsbG8?= tail"))
+case("enc-35-q-bad-escape", "Q word with `=` not followed by two hex digits.", subject(b"=?utf-8?Q?a=ZZb=4?= tail"))
+case("enc-36-word-cut-off", "A value that ends inside an encoded word.", subject(b"a =?utf-8?B?aGVs"))
+case("enc-37-word-cut-after-charset", "A value that ends right after the encoding letter.", subject(b"a =?utf-8?B"))
 
 # ---- addresses -------------------------------------------------------------------------------------------------
 def addr(value, header="To"):

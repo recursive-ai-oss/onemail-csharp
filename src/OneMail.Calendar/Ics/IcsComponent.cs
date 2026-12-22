@@ -239,9 +239,17 @@ public sealed class IcsComponent : IEquatable<IcsComponent>
     public IcsUtcOffset? OffsetTo => IcsUtcOffset.TryParse(Component.FindProperty("TZOFFSETTO")?.Value, out IcsUtcOffset o) ? o : null;
 
     /// <summary>Every RRULE that parses.</summary>
-    public IReadOnlyList<RecurrenceRule> RecurrenceRules => Component.FindProperties("RRULE")
-        .Select(p => RecurrenceRule.TryParse(p.Value, p.GetParameter("TZID") ?? Component.FindProperty("DTSTART")?.GetParameter("TZID"), out RecurrenceRule r) ? r : null)
-        .OfType<RecurrenceRule>().ToList();
+    public IReadOnlyList<RecurrenceRule> RecurrenceRules
+    {
+        get
+        {
+            // Looked up once: a component can hold many rules, and DTSTART can come after all of them.
+            string? start = Component.FindProperty("DTSTART")?.GetParameter("TZID");
+            return Component.FindProperties("RRULE")
+                .Select(p => RecurrenceRule.TryParse(p.Value, p.GetParameter("TZID") ?? start, out RecurrenceRule r) ? r : null)
+                .OfType<RecurrenceRule>().ToList();
+        }
+    }
 
     /// <summary>Every EXDATE or RDATE value that is a DATE or DATE-TIME (PERIOD values of RDATE are skipped; read them with <see cref="RecurrencePeriods"/>).</summary>
     /// <param name="property">EXDATE or RDATE.</param>

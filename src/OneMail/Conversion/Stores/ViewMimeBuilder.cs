@@ -36,7 +36,7 @@ internal static class ViewMimeBuilder
             MimeEntity htmlSide = html;
             if (inline.Count > 0)
             {
-                var related = new MimeMultipart("related", Boundary());
+                var related = MimeMultipart.WithOwnBoundary("related", Boundary());
                 related.Add(html);
                 foreach (IMailAttachment a in inline)
                 {
@@ -46,7 +46,7 @@ internal static class ViewMimeBuilder
                 htmlSide = related;
             }
 
-            var alt = new MimeMultipart("alternative", Boundary());
+            var alt = MimeMultipart.WithOwnBoundary("alternative", Boundary());
             alt.Add(text);
             alt.Add(htmlSide);
             body = alt;
@@ -56,7 +56,7 @@ internal static class ViewMimeBuilder
             body = html ?? text ?? Empty();
             if (inline.Count > 0)
             {
-                var related = new MimeMultipart("related", Boundary());
+                var related = MimeMultipart.WithOwnBoundary("related", Boundary());
                 related.Add(body);
                 foreach (IMailAttachment a in inline)
                 {
@@ -70,7 +70,7 @@ internal static class ViewMimeBuilder
         MimeEntity root = body;
         if (other.Count > 0)
         {
-            var mixed = new MimeMultipart("mixed", Boundary());
+            var mixed = MimeMultipart.WithOwnBoundary("mixed", Boundary());
             mixed.Add(body);
             foreach (IMailAttachment a in other)
             {
@@ -179,7 +179,9 @@ internal static class ViewMimeBuilder
         return at > 0 && at < s.Length - 1 && !s.AsSpan().ContainsAny(NotInAddress);
     }
 
-    private static string OneLine(string s) => s.AsSpan().ContainsAny('\r', '\n') ? s.Replace("\r\n", " ", StringComparison.Ordinal).Replace('\r', ' ').Replace('\n', ' ') : s;
+    private static string OneLine(string s) => s.AsSpan().ContainsAny('\r', '\n', '\0')
+        ? s.Replace("\r\n", " ", StringComparison.Ordinal).Replace('\r', ' ').Replace('\n', ' ').Replace("\0", string.Empty, StringComparison.Ordinal)
+        : s;
 
     private static MimePart Empty()
     {
@@ -217,7 +219,7 @@ internal static class ViewMimeBuilder
 
     private static MimePart Attachment(IMailAttachment a, LossReport report)
     {
-        string type = a.ContentType.Contains('/', StringComparison.Ordinal) && a.ContentType.AsSpan().IndexOfAny(" ;\r\n") < 0 ? a.ContentType : "application/octet-stream";
+        string type = FieldSyntax.IsMediaType(a.ContentType) ? a.ContentType : "application/octet-stream";
         string? name = a.FileName is null ? null : OneLine(a.FileName);
         var part = new MimePart(type + (name is null ? string.Empty : MimeHeaderValue.Parameter("name", name)));
         using (Stream s = a.Open())

@@ -274,7 +274,8 @@ internal sealed class SanitizerContext(SanitizerOptions options, bool verify, Ha
     /// </summary>
     public string? AcceptCallerUrl(string? url)
     {
-        if (url is null || url.Length > 8_000_000)
+        // An inlined image is the caller's own data and is limited where it is made (DisplayOptions.MaxInlineImageBytes).
+        if (url is null || (url.Length > 8_000_000 && !url.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)))
         {
             return null;
         }

@@ -111,6 +111,9 @@ public enum RtfDefectKind
 
     /// <summary>A <c>\cell</c> comes where no table row was defined (<c>\trowd</c>); it is treated as a tab between texts.</summary>
     AmbiguousBareCell,
+
+    /// <summary>A HYPERLINK field's target has a scheme other than http, https, mailto, tel or ftp (or holds control characters, or starts with two slashes or backslashes), so no link is written; the field's text is kept.</summary>
+    UnsafeLinkTarget,
 }
 
 /// <summary>One repair or limit hit, with where in the input it happened.</summary>

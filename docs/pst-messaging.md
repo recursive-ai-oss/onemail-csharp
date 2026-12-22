@@ -26,7 +26,8 @@ PST, OST and MSG files.
   raises `NodeMissing` or `ContextUnreadable`; nothing is dropped.
 - **Folders.** From the root folder's hierarchy table, depth first. A folder reached twice, or deeper than
   `MaxFolderDepth`, is not entered again (`FolderLoop`). Contents tables list the messages; a message listed in a table
-  whose node is missing is reported (`NodeMissing`) and skipped.
+  whose node is missing is reported (`NodeMissing`) and skipped, unless the folder has a node of that kind that no row
+  lists, which is then read for it (`RowIdMismatch`, ambiguity P3). Hierarchy tables follow the same rule.
 - **Search folders** (their contents are links to other folders' messages) and **associated (FAI) messages** (rules, views,
   settings) are not enumerated by default: `PstMessageSet.Normal` is the ordinary contents of ordinary folders; `Associated` and
   `All` add the hidden messages. Search folders are listed by `EnumerateFolders` (`IsSearchFolder`) but their contents are not
@@ -34,9 +35,9 @@ PST, OST and MSG files.
 - **Messages.** The property context is read when the message is opened. Values held in the heap are copied at that point;
   values held in subnodes (large bodies, attachment data, big tables) stay on disk and are read when asked, by range
   (`PstValueStream` for streams). Items therefore need no disposal and stay valid until the store is disposed.
-- **Recipients and attachments.** Each table is a table context in a subnode of the message. The row's identifier is checked
-  against the subnode the object is stored under (`RowIdMismatch`). A row whose properties are in a separate subnode
-  (attachments) is merged with it; the table's bookkeeping columns (0x67F2, 0x67F3) are not exposed as properties.
+- **Recipients and attachments.** Each table is a table context in a subnode of the message. A recipient is its row; the
+  table's bookkeeping columns (0x67F2, 0x67F3) are not exposed as properties. An attachment is its own subnode: the table
+  gives the order, and where a row and the subnodes disagree the subnodes decide (`RowIdMismatch`, ambiguity P3).
 - **Embedded messages.** An attachment of method `ATTACH_EMBEDDED_MSG` holds its message as an object property: an 8-byte
   structure (subnode NID, size) in the heap (MS-PST 2.3.3.5). A bare subnode NID is accepted too (ambiguity P2). The embedded
   message is read the same way as a top-level one, to `MaxEmbeddingDepth`.
@@ -57,7 +58,7 @@ PST, OST and MSG files.
 | Named properties | `MaxNamedProperties` | 32,768 |
 | Defects kept (the rest are counted in `DroppedDefects`) | `MaxDefects` | 10,000 |
 
-Reading never throws on malformed content. Beyond the limits, rows and objects are skipped and `LimitReached` is raised (`DefectLimitReached` when the defect list itself is full).
+Reading never throws on malformed content. Beyond the limits, what is within them is kept, the rest is skipped and `LimitReached` is raised (`DefectLimitReached` when the defect list itself is full).
 `TryOpen` returns false with defects only when no usable header or root exists.
 
 ## Defects

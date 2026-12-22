@@ -126,3 +126,8 @@ H4	python	.	header\.names|entity\.params|body\..*			m
 H5	go	.	header\.names			m
 H5	mimekit	.	header\.names|entity\.params|body\..*			m
 H2	mimekit	.	address\.merged-duplicates			
+N12	go	^(enc-31|enc-34|enc-35)-	.*			
+N12	mimekit	^(enc-32|enc-33)-	.*			
+N12	python	^(enc-32|enc-33)-	.*			
+B11	mimekit	^(bnd-27)-	.*			
+B11	go	^(bnd-27)-	.*			

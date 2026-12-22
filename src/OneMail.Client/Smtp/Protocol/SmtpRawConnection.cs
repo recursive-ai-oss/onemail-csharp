@@ -195,9 +195,15 @@ public sealed class SmtpRawConnection : IAsyncDisposable, IDisposable
     public async ValueTask<IReadOnlyList<SmtpReply>> PipelineAsync(IReadOnlyList<string> commands, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(commands);
+        // All are checked before any is buffered: a refused line must not leave the ones before it to go out with the next command.
         foreach (string c in commands)
         {
-            WriteLine(CheckedLine(c));
+            CheckedLine(c);
+        }
+
+        foreach (string c in commands)
+        {
+            WriteLine(c);
         }
 
         await Connection.Writer.FlushAsync(cancellationToken).ConfigureAwait(false);
@@ -216,9 +222,15 @@ public sealed class SmtpRawConnection : IAsyncDisposable, IDisposable
     public IReadOnlyList<SmtpReply> Pipeline(IReadOnlyList<string> commands)
     {
         ArgumentNullException.ThrowIfNull(commands);
+        // All are checked before any is buffered: a refused line must not leave the ones before it to go out with the next command.
         foreach (string c in commands)
         {
-            WriteLine(CheckedLine(c));
+            CheckedLine(c);
+        }
+
+        foreach (string c in commands)
+        {
+            WriteLine(c);
         }
 
         Connection.Writer.Flush();
@@ -305,7 +317,7 @@ public sealed class SmtpRawConnection : IAsyncDisposable, IDisposable
         }
 
         ProtocolWriter w = Connection.Writer;
-        w.WriteAscii("AUTH " + mechanism.Name);
+        w.WriteAscii("AUTH " + mechanism.CheckedName);
         bool initialSent = false;
         if (mechanism.ClientFirst)
         {

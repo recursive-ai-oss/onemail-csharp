@@ -48,20 +48,28 @@ internal sealed class MsgNameMap
                 continue;
             }
 
-            // Local IDs run from 0x8000 to 0xFFFE, so no more than 0x7FFF names, GUIDs or entries can be addressed; streams larger than
-            // that (plus one partial element) are refused rather than read.
-            byte[]? Read(long limit) => c.ReadAll(e, path + "/" + e.RawName, limit);
+            // Local IDs run from 0x8000 to 0xFFFE, so no more than 0x7FFF names, GUIDs or entries can be addressed; what lies past that
+            // (plus one partial element) is not read, and the names within it still resolve.
+            byte[] Read(long limit)
+            {
+                if (e.Size > limit)
+                {
+                    c.Report(owner, MapiDefectKind.LimitReached, path + "/" + e.RawName, limit, $"stream of {e.Size} bytes; only the first {limit} are read");
+                }
+
+                return c.ReadPrefix(e, path + "/" + e.RawName, limit);
+            }
             if (e.RawName.Equals(GuidStream, StringComparison.OrdinalIgnoreCase))
             {
-                guids = Read((0x7FFFL * 16) + 15) ?? [];
+                guids = Read((0x7FFFL * 16) + 15);
             }
             else if (e.RawName.Equals(EntryStream, StringComparison.OrdinalIgnoreCase))
             {
-                entries = Read((0x7FFFL * 8) + 7) ?? [];
+                entries = Read((0x7FFFL * 8) + 7);
             }
             else if (e.RawName.Equals(StringStream, StringComparison.OrdinalIgnoreCase))
             {
-                strings = Read(Math.Min(c.Options.MaxValueBytes, 16L << 20)) ?? [];
+                strings = Read(Math.Min(c.Options.MaxValueBytes, 16L << 20));
             }
         }
 

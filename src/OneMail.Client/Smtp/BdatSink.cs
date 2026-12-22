@@ -11,7 +11,7 @@ internal sealed class BdatSink : Stream
 {
     private readonly SmtpRawConnection _raw;
     private readonly byte[] _buffer;
-    private readonly bool _normalize;
+    private bool _normalize;
     private int _filled;
     private bool _pendingCr;
     private bool _done;
@@ -170,6 +170,33 @@ internal sealed class BdatSink : Stream
         {
             Final = r;
         }
+    }
+
+    /// <summary>
+    /// From here on, sends what is written as it is, or again with line ends normalised. A CR still waiting for its LF is completed first.
+    /// Only for a sink that normalises.
+    /// </summary>
+    public void SetVerbatim(bool verbatim)
+    {
+        if (verbatim && Failure is null)
+        {
+            if (_pendingCr && Free < 2) { SendChunk(false); }
+            if (Failure is null) { FlushPendingCr(); }
+        }
+
+        _normalize = !verbatim;
+    }
+
+    /// <summary>Asynchronous twin of <see cref="SetVerbatim"/>.</summary>
+    public async ValueTask SetVerbatimAsync(bool verbatim, CancellationToken cancellationToken = default)
+    {
+        if (verbatim && Failure is null)
+        {
+            if (_pendingCr && Free < 2) { await SendChunkAsync(false, cancellationToken).ConfigureAwait(false); }
+            if (Failure is null) { FlushPendingCr(); }
+        }
+
+        _normalize = !verbatim;
     }
 
     private void FlushPendingCr()

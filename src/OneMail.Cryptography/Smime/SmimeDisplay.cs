@@ -144,7 +144,7 @@ public static class SmimeDisplay
         {
             if (!IsContentHeader(h.Name) && !(keepInner && protectedNames.Contains(h.Name, StringComparer.OrdinalIgnoreCase)))
             {
-                merged.Headers.Add(h.Name, h.Value);
+                merged.Headers.Add(h.Name, CopiedHeader.Value(h));
             }
         }
 

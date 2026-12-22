@@ -70,14 +70,23 @@ internal static class DisplayHtmlBuilder
 
         SanitizedHtml? body = null;
         bool usedText = false;
-        MailBody? htmlBody = o.PreferText ? null : item.HtmlBody;
+        // PreferText is a preference: with no text body to read, the HTML body is shown rather than nothing.
+        MailBody? textBody = o.PreferText ? item.TextBody : null;
+        string? text = textBody is null ? null : ReadText(textBody);
+        MailBody? htmlBody = text is null ? item.HtmlBody : null;
         string? htmlText = htmlBody is null ? null : ReadText(htmlBody);
+        if (text is null && htmlText is null && !o.PreferText)
+        {
+            textBody = item.TextBody;
+            text = textBody is null ? null : ReadText(textBody);
+        }
+
         if (htmlText is not null)
         {
             body = HtmlSanitizer.Sanitize(htmlText, so);
             sb.Append(body.Html);
         }
-        else if (item.TextBody is { } tb && ReadText(tb) is { } text)
+        else if (text is not null)
         {
             usedText = true;
             SanitizerContext cx = new(so, verify: false);
@@ -88,8 +97,8 @@ internal static class DisplayHtmlBuilder
                 cx.Change(SanitizerChangeKind.LimitReached, "input length");
             }
 
-            bool flowed = string.Equals(tb.ContentTypeParameter("format"), "flowed", StringComparison.OrdinalIgnoreCase);
-            bool delsp = string.Equals(tb.ContentTypeParameter("delsp"), "yes", StringComparison.OrdinalIgnoreCase);
+            bool flowed = string.Equals(textBody!.ContentTypeParameter("format"), "flowed", StringComparison.OrdinalIgnoreCase);
+            bool delsp = string.Equals(textBody!.ContentTypeParameter("delsp"), "yes", StringComparison.OrdinalIgnoreCase);
             sb.Append("<style>").Append(HtmlSanitizer.BoxRuleText).Append("</style>");
             sb.Append(PlainTextHtml.Render(text, flowed, delsp, cx));
             body = new SanitizedHtml(string.Empty, cx.Changes, cx.ChangeCount, cx.Remote, cx.Tracking, cx.Truncated);
@@ -423,7 +432,7 @@ internal static class DisplayHtmlBuilder
                     return null;
                 }
 
-                byte[] buf = new byte[Math.Min(cap + 1, 1 << 16)];
+                byte[] buf = new byte[cap < 1 << 16 ? cap + 1 : 1 << 16];
                 using MemoryStream ms = new();
                 int n;
                 while ((n = s.Read(buf, 0, buf.Length)) > 0)

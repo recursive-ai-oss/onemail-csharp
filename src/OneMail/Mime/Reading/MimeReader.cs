@@ -159,6 +159,9 @@ public sealed class MimeReader : IDisposable
         public int HeaderCount;
         public bool SawDelimiter;
         public bool BoundaryTrimmed;
+
+        // How many trailing blanks of the parameter were trimmed; their bytes stay in _bnd after the delimiter.
+        public int BoundaryTail;
         public bool EpilogueReported;
     }
 
@@ -984,7 +987,8 @@ public sealed class MimeReader : IDisposable
                 n = v.Length;
             }
 
-            // A delimiter may be followed by padding, so trimming trailing blanks off the boundary matches both readings.
+            // A delimiter may be followed by padding, so trimming trailing blanks off the boundary matches both readings. The blanks
+            // are kept as well: a closing delimiter written with the boundary as given has them in front of its "--".
             int trimmedLength = n;
             while (trimmedLength > 0 && _bnd[f.BoundaryStart + 2 + trimmedLength - 1] is (byte)' ' or (byte)'\t')
             {
@@ -994,6 +998,7 @@ public sealed class MimeReader : IDisposable
             if (trimmedLength != n && trimmedLength > 0)
             {
                 f.BoundaryTrimmed = true;
+                f.BoundaryTail = n - trimmedLength;
                 n = trimmedLength;
             }
 
@@ -1081,7 +1086,7 @@ public sealed class MimeReader : IDisposable
             f.Type = MimeEntityType.Multipart;
             f.Digest = f.MediaDigest;
             f.Phase = Phase.Preamble;
-            _bndLen = f.BoundaryStart + f.BoundaryLen;
+            _bndLen = f.BoundaryStart + f.BoundaryLen + f.BoundaryTail;
             for (int i = 0; i < _n - 1; i++)
             {
                 if (_frames[i].Type == MimeEntityType.Multipart && _frames[i].BoundaryLen == f.BoundaryLen
@@ -1320,6 +1325,27 @@ public sealed class MimeReader : IDisposable
             {
                 close = true;
                 q += 2;
+            }
+            else if (fr.BoundaryTail > 0)
+            {
+                // The closing delimiter of the boundary as given: its trailing blanks, then "--".
+                ReadOnlySpan<byte> tail = _bnd.AsSpan(fr.BoundaryStart + fr.BoundaryLen, fr.BoundaryTail);
+                int have = Math.Min(tail.Length, e - q);
+                if (b.Slice(q, have).SequenceEqual(tail[..have]))
+                {
+                    int dashes = q + tail.Length;
+                    if (dashes + 2 > e && !_eof && (dashes >= e || b[dashes] == (byte)'-'))
+                    {
+                        needMore = true;
+                        continue;
+                    }
+
+                    if (dashes + 1 < e && b[dashes] == (byte)'-' && b[dashes + 1] == (byte)'-')
+                    {
+                        close = true;
+                        q = dashes + 2;
+                    }
+                }
             }
 
             int padStart = q;

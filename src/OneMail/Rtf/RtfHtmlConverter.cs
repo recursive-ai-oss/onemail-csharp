@@ -126,7 +126,9 @@ public sealed class RtfHtmlResult
 /// </summary>
 /// <remarks>
 /// Never throws on malformed input: damage is a typed <see cref="RtfDefect"/> and the readable part is converted. Text in hidden runs, headers, footers,
-/// footnotes and unknown ignorable destinations is left out. Style sheets are read only for heading names; their other properties are not inherited.
+/// footnotes and unknown ignorable destinations is left out. A HYPERLINK field becomes a link only when its address is http, https, mailto,
+/// tel, ftp or is a relative or <c>#fragment</c> reference that names no other host; otherwise its text is kept without a link
+/// (<see cref="RtfDefectKind.UnsafeLinkTarget"/>). Style sheets are read only for heading names; their other properties are not inherited.
 /// The behaviour is written down in docs/rtf.md.
 /// </remarks>
 public static class RtfHtmlConverter

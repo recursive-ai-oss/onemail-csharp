@@ -26,6 +26,34 @@ internal sealed class PstContext
 
     public PstNameMap Names { get; set; } = PstNameMap.Empty;
 
+    /// <summary>Whether a folder table row that names no node may be answered by the folder's unlisted nodes.</summary>
+    public bool NodesDecide { get; set; } = true;
+
+    private Dictionary<uint, List<Nid>>? _childNodes;
+
+    /// <summary>The folder and message nodes whose node tree entry names <paramref name="folder"/> as parent. The index is built on first use, which only a damaged file needs.</summary>
+    public IReadOnlyList<Nid> ChildNodes(Nid folder)
+    {
+        if (_childNodes is null)
+        {
+            _childNodes = [];
+            foreach (NodeEntry e in File.Nodes)
+            {
+                if (e.Nid.Type is NidType.NormalFolder or NidType.SearchFolder or NidType.NormalMessage or NidType.AssocMessage)
+                {
+                    if (!_childNodes.TryGetValue(e.Parent.Value, out List<Nid>? list))
+                    {
+                        _childNodes[e.Parent.Value] = list = [];
+                    }
+
+                    list.Add(e.Nid);
+                }
+            }
+        }
+
+        return _childNodes.TryGetValue(folder.Value, out List<Nid>? children) ? children : [];
+    }
+
     public IReadOnlyList<MapiDefect> Defects => _defects;
 
     public int Dropped { get; private set; }
@@ -115,11 +143,18 @@ internal sealed class PstNameMap
 
         using (pc)
         {
-            byte[] guids = ReadStream(pc, PidTagNameidStreamGuid);
-            byte[] entries = ReadStream(pc, PidTagNameidStreamEntry);
-            byte[] strings = ReadStream(pc, PidTagNameidStreamString);
+            // The streams are bounded by what the limit on named properties can use; a damaged file can claim hundreds of megabytes.
+            int limit = Math.Clamp(ctx.Options.MaxNamedProperties, 0, 0x8000);
+            byte[] guids = ReadStream(ctx, pc, PidTagNameidStreamGuid, 16 * 0x8000);
+            byte[] entries = ReadStream(ctx, pc, PidTagNameidStreamEntry, 8 * (limit + 1));
+            byte[] strings = ReadStream(ctx, pc, PidTagNameidStreamString, 16 << 20);
             var names = new Dictionary<ushort, MapiNamedProperty>();
-            int count = Math.Min(entries.Length / 8, ctx.Options.MaxNamedProperties);
+            int count = Math.Min(entries.Length / 8, Math.Max(0, ctx.Options.MaxNamedProperties));
+            if (entries.Length / 8 > count)
+            {
+                ctx.Report(null, MapiDefectKind.LimitReached, "nid 0x61", count * 8L, $"more than {count} named properties; only the first {count} are read");
+            }
+
             if ((entries.Length % 8) != 0)
             {
                 ctx.Report(null, MapiDefectKind.NamedPropertyEntryStreamInvalid, "nid 0x61", entries.Length, "the entry stream's length is not a multiple of eight; the partial entry is ignored");
@@ -194,8 +229,23 @@ internal sealed class PstNameMap
         }
     }
 
-    private static byte[] ReadStream(PropertyContext pc, ushort id) =>
-        pc.TryGet(id, out PcProperty p) && pc.ReadValue(p) is { } b ? b : [];
+    private static byte[] ReadStream(PstContext ctx, PropertyContext pc, ushort id, int max)
+    {
+        if (!pc.TryGet(id, out PcProperty p))
+        {
+            return [];
+        }
+
+        if (pc.GetValueLength(p) <= max)
+        {
+            return pc.ReadValue(p) ?? [];
+        }
+
+        ctx.Report(null, MapiDefectKind.LimitReached, "nid 0x61", max, $"stream 0x{id:X4} of the name-to-ID map is longer than {max} bytes; the rest is not read");
+        byte[] head = new byte[max];
+        int read = pc.ReadValue(p, 0, head);
+        return read == max ? head : head[..Math.Max(0, read)];
+    }
 }
 
 /// <summary>Turns property context entries and table cells into <see cref="MapiProperty"/> values.</summary>
@@ -291,6 +341,39 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
         return _length;
     }
 
+    /// <summary>
+    /// The stored size of the value in bytes, a multi-valued one with its offsets, found without reading it. <paramref name="known"/> remembers
+    /// the size of each data tree, so that a tree many values share is listed once.
+    /// </summary>
+    public long EncodedLength(Dictionary<ulong, long>? known = null)
+    {
+        if (!node.TryOpenHeap(ctx, out HeapNode? h, out _) || h is null)
+        {
+            return 0;
+        }
+
+        using (h)
+        {
+            Bid data = default;
+            if (known is not null && value.Kind == LtpValueKind.Subnode && h.Subnodes is { } subs && subs.TryGet(new Nid(value.Hnid), out SubnodeEntry entry))
+            {
+                data = entry.Data;
+                if (known.TryGetValue(data.Value, out long cached))
+                {
+                    return cached;
+                }
+            }
+
+            long length = Math.Max(0, h.GetValueLength(value));
+            if (!data.IsNull)
+            {
+                known![data.Value] = length;
+            }
+
+            return length;
+        }
+    }
+
     public override byte[] Read(int index)
     {
         if (IsMulti)
@@ -364,7 +447,12 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
             return [];
         }
 
-        count = Math.Min(count, Math.Max(0, ctx.Options.MaxProperties));
+        if (count > Math.Max(0, ctx.Options.MaxProperties))
+        {
+            ctx.Report(owner, MapiDefectKind.LimitReached, location, 0, $"a multi-valued property has {count} elements; only the first {Math.Max(0, ctx.Options.MaxProperties)} are read");
+            count = Math.Max(0, ctx.Options.MaxProperties);
+        }
+
         var list = new List<byte[]>(Math.Min(count, 1024));
         for (int i = 0; i < count; i++)
         {

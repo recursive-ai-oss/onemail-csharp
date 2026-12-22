@@ -211,6 +211,11 @@ internal sealed class MsgRawStorage : MapiRawStorage
                     }
                 }
 
+                if (pending.Count > 0)
+                {
+                    _container.Report(null, MapiDefectKind.LimitReached, _path, 0, $"the storage has more than {budget} entries; the rest are not listed");
+                }
+
                 _entries = list;
             }
 

@@ -7,7 +7,8 @@ namespace RecursiveAI.OneMail.Display;
 /// <summary>
 /// Rewrites untrusted HTML into display HTML. The input is parsed by OneHtml's WHATWG parser; the output is written from the resulting
 /// tree, element by element, from allowlists of elements, attributes, URL schemes and CSS, so nothing in the input is copied through as text.
-/// The output is then parsed and written again until it no longer changes, so what a browser makes of it is what was written.
+/// The output is then parsed inside its wrappers and written again: it is handed out only if everything is still inside them and nothing
+/// changed, so what a browser makes of it is what was written.
 /// What this does and does not do is set out in docs/display-html.md.
 /// </summary>
 public static class HtmlSanitizer
@@ -35,6 +36,15 @@ public static class HtmlSanitizer
         "script", "noscript", "template", "iframe", "object", "embed", "applet", "frame", "frameset", "noframes", "noembed", "title", "xmp",
         "plaintext", "textarea", "select", "datalist", "audio", "video", "track", "canvas", "dialog", "meta", "link", "base", "basefont", "param",
         "bgsound", "keygen", "map", "area", "input", "svg", "math", "listing", "isindex", "portal", "fencedframe", "slot",
+    };
+
+    // The kept elements at which the parser stops looking for an open list item: the "special" category of the HTML standard, less
+    // address, div and p.
+    private static readonly HashSet<string> StopsItemSearch = new(StringComparer.Ordinal)
+    {
+        "article", "aside", "blockquote", "caption", "center", "colgroup", "dd", "details", "dl", "dt", "figcaption", "figure", "footer", "h1",
+        "h2", "h3", "h4", "h5", "h6", "header", "li", "main", "nav", "ol", "pre", "section", "summary", "table", "tbody", "td", "tfoot", "th",
+        "thead", "tr", "ul",
     };
 
     private static readonly HashSet<string> BackgroundElements = new(StringComparer.Ordinal) { "table", "tr", "td", "th", "thead", "tbody", "tfoot" };
@@ -76,21 +86,49 @@ public static class HtmlSanitizer
             cx.Change(SanitizerChangeKind.LimitReached, "input length");
         }
 
-        string output = Write(html, cx);
+        Written written = Write(ParseInput(html, cx), cx);
+        string css = BoxRuleText + written.Css;
+        string body = written.Body;
+        bool barrier = written.Barrier;
+        string wrapperStyle = written.WrapperStyle;
 
-        // Parse the output and write it again until it no longer changes (at most three rounds). A tree that does not survive being
-        // serialised and parsed is the root of the mutation attacks on sanitisers, so a result that never settles is replaced by plain text.
+        // What is promised is a property of the string handed out, so it is checked on that string: parsed where it will sit, inside the two
+        // wrappers, everything must still be inside them, and writing it again must give the same characters. A tree that does not survive being
+        // serialised and parsed is the root of the mutation attacks on sanitisers, and a removed element can leave two neighbours that the
+        // parser arranges differently. Each failed round writes what the parser made of the content and checks that; a result that never passes
+        // is replaced by plain text.
         bool stable = false;
-        for (int round = 0; round < 3 && !stable; round++)
-
+        for (int round = 0; round < 4 && !stable; round++)
         {
-            SanitizerContext vx = new(options, verify: true, cx.Emitted);
-            string again = Write(output, vx);
-            stable = string.Equals(again, output, StringComparison.Ordinal);
-            output = again;
+            string content = StyleElement(css) + body;
+            SanitizerContext vx = new(RereadOptions(options, content.Length), verify: true, cx.Emitted);
+            string tag = InnerTag(barrier);
+            Document doc = ParseInput(Standards + "<div>" + InnerStartTag(tag, wrapperStyle) + content + "</" + tag + "></div>", vx);
+            bool contained = TryGetWrapped(doc, tag, out Node inner);
+            Written again = contained ? WriteChildren(inner, vx) : Write(ParseInput(Standards + content, vx), vx);
+            if (vx.Truncated)
+            {
+                // What was read back is not all of what was written: never hand out the shorter result as if it were the whole.
+                cx.Truncated = true;
+                cx.Change(SanitizerChangeKind.LimitReached, "output check");
+                break;
+            }
+
+            stable = contained && (barrier || !again.Barrier) && string.Equals(again.WrapperStyle, wrapperStyle, StringComparison.Ordinal)
+                && string.Equals(again.Css, css, StringComparison.Ordinal) && string.Equals(again.Body, body, StringComparison.Ordinal);
+            css = again.Css;
+            body = again.Body;
+            barrier |= again.Barrier;
+            // The body's style is only read back where the wrappers held; a round that had to rewrite the content leaves it for the next.
+            wrapperStyle = contained ? again.WrapperStyle : wrapperStyle;
         }
 
-        if (!stable)
+        string output;
+        if (stable)
+        {
+            output = Wrap(css, body, wrapperStyle, InnerTag(barrier));
+        }
+        else
         {
             cx.Change(SanitizerChangeKind.LimitReached, "unstable output replaced by text");
             output = TextOnly(html, cx);
@@ -98,6 +136,23 @@ public static class HtmlSanitizer
 
         return new SanitizedHtml(output, cx.Changes, cx.ChangeCount, cx.Remote, cx.Tracking, cx.Truncated);
     }
+
+    // The limits are there for the sender's markup. Reading our own output back must not apply them again: the output is what the first
+    // pass let through plus the wrapper, the prefixes, the escapes and the URLs the resolver or the policy supplied, which can be far longer
+    // than the input (images inlined as data URIs).
+    private static SanitizerOptions RereadOptions(SanitizerOptions o, int outputLength) => new()
+    {
+        RemoteContent = o.RemoteContent,
+        Policy = o.Policy,
+        ResolveReference = o.ResolveReference,
+        AllowRewriteToAnyUrl = o.AllowRewriteToAnyUrl,
+        OpenLinksInNewWindow = o.OpenLinksInNewWindow,
+        MaxInputLength = Math.Max(o.MaxInputLength, outputLength),
+        MaxDepth = (int)Math.Min(o.MaxDepth + 4L, int.MaxValue),
+        MaxNodes = (int)Math.Min((o.MaxNodes * 2L) + 16, int.MaxValue),
+        MaxCssLength = int.MaxValue,
+        MaxReported = o.MaxReported,
+    };
 
     private static string TextOnly(string html, SanitizerContext cx)
     {
@@ -109,14 +164,21 @@ public static class HtmlSanitizer
             int budget = cx.Options.MaxNodes;
             foreach (Node n in doc.Root.Descendants)
             {
-                if (n.Kind == NodeKind.Text && budget-- > 0 && !IsRawTextParent(n))
+                if (n.Kind == NodeKind.Text && !IsRawTextParent(n))
                 {
+                    if (budget-- <= 0)
+                    {
+                        cx.Truncated = true;
+                        break;
+                    }
+
                     EscapeText(n.Data, sb);
                 }
             }
         }
         catch (HtmlLimitExceededException)
         {
+            cx.Truncated = true;
         }
 
         sb.Append("</div></div>");
@@ -135,26 +197,104 @@ public static class HtmlSanitizer
         ScriptingEnabled = true,
         Limits = new ParseLimits
         {
-            MaxInputLength = Math.Max(cx.Options.MaxInputLength, 1) * 3 + 1024,
-            MaxNodes = Math.Max(cx.Options.MaxNodes, 1000) * 2,
-            MaxOpenElements = 1024,
+            MaxInputLength = (int)Math.Min((Math.Max(cx.Options.MaxInputLength, 1) * 3L) + 1024, int.MaxValue),
+            MaxNodes = (int)Math.Min(Math.Max(cx.Options.MaxNodes, 1000) * 2L, int.MaxValue),
+            // Our own output is at most the wrappers deeper than what was read.
+            MaxOpenElements = cx.Verify ? 1040 : 1024,
         },
     };
 
-    private static string Write(string html, SanitizerContext cx)
+    // Output is checked as a page that declares itself standards mode reads it: there a table ends an open paragraph, which quirks mode
+    // does not, and what survives the stricter reading survives both.
+    private const string Standards = "<!DOCTYPE html><body>";
+
+    /// <summary>One writing of a tree: the filtered style rules, the content, the style of the inner wrapper, and whether the content has
+    /// a list item that needs <see cref="InnerTag"/> to hold it.</summary>
+    private readonly record struct Written(string Css, string Body, string WrapperStyle, bool Barrier);
+
+    // A list item start tag (li, dd, dt) makes the parser look up through its ancestors for an open item to close, passing div, p and address
+    // and stopping at any other structural element. Where a message has an item with none of those between it and the wrapper, the inner
+    // wrapper is a section, so that the look-up ends there and never reaches the page around the output.
+    private static string InnerTag(bool barrier) => barrier ? "section" : "div";
+
+    private static string StyleElement(string css) =>
+        // '<' cannot occur in what the CSS writer emits except inside strings and identifiers, where the escape is equivalent.
+        css.Length > 0 ? "<style>" + css.Replace("<", "\\3C ", StringComparison.Ordinal) + "</style>" : string.Empty;
+
+    private static string Wrap(string css, string body, string wrapperStyle, string tag)
     {
-        Document doc;
+        StringBuilder sb = new(StyleElement(css));
+        sb.Append("<div class=\"").Append(BoxClass).Append("\">").Append(InnerStartTag(tag, wrapperStyle)).Append(body).Append("</").Append(tag).Append("></div>");
+        return sb.ToString();
+    }
+
+    private static string InnerStartTag(string tag, string wrapperStyle)
+    {
+        StringBuilder sb = new();
+        sb.Append('<').Append(tag).Append(" class=\"").Append(CssSanitizer.ScopeClass).Append('"');
+        if (wrapperStyle.Length > 0)
+        {
+            sb.Append(" style=\"");
+            EscapeAttribute(wrapperStyle, sb);
+            sb.Append('"');
+        }
+
+        sb.Append('>');
+        return sb.ToString();
+    }
+
+    private static Document ParseInput(string html, SanitizerContext cx)
+    {
         try
         {
-            doc = Document.Parse(html, ParseOptions(cx));
+            return Document.Parse(html, ParseOptions(cx));
         }
         catch (HtmlLimitExceededException)
         {
             cx.Truncated = true;
             cx.Change(SanitizerChangeKind.LimitReached, "parse");
-            doc = Document.Parse(string.Empty);
+            return Document.Parse(string.Empty);
+        }
+    }
+
+    // True when the body of the document is the outer wrapper alone and the outer wrapper holds the inner one alone.
+    private static bool TryGetWrapped(Document doc, string tag, out Node inner)
+    {
+        inner = default;
+        Node root = doc.DocumentElement;
+        if (root.IsNull)
+        {
+            return false;
         }
 
+        for (Node child = root.FirstChild; !child.IsNull; child = child.NextSibling)
+        {
+            if (child.IsElement && child.LocalName == "body")
+            {
+                Node box = child.FirstChild;
+                if (box.IsNull || !box.IsElement || box.LocalName != "div" || !box.NextSibling.IsNull)
+                {
+                    return false;
+                }
+
+                inner = box.FirstChild;
+                return !inner.IsNull && inner.IsElement && inner.LocalName == tag && inner.NextSibling.IsNull;
+            }
+        }
+
+        return false;
+    }
+
+    private static Written WriteChildren(Node parent, SanitizerContext cx)
+    {
+        Walker w = new(cx);
+        w.BodyAttributes(parent);
+        w.Children(parent, 1);
+        return w.Result();
+    }
+
+    private static Written Write(Document doc, SanitizerContext cx)
+    {
         Walker w = new(cx);
         Node root = doc.DocumentElement;
         if (!root.IsNull)
@@ -183,32 +323,7 @@ public static class HtmlSanitizer
             }
         }
 
-        StringBuilder sb = new();
-        string css = (cx.Verify ? string.Empty : BoxRuleText) + w.Css;
-        if (css.Length > 0)
-        {
-            // '<' cannot occur in what the CSS writer emits except inside strings and identifiers, where the escape is equivalent.
-            sb.Append("<style>").Append(css.Replace("<", "\\3C ", StringComparison.Ordinal)).Append("</style>");
-        }
-
-        if (cx.Verify)
-        {
-            sb.Append(w.Body);
-        }
-        else
-        {
-            sb.Append("<div class=\"").Append(BoxClass).Append("\"><div class=\"").Append(CssSanitizer.ScopeClass).Append('"');
-            if (w.WrapperStyle.Length > 0)
-            {
-                sb.Append(" style=\"");
-                EscapeAttribute(w.WrapperStyle, sb);
-                sb.Append('"');
-            }
-
-            sb.Append('>').Append(w.Body).Append("</div></div>");
-        }
-
-        return sb.ToString();
+        return w.Result();
     }
 
     internal static void EscapeText(ReadOnlySpan<char> s, StringBuilder sb)
@@ -265,15 +380,23 @@ public static class HtmlSanitizer
         private bool _depthReported;
         private int _anchorDepth;
 
-        public readonly StringBuilder Body = new();
-        public string WrapperStyle = string.Empty;
+        private readonly StringBuilder Body = new();
+        private string _wrapperStyle = string.Empty;
+        private int _itemStops;
+        private bool _barrier;
 
-        public string Css => _cssText.ToString();
+        public Written Result() => new(_cssText.ToString(), Body.ToString(), _wrapperStyle, _barrier);
 
         public void BodyAttributes(Node body)
         {
             if (cx.Verify)
             {
+                // Reading back, the body's colours and style are on the inner wrapper, as one style attribute.
+                if (body.GetAttribute("style") is { } written && _css.SanitizeDeclarations(written, out _) is { Length: > 0 } kept)
+                {
+                    _wrapperStyle = kept;
+                }
+
                 return;
             }
 
@@ -315,7 +438,7 @@ public static class HtmlSanitizer
                 style.Append(style.Length > 0 ? ";" : "").Append(decls);
             }
 
-            WrapperStyle = style.ToString();
+            _wrapperStyle = style.ToString();
         }
 
         public void Children(Node parent, int depth)
@@ -423,6 +546,8 @@ public static class HtmlSanitizer
                 return;
             }
 
+            bool item = name is "li" or "dd" or "dt";
+            _barrier |= item && _itemStops == 0;
             int elementStart = Body.Length;
             Body.Append('<').Append(name);
             Attributes(n, name);
@@ -440,7 +565,10 @@ public static class HtmlSanitizer
                 _anchorDepth++;
             }
 
+            int stops = StopsItemSearch.Contains(name) ? 1 : 0;
+            _itemStops += stops;
             Children(n, depth + 1);
+            _itemStops -= stops;
             if (name == "a")
             {
                 _anchorDepth--;

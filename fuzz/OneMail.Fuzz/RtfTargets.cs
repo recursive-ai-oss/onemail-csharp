@@ -1,3 +1,4 @@
+using RecursiveAI.OneMail.Display;
 using RecursiveAI.OneMail.Rtf;
 using RecursiveAI.OneMail.Rtf.Compression;
 
@@ -66,6 +67,7 @@ internal static class RtfTargets
         string text = r.Text;
         Require(!HasLoneSurrogate(text), "lone surrogate in the text");
         Require(IsWellFormed(r.Html), "HTML is not well formed");
+        RequireSafeLinks(r.Html);
         foreach (RtfDefect d in r.Defects)
         {
             Require(d.Offset >= 0 && d.Offset <= data.Length, "defect offset outside the input");
@@ -81,6 +83,22 @@ internal static class RtfTargets
         Require(picture <= options.MaxTotalPictureBytes, "pictures over the total limit");
         RtfHtmlResult again = RtfHtmlConverter.Convert(data, options);
         Require(again.Html == r.Html && again.Text == text, "conversion is not deterministic");
+    }
+
+    // Every link the converter writes is one its rule accepts as written, and one the display sanitiser does not refuse as a scheme.
+    private static void RequireSafeLinks(string html)
+    {
+        const string Start = "<a href=\"";
+        for (int i = html.IndexOf(Start, StringComparison.Ordinal); i >= 0; i = html.IndexOf(Start, i + 1, StringComparison.Ordinal))
+        {
+            int from = i + Start.Length;
+            string url = System.Net.WebUtility.HtmlDecode(html[from..html.IndexOf('"', from)]);
+            Require(RtfLinkRule.Accept(url) == url, "a link the rule does not accept");
+            UrlForm form = SanitizerContext.Classify(url, out _);
+            string scheme = url[..Math.Max(0, url.IndexOf(':'))].ToLowerInvariant();
+            Require(form != UrlForm.ProtocolRelative, "a link to another host without a scheme");
+            Require(form != UrlForm.OtherScheme || scheme == "ftp", "a link with another scheme");
+        }
     }
 
     private static readonly HashSet<string> Void = new(StringComparer.Ordinal) { "br", "hr", "img" };

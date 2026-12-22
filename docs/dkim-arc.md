@@ -11,7 +11,7 @@ Normative notes for signing and verifying DKIM signatures (RFC 6376, with RFC 83
 | Key records | `Dkim.DkimKeyRecord.TryParse` (hostile input, typed `DkimKeyError`) |
 | ARC | `Arc.ArcVerifier` → `ArcVerificationResult` (chain status, every set, oldest-pass); `Arc.ArcSealer` adds a set |
 | DNS | `Dns.ITxtResolver`; `Dns.DnsTxtClient` (UDP, TCP on truncation); `Dns.InMemoryTxtResolver` for tests |
-| `Authentication-Results` | `DkimSignatureResult.ToString()` and `ArcVerificationResult.ToString()` render RFC 8601 method results; `Arc.AuthenticationResultsFormatter.Format` joins them |
+| `Authentication-Results` | `DkimSignatureResult.ToString()` and `ArcVerificationResult.ToString()` render RFC 8601 method results; `Arc.AuthenticationResultsFormatter.Format` joins them. The authserv-id must be one MIME value (RFC 8601 §2.2), optionally with a version, or the call is refused; `d=`, `s=` and comment text taken from a received signature are written only in a form that cannot end the comment, the result or the line |
 
 The core package's `AuthenticationResults.Parse` reads what is rendered here. Inputs are message bytes (or a parsed `MimeEntity`, whose `ToArray()` is the bytes it was read from). Canonicalisation always works on those bytes, never a re-serialised tree.
 

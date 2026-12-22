@@ -67,7 +67,7 @@ public static class SmimeOutlook
                 ? named
                 : FallbackContentType(attachment);
             var part = new MimePart();
-            part.Headers.Add("Content-Type", contentType);
+            part.Headers.Add("Content-Type", CopiedHeader.Clean(contentType));
             part.SetDecodedContent(data, ContentTransferEncoding.Base64);
             entity = part;
         }
@@ -75,7 +75,7 @@ public static class SmimeOutlook
         var item = new MapiMailItem(message, new MailProvenance(MailFormat.Unknown, null, null, 0, 0, 0));
         if (item.From.Count > 0 && entity.Headers.GetFirst("From") is null)
         {
-            entity.Headers.Add("From", item.From[0].Address);
+            entity.Headers.Add("From", CopiedHeader.Clean(item.From[0].Address));
         }
 
         return entity;

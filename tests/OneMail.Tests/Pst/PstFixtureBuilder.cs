@@ -25,6 +25,15 @@ public sealed class FxAttachment
     public byte[] Data { get; init; } = [];
     public string? ContentId { get; init; }
     public FxMessage? Embedded { get; init; }
+
+    /// <summary>The identifier the attachment table row carries, when it is to differ from the subnode's.</summary>
+    public uint? RowNid { get; init; }
+
+    /// <summary>The subnode NID the object property of an embedded message names, when it is to differ from the subnode's.</summary>
+    public uint? ObjectNid { get; init; }
+
+    /// <summary>Store the attachment's subnode but give the table no row for it.</summary>
+    public bool Unlisted { get; init; }
 }
 
 /// <summary>A message to generate. Everything optional is left out when null/empty.</summary>
@@ -41,6 +50,12 @@ public sealed class FxMessage
     /// <summary>Named properties: (set, lid, value) as Integer32; they get IDs from the file's name map.</summary>
     public List<(Guid Set, uint Lid, int Value)> NamedNumbers { get; init; } = [];
     public List<(Guid Set, string Name, string Value)> NamedStrings { get; init; } = [];
+    /// <summary>Store the message's node but give the folder's table no row for it.</summary>
+    public bool NoRow { get; init; }
+
+    /// <summary>The identifier the folder's contents table row carries, when it is to differ from the node's.</summary>
+    public uint? RowNid { get; init; }
+
     public long SubmitFileTime { get; init; } = 133_500_000_000_000_000L;
 }
 
@@ -53,6 +68,9 @@ public sealed class FxFolder
     public List<FxMessage> Associated { get; init; } = [];
     /// <summary>NIDs listed in the hierarchy table as they are (a loop, a missing node).</summary>
     public List<uint> RawChildNids { get; init; } = [];
+
+    /// <summary>The identifier the parent's hierarchy table row carries, when it is to differ from the node's.</summary>
+    public uint? RowNid { get; init; }
 }
 
 /// <summary>
@@ -168,7 +186,7 @@ public sealed class PstFixtureBuilder
         uint baseNid = nid & ~0x1Fu;
         List<(uint RowId, byte[]?[] Cells)> hier =
         [
-            .. childNids.Select(c => (c.Nid, new byte[]?[] { Str(c.Folder.Name), I32(c.Folder.Messages.Count), [(byte)(c.Folder.Children.Count > 0 ? 1 : 0)] })),
+            .. childNids.Select(c => (c.Folder.RowNid ?? c.Nid, new byte[]?[] { Str(c.Folder.Name), I32(c.Folder.Messages.Count), [(byte)(c.Folder.Children.Count > 0 ? 1 : 0)] })),
             .. f.RawChildNids.Select(n => (n, new byte[]?[] { Str("raw"), I32(0), [0] })),
         ];
         _nodes.Add(TcBuilder.Build(baseNid | 0x0D, new TcSpec
@@ -183,7 +201,10 @@ public sealed class PstFixtureBuilder
         {
             uint mn = (_messageIdx++ << 5) | 4;
             AddMessage(m, mn, nid);
-            rows.Add((mn, [Str(m.Subject), BitConverter.GetBytes(m.SubmitFileTime)]));
+            if (!m.NoRow)
+            {
+                rows.Add((m.RowNid ?? mn, [Str(m.Subject), BitConverter.GetBytes(m.SubmitFileTime)]));
+            }
         }
 
         _nodes.Add(TcBuilder.Build(baseNid | 0x0E, new TcSpec { Columns = [(0x0037, StrType), (0x0039, 0x40)], Rows = rows, RowsInSubnode = rows.Count > 100, MatrixBlockSize = MatrixBlock }));
@@ -192,7 +213,7 @@ public sealed class PstFixtureBuilder
         {
             uint mn = (_messageIdx++ << 5) | 8;
             AddMessage(m, mn, nid);
-            assoc.Add((mn, [Str(m.Subject), BitConverter.GetBytes(m.SubmitFileTime)]));
+            assoc.Add((m.RowNid ?? mn, [Str(m.Subject), BitConverter.GetBytes(m.SubmitFileTime)]));
         }
 
         _nodes.Add(TcBuilder.Build(baseNid | 0x0F, new TcSpec { Columns = [(0x0037, StrType), (0x0039, 0x40)], Rows = assoc, RowsInSubnode = assoc.Count > 100, MatrixBlockSize = MatrixBlock }));
@@ -264,7 +285,10 @@ public sealed class PstFixtureBuilder
             {
                 uint an = (_attachIdx++ << 5) | 5;
                 subs.Add(AttachmentNode(a, an));
-                rows.Add((an, [I32(a.Data.Length), I32(a.Embedded is null ? 1 : 5), Str(a.Name)]));
+                if (!a.Unlisted)
+                {
+                    rows.Add((a.RowNid ?? an, [I32(a.Data.Length), I32(a.Embedded is null ? 1 : 5), Str(a.Name)]));
+                }
             }
 
             subs.Add(TcBuilder.Build(0x671, new TcSpec { Columns = [(0x0E20, 3), (0x3705, 3), (0x3707, StrType)], Rows = rows, RowsInSubnode = rows.Count > 100, MatrixBlockSize = MatrixBlock }));
@@ -290,10 +314,10 @@ public sealed class PstFixtureBuilder
         TestNode? embedded = null;
         if (a.Embedded is { } e)
         {
-            uint hnid = (uint)(0x7000 << 5) | 0x1F;
+            uint hnid = (uint)(0x7000 << 5) | (a.ObjectNid is null ? 0x1Fu : 0x04u);
             embedded = MessageNode(e, hnid);
             // MS-PST 2.3.3.5: the object property is an allocation holding the subnode NID and the object size.
-            props.Add(new PcSpec(0x3701, 0x000D, [.. BitConverter.GetBytes(hnid), .. BitConverter.GetBytes(4096)]));
+            props.Add(new PcSpec(0x3701, 0x000D, [.. BitConverter.GetBytes(a.ObjectNid ?? hnid), .. BitConverter.GetBytes(4096)]));
         }
         else
         {

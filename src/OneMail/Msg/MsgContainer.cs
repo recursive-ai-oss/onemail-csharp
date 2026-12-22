@@ -154,6 +154,30 @@ internal sealed class MsgContainer : IDisposable
         }
     }
 
+    /// <summary>
+    /// Reads the first <paramref name="limit"/> bytes of a stream that is a list, so that a limit on its entries keeps the ones within it. The caller
+    /// reports the cut. Empty (with a defect) when the stream cannot be read.
+    /// </summary>
+    public byte[] ReadPrefix(CfbEntry stream, string location, long limit)
+    {
+        CheckDamaged(null, stream, location);
+        lock (_gate)
+        {
+            try
+            {
+                var buffer = new byte[(int)Math.Clamp(Math.Min(stream.Size, limit), 0, Array.MaxLength)];
+                using Stream s = _reader.OpenEntryStream(stream);
+                s.ReadExactly(buffer);
+                return buffer;
+            }
+            catch (Exception e) when (e is CompressionException or IOException or InvalidDataException)
+            {
+                Report(null, MapiDefectKind.CompoundFileInvalid, location, 0, "stream could not be read: " + e.Message);
+                return [];
+            }
+        }
+    }
+
     public Stream OpenLocked(CfbEntry stream, string location)
     {
         lock (_gate)

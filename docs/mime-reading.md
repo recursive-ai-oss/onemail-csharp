@@ -55,7 +55,7 @@ Defects are events, reported after the event that raised them, with the byte off
 | `MixedLineEndings` | LF and CRLF both used in the headers and delimiters | each line ends either way; reported once per message |
 | `MissingStartBoundary` | a multipart whose body has no delimiter line | no parts; the whole body is its preamble |
 | `EpilogueHasDelimiter` | after the closing delimiter, a line that looks like a delimiter | stays epilogue text; reported once per entity |
-| `BoundaryHasTrailingSpace` | a `boundary` parameter ending in blanks | matched trimmed, which also matches the literal one |
+| `BoundaryHasTrailingSpace` | a `boundary` parameter ending in blanks | delimiters are matched with the boundary trimmed (the blanks then read as padding) and as given (`--a b --` closes `"a b "`) |
 | `InvalidParameter` | a `Content-Type` or `Content-Disposition` parameter without `=` | dropped |
 | `WhitespaceBeforeHeaderColon` | `Name : value` (obsolete syntax, RFC 5322 §4.2) | name is trimmed |
 | `AmbiguousDuplicateContentType` | more than one `Content-Type` | first wins |
@@ -141,6 +141,32 @@ Parsed headers of one entity share one array holding the entity's header block; 
 `MimeWriter` copies reader events byte for byte, and generates headers (folded at word boundaries at 78 columns) and delimiters. Non-ASCII text in free-text fields (`Subject`,
 `Comments`, `Keywords`, `Content-Description` and unknown fields) is written as RFC 2047 encoded words; fields with their own
 syntax (addresses, identifiers, dates, `Content-*`) keep it as UTF-8 (RFC 6532), and parameters are built with
-`MimeHeaderValue.Parameter`, which writes RFC 2231 extended values. A header name or value that could start a new header (a colon in the name, a line break in the value) is
+`MimeHeaderValue.Parameter`, which writes RFC 2231 extended values. An ASCII free-text value that already holds an encoded word which can be decoded is written as given; other text holding `=?` is encoded (see `text-encodings.md`). A header name or value that could start a new header (a colon in the name, a line break in the value) is
 refused. A modified tree re-serialises only the entities on the path to a change; untouched entities, bodies, preambles and
 epilogues are copied from the source as ranges.
+
+### Delimiter lines in an edited tree
+
+RFC 2046 section 5.1.1 gives the line end in front of a delimiter line to the delimiter. When parts are added, removed, moved or
+replaced, the writer adds the line ends their new neighbours need; a parsed delimiter line otherwise keeps its bytes. A part with no
+bytes at all is written as an empty line, so two delimiter lines never follow each other.
+
+The same section says the delimiter must not appear inside the parts. Before a modified tree is written, everything that was not
+split by a multipart's delimiter when it was read is checked against it: bodies, header lines, preambles, epilogues, embedded
+messages and the delimiter lines of nested multiparts, at every depth. Any line that starts with `--` and the boundary counts,
+because a reader may match the delimiter as a prefix; a bare CR counts as a line start. On a collision:
+
+- a multipart whose boundary the library chose, or a parsed multipart that has been modified, gets a new random boundary, in its
+  delimiter lines and its `Content-Type`;
+- a boundary the caller chose, or that of an unchanged parsed multipart, is kept, and writing throws
+  `MimeBoundaryCollisionException` before any byte is written.
+
+The one exception: two multiparts the program created, each with a boundary it chose, may be nested when the boundaries differ
+but one starts with the other (`part-1`, `part-10`). Delimiter lines are matched innermost first. Content inside them is still
+checked against both.
+
+A replacement boundary never starts with the delimiter of an enclosing multipart, and writing always ends: after a bounded
+number of attempts it throws the same exception.
+
+Content bytes are never changed. Parsed content written where it was read is not checked, so untouched input is written back as it
+was. `MimeWriter`'s own methods write what they are told and check nothing.

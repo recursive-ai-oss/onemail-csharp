@@ -25,6 +25,8 @@ public sealed class MapiProperty
     private readonly byte[][]? _multi;
     private readonly MapiValueSource? _source;
 
+    internal MapiValueSource? Source => _source;
+
     private MapiProperty(MapiTag tag, MapiNamedProperty? name, byte[]? single, byte[][]? multi, MapiValueSource? source)
     {
         Tag = tag;

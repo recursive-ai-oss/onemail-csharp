@@ -128,13 +128,17 @@ internal sealed class EditorBTree
     }
 
     /// <summary>Calls <paramref name="visit"/> for every leaf entry in key order.</summary>
-    public void ForEach(Action<ulong, ReadOnlySpan<byte>> visit) => Walk(Root, null, visit, null, []);
+    public void ForEach(Action<ulong, ReadOnlySpan<byte>> visit) => Walk(Root, null, visit, null, null, 0, ulong.MaxValue, []);
 
-    /// <summary>Calls <paramref name="page"/> for every page of the tree, leaves and index pages.</summary>
-    public void ForEachPage(Action<Bref> page) => Walk(Root, null, null, page, []);
+    /// <summary>
+    /// Calls <paramref name="page"/> for every page of the tree, leaves and index pages. When <paramref name="disorder"/> is given it is told of every page
+    /// whose keys would mislead a search (see <see cref="CheckKeys"/>).
+    /// </summary>
+    public void ForEachPage(Action<Bref> page, Action<string>? disorder = null) => Walk(Root, null, null, page, disorder, 0, ulong.MaxValue, []);
 
     // A page reached twice, or one at the wrong level, means the tree is not a tree (a crafted or damaged file); the walk stops with InvalidDataException.
-    private void Walk(Bref at, byte[]? parent, Action<ulong, ReadOnlySpan<byte>>? leaf, Action<Bref>? page, HashSet<long> seen)
+    private void Walk(Bref at, byte[]? parent, Action<ulong, ReadOnlySpan<byte>>? leaf, Action<Bref>? page, Action<string>? disorder, ulong low, ulong high,
+        HashSet<long> seen)
     {
         byte[] pg = parent is null ? _pages.Read(at, _ptype) : ReadChild(at, parent);
         if (!seen.Add((long)at.Ib))
@@ -143,6 +147,11 @@ internal sealed class EditorBTree
         }
 
         page?.Invoke(at);
+        if (disorder is not null)
+        {
+            CheckKeys(at, pg, low, high, disorder);
+        }
+
         int n = pg[488];
         if (pg[491] == 0)
         {
@@ -159,7 +168,32 @@ internal sealed class EditorBTree
 
         for (int i = 0; i < n; i++)
         {
-            Walk(ChildRef(pg, i), pg, leaf, page, seen);
+            // A child holds the keys from its own entry's key up to the next entry's. Down the left edge of the tree there is no lower limit: a search for a key
+            // below every entry goes to the first child, so a lower key there is still found.
+            Walk(ChildRef(pg, i), pg, leaf, page, disorder, i == 0 && low == 0 ? 0 : Key(pg, i), i + 1 < n ? Key(pg, i + 1) : high, seen);
+        }
+    }
+
+    // MS-PST 2.2.2.7.7.2 to 2.2.2.7.7.4: entries are in key order, keys are unique, and a child's keys are not below the key of the entry that names it. Lookups
+    // search on exactly this, so an edit of a tree that breaks it can miss an entry that is there, or add a second one. Keys are compared as lookups read them
+    // (Key): a node ID is 32 bits whatever the upper half holds, and a block ID's lowest bit is not part of it.
+    private void CheckKeys(Bref at, byte[] pg, ulong low, ulong high, Action<string> disorder)
+    {
+        ulong previous = 0;
+        for (int i = 0; i < pg[488]; i++)
+        {
+            ulong key = Key(pg, i);
+            string? wrong = i > 0 && key == previous ? "is repeated"
+                : i > 0 && key < previous ? "is out of order"
+                : key < low || key >= high ? "is outside the range the page above gives"
+                : null;
+            if (wrong is not null)
+            {
+                disorder($"in the {(_isNbt ? "node" : "block")} B-tree page at 0x{at.Ib:x}, key 0x{key:x} {wrong}");
+                return;
+            }
+
+            previous = key;
         }
     }
 

@@ -11,9 +11,9 @@ public static class MimeHeaderValue
     /// <c>name*0*</c>, <c>name*1*</c> ... continuations when it is long. Continuations never cut a character.
     /// </summary>
     /// <param name="name">The parameter name: ASCII.</param>
-    /// <param name="value">The value. Must not contain a line break.</param>
+    /// <param name="value">The value. Must not contain a line break or a NUL character.</param>
     /// <returns>The text to append, starting with <c>; </c>.</returns>
-    /// <exception cref="ArgumentException">The value contains CR or LF.</exception>
+    /// <exception cref="ArgumentException">The value contains CR, LF or NUL.</exception>
     public static string Parameter(string name, string value)
     {
         ArgumentNullException.ThrowIfNull(name);
@@ -21,6 +21,11 @@ public static class MimeHeaderValue
         if (value.AsSpan().IndexOfAny('\r', '\n') >= 0)
         {
             throw new ArgumentException("A parameter value cannot contain a line break.", nameof(value));
+        }
+
+        if (value.Contains('\0', StringComparison.Ordinal))
+        {
+            throw new ArgumentException("A parameter value cannot contain a NUL character.", nameof(value));
         }
 
         var sb = new System.Text.StringBuilder();

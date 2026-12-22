@@ -371,10 +371,22 @@ public static class Rfc2231
     /// <param name="language">An optional RFC 2231 language tag such as <c>en</c>.</param>
     /// <param name="maxPartLength">The most characters of encoded value in one part (default 50), counting percent escapes. Values that fit are not split.</param>
     /// <returns>One or more parts in the order to write them.</returns>
+    /// <exception cref="ArgumentException">The name or the language tag has a character that would end it early.</exception>
     public static List<EncodedPart> Encode(string name, string value, MailEncoding? charset = null, string? language = null, int maxPartLength = 50)
     {
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(value);
+        // Both are written as they are: MIME's tspecials would end them, and "*" in a name would read as an RFC 2231 continuation.
+        if (!Mime.FieldSyntax.IsToken(name) || name.Contains('*', StringComparison.Ordinal))
+        {
+            throw new ArgumentException("A parameter name must be a token.", nameof(name));
+        }
+
+        if (language is { Length: > 0 } && language.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
+        {
+            throw new ArgumentException("Not a language tag.", nameof(language));
+        }
+
         charset ??= MailEncoding.Utf8;
         var parts = new List<EncodedPart>();
         bool ascii = true;

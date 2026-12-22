@@ -13,9 +13,14 @@ of the sanitiser is recorded at the end (*Review*).
 1. The input is parsed with OneHtml's WHATWG parser, scripting enabled (so `noscript` is text, as in a browser).
 2. The tree is walked and the output is **written** from it, element by element, from the allowlists below. Nothing is copied through as text:
    names are checked, values are escaped, CSS is parsed with OneHtml's CSS parser and every token is serialised again.
-3. The output is parsed and written again with the same rules, up to three times, until it is identical to its input. A tree that does not
-   survive being serialised and parsed again is what mutation attacks on sanitisers use; if the output never settles, it is replaced by the
-   page's text alone and a `LimitReached` change says so.
+3. **Containment.** When a browser parses the output, everything that came from the message is inside the element with class `omx`, which
+   is inside `omx-box`. This is checked on the output itself, not inferred from the input: it is parsed (as a standards-mode page reads it)
+   inside its two wrappers, both must still hold all of it, and writing what was parsed must give the same characters. A removed element can
+   leave two neighbours that the parser arranges differently, so a round that fails writes what the parser made of the content and checks
+   that, up to four checks. An output that never passes is replaced by the message's text alone, inside the same two wrappers, and a
+   `LimitReached` change says so. The limits below apply to the sender's markup; reading the output back is not held to them, because the
+   output can be far longer than the input (inlined images). If reading it back still cuts something, the text alone is returned and
+   `Truncated` is set.
 
 ## Elements
 
@@ -93,6 +98,10 @@ SVG is never accepted as a data image.
 
 `bgcolor`, `text`, `background` and `style` on `body` become the style of the inner `div`.
 
+The inner wrapper is a `section` instead of a `div` when the message has a list item (`li`, `dd`, `dt`) with no list, table or other
+structural element around it inside the message. An item's start tag makes the parser look for an open item to close, passing through `div`
+elements; the `section` ends that search inside the wrapper, so it never reaches the page around the output. Style the wrappers by class.
+
 ## The remote-content policy
 
 Every way the markup names something to fetch is reported in `SanitizedHtml.RemoteReferences` (URL, kind, outcome, where it was found) and, for
@@ -131,7 +140,8 @@ in all) or what `AttachmentUrl` returns (`ReferenceForm.Callback`). Resolved att
 `ToDisplayHtml` writes `omx-display`: a small stylesheet for its own chrome, an optional header block (subject, From, To, Cc, Bcc, date, all escaped), the
 `CalendarCard` hook's HTML if the caller supplied one (written as given, not sanitised), the body, and the attachment list (name, type, size).
 
-- The **HTML body** is used unless `PreferText` is set or there is none; otherwise the **text body**.
+- The **HTML body** is used unless there is none, or `PreferText` is set and there is a **text body**; otherwise the text body.
+  `UsedTextBody` says which.
 - **Plain text** is escaped, one block per line (`white-space:pre-wrap`). With `format=flowed` (RFC 3676) lines ending in a space are joined with the next line
   of the same quote depth (the space is deleted when `delsp=yes`), the signature separator `-- ` never flows, quote depth is the count of leading `>`
   and becomes nested `blockquote`s (at most 32 deep; deeper quoting is shown at depth 32), and one leading space (space-stuffing) is removed.
@@ -188,10 +198,15 @@ The output is a fragment of HTML (not XHTML: `&` inside the style element is lit
 - serve it as UTF-8 and say so (`charset=utf-8`, or `srcdoc`): the writer drops control characters, but a page decoded with another character set is not covered;
 - show one message per document or frame: the scope class is the same for every message, so one message's style rules and `om-` ids would reach another message
   in the same document;
-- not insert it into a context other than an element's content (for example inside a `table`, a `select` or an attribute);
+- insert it as the content of a block container (`div`, `section`, `li`, `dd`, `td`), never as an attribute's value unescaped. Inside a
+  `p` or an `a` the page's own element is closed early or split. Never insert it in a `table`, `tbody` or `tr` outside a cell: there a
+  table in the message ends the page's table, and what follows it in the message is not inside `omx-box`;
 - keep user interface that depends on `om-`-prefixed ids and classes out of the message's namespace.
 
 ## How it is checked
+
+The containment property has its own tests (fixed cases and seeded random nesting of kept and removed elements, each parsed inside a range of
+block containers), and the sanitiser's fuzz targets assert it.
 
 - `testdata/sanitizer/xss.txt` (233 vectors) and `testdata/sanitizer/review.txt` (134 vectors from the review): our own, written from the categories in public
   evasion lists (script and handler variants, URL schemes and their encodings, CSS, SVG/MathML, parser-differential and mutation cases, every remote-fetch

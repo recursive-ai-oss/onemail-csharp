@@ -35,7 +35,7 @@ because Outlook 16 writes them (see *Conversation topic and index*).
 - Too long a chain is cut to `MaxReferences` (default 20, at least 2) by keeping the first identifier and the most recent ones, and raises
   `ReferencesTruncated`.
 - An original without a `Message-ID` gets no `In-Reply-To` (`ParentHasNoMessageId`); `References` holds what it had.
-- The new `Message-ID` comes from `MessageIdFactory`, or `random@MessageIdDomain`; with neither, none is written and the sending server adds one.
+- The new `Message-ID` comes from `MessageIdFactory`, or `random@MessageIdDomain`; with neither, none is written and the sending server adds one. An identifier that could not stand between angle brackets is not written.
 
 ## Conversation topic and index (MS-OXOMSG 2.2.1.3)
 

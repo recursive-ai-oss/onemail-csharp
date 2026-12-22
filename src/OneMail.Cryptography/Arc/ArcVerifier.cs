@@ -105,10 +105,11 @@ public sealed class ArcVerificationResult
         string s = "arc=" + Status.ToString().ToLowerInvariant();
         if (Status == ArcChainStatus.Fail && Detail is not null)
         {
-            s += " (" + Detail.Replace('(', '[').Replace(')', ']') + ")";
+            s += " (" + DkimSignatureResult.CommentText(Detail) + ")";
         }
 
-        if (Sets.Count > 0 && Sets[^1].Seal is { Domain: { } d, Selector: { } sel })
+        // d= and s= are the sender's text: written only when they are the domain names they should be.
+        if (Sets.Count > 0 && Sets[^1].Seal is { Domain: { } d, Selector: { } sel } && SignatureEngine.IsDomainName(d) && SignatureEngine.IsDomainName(sel))
         {
             s += " header.s=" + sel + " header.d=" + d;
         }

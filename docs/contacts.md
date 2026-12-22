@@ -50,6 +50,20 @@ it is the list of members (MS-OXOCNTC 2.2.2.1); otherwise the multi-valued `PidL
 (0x8054) are used. A member is a `DistributionListMember`: `Kind` (`OneOff`, `Contact` for a wrapped entry ID of a contact slot, or a list),
 `DisplayName`, `AddressType`, `Address`, `SmtpAddress`, `ContactSlot`. A malformed entry is skipped, never thrown.
 
+### One-off entry IDs
+
+Member names and addresses are in one-off entry IDs (MS-OXCDATA 2.2.5.1), as are the addresses of `PidTagReplyRecipientEntries` and the
+sender entry IDs made from legacy TNEF. After the version come two bytes of option flags, which the specification draws most significant bit
+first: UTF-16 strings sent as MIME are `01 80`, as in the example of MS-OXOCNTC section 4. OneMail writes `01 90` for list members and
+reply-to entries (also: the server cannot look the address up) and `00 80` for senders from TNEF.
+
+OneMail 1.0.1 and earlier read the two bytes in the reverse order and wrote list members and reply-to entries as `90 01`. That form sets two
+reserved bits, so no file that follows the specification holds it. An entry ID with exactly `90 01` whose three UTF-16 strings fill it exactly
+is read as UTF-16 and reported as `OneOffFlagsSwapped` (`MapiDistributionList.Defects`, and the item's `Defects`); anything else is read as
+the specification reads its flags. Stored bytes are never changed by reading or copying. `MapiDistributionList.Create`, given a member with
+such an entry ID, writes it with the bytes in order. Other software shows the names of an old file as 8-bit text (usually the first letter);
+building the list again with `Create` from the members read repairs it.
+
 ## Contact to vCard (`ContactToVCardConverter`)
 
 Options: `Version` (3.0 default, as MS-OXVCARD specifies; 4.0), `IncludePhoto` (true).

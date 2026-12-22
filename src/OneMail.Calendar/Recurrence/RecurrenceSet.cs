@@ -51,15 +51,8 @@ public sealed class RecurrenceSet
         _span = SpanOf(master, _frame, _start);
         string? tzid = master.Component.FindProperty("DTSTART")?.GetParameter("TZID");
 
-        foreach (ContentProperty p in master.Component.FindProperties("RRULE"))
-        {
-            AddRule(p, tzid, _rules);
-        }
-
-        foreach (ContentProperty p in master.Component.FindProperties("EXRULE"))
-        {
-            AddRule(p, tzid, _exrules);
-        }
+        AddRules(master, "RRULE", tzid, _rules);
+        AddRules(master, "EXRULE", tzid, _exrules);
 
         foreach (ContentProperty p in master.Component.FindProperties("RDATE"))
         {
@@ -104,15 +97,20 @@ public sealed class RecurrenceSet
 
     private sealed record Override(IcsComponent Component, Inst RecurrenceId, bool IsDay, Inst Start, SpanSpec Span, SeriesFrame Frame, bool ThisAndFuture);
 
-    private void AddRule(ContentProperty p, string? tzid, List<(RecurrenceRule, string)> into)
+    private void AddRules(IcsComponent master, string name, string? tzid, List<(RecurrenceRule, string)> into)
     {
-        if (RecurrenceRule.TryParse(p.Value, tzid, out RecurrenceRule rule))
+        // A rule written twice names the same instants as one, so it is generated once.
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        foreach (ContentProperty p in master.Component.FindProperties(name))
         {
-            into.Add((rule, p.Value));
-        }
-        else
-        {
-            _report.Add(RecurrenceDefectKind.InvalidRule, p.Value);
+            if (!RecurrenceRule.TryParse(p.Value, tzid, out RecurrenceRule rule))
+            {
+                _report.Add(RecurrenceDefectKind.InvalidRule, p.Value);
+            }
+            else if (seen.Add(p.Value))
+            {
+                into.Add((rule, p.Value));
+            }
         }
     }
 
@@ -293,6 +291,7 @@ public sealed class RecurrenceSet
         List<Source> sources = [];
         sources.Add(new Source(OccurrenceOrigin.Start, [_start]));
         bool synchronized = _rules.Count == 0;
+        bool startIsDate = _rdates.Exists(r => r.Inst.Key == _start.Key);
         foreach ((RecurrenceRule rule, string text) in _rules)
         {
             RuleStream? s = MakeStream(rule, text, frame, _report);
@@ -304,17 +303,7 @@ public sealed class RecurrenceSet
             if (!synchronized)
             {
                 RuleStream probe = MakeStream(rule, text, frame, new ExpansionReport())!;
-                synchronized = probe.Next(out Inst first) && first.Key == _start.Key;
-                if (!synchronized)
-                {
-                    foreach (RDate r in _rdates)
-                    {
-                        if (r.Inst.Key == _start.Key)
-                        {
-                            synchronized = true;
-                        }
-                    }
-                }
+                synchronized = (probe.Next(out Inst first) && first.Key == _start.Key) || startIsDate;
             }
 
             s.SeekNear(seek);
@@ -331,9 +320,8 @@ public sealed class RecurrenceSet
             sources.Add(new Source(OccurrenceOrigin.Date, [.. _rdates.Select(static r => r.Inst)]) { Spans = [.. _rdates.Select(static r => r.Span)] });
         }
 
-        List<RuleStream> exStreams = [];
-        List<Inst> exCurrent = [];
-        List<bool> exHas = [];
+        // EXRULE streams and then the sources, each queued by its next instant so one instance does not cost a look at all of them.
+        PriorityQueue<RuleStream, long> exQueue = new();
         foreach ((RecurrenceRule rule, string text) in _exrules)
         {
             RuleStream? s = MakeStream(rule, text, frame, _report);
@@ -343,17 +331,25 @@ public sealed class RecurrenceSet
             }
 
             s.SeekNear(seek);
-            exStreams.Add(s);
-            exCurrent.Add(default);
-            exHas.Add(s.Next(out Inst e0));
-            exCurrent[^1] = e0;
+            if (s.Next(out Inst first))
+            {
+                exQueue.Enqueue(s, first.Key);
+            }
         }
 
-        foreach (Source s in sources)
+        // Ties go to the earlier source, so the source's position is part of the priority.
+        PriorityQueue<int, (long Key, int Index)> queue = new();
+        for (int i = 0; i < sources.Count; i++)
         {
-            s.Advance();
+            sources[i].Advance();
+            if (sources[i].Has)
+            {
+                queue.Enqueue(i, (sources[i].Current.Key, i));
+            }
         }
 
+        List<int> held = [];
+        long passedOver = 0; // instants walked past without being looked at as occurrences: EXRULE's, and repeats of one instant
         int produced = 0;
         int overrideIndex = 0;
         long scanned = 0;
@@ -363,34 +359,50 @@ public sealed class RecurrenceSet
 
         while (true)
         {
-            // The next instant: the smallest current key over the sources; ties go to the earlier source.
-            Source? pick = null;
-            foreach (Source s in sources)
-            {
-                if (s.Has && (pick is null || s.Current.Key < pick.Current.Key))
-                {
-                    pick = s;
-                }
-            }
-
-            if (pick is null)
+            // The next instant: the smallest current key over the sources.
+            if (!queue.TryDequeue(out int index, out _))
             {
                 break;
             }
 
+            Source pick = sources[index];
             Inst inst = pick.Current;
             OccurrenceOrigin origin = pick.CurrentOrigin;
             SpanSpec? ownSpan = pick.CurrentSpan;
             long key = inst.Key;
-            foreach (Source s in sources)
+            int suppliers = 0;
+            while (true)
             {
+                suppliers++;
+
                 // The same instant at the same wall-clock time is one occurrence however many sources produce it. Two wall-clock
                 // times that fall on one instant (either side of a skipped hour) stay two occurrences, as in the other libraries.
+                Source s = sources[index];
                 while (s.Has && s.Current.Key == key && s.Current.Wall == inst.Wall)
                 {
                     s.Advance();
                 }
+
+                if (s.Has)
+                {
+                    held.Add(index);
+                }
+
+                if (!queue.TryPeek(out index, out (long Key, int Index) top) || top.Key != key)
+                {
+                    break;
+                }
+
+                queue.Dequeue();
             }
+
+            foreach (int i in held)
+            {
+                queue.Enqueue(i, (sources[i].Current.Key, i));
+            }
+
+            held.Clear();
+            passedOver += suppliers - 1;
 
             if (any && key == lastKey && inst.Wall == lastWall)
             {
@@ -418,7 +430,16 @@ public sealed class RecurrenceSet
 
             // Every instance that is looked at and not yielded counts against MaxInstancesScanned, wherever it falls: before the window,
             // excluded, replaced by an override, or outside the window because its own length puts it there (a DTEND before DTSTART).
-            if (Excluded(inst, exStreams, exCurrent, exHas)
+            bool excluded = Excluded(inst, exQueue, ref passedOver);
+            if (passedOver > _options.MaxInstancesScanned)
+            {
+                // An EXRULE far denser than the series, or very many rules naming the same instants, would otherwise be walked
+                // without end.
+                _report.Add(RecurrenceDefectKind.ScanLimit, _master.Uid);
+                break;
+            }
+
+            if (excluded
                 || _overrides.ContainsKey(key) // replaced; the override is yielded from its own list
                 || (_overridesByDay.Count > 0 && _overridesByDay.ContainsKey(inst.Wall.Ticks / TimeSpan.TicksPerDay)))
             {
@@ -485,18 +506,25 @@ public sealed class RecurrenceSet
         return true;
     }
 
+    // The last override, in RECURRENCE-ID order, at or before the instant.
     private Override? FutureFor(long key)
     {
-        Override? best = null;
-        foreach (Override f in _future)
+        int lo = 0;
+        int hi = _future.Count;
+        while (lo < hi)
         {
-            if (f.RecurrenceId.Key <= key)
+            int mid = (lo + hi) >>> 1;
+            if (_future[mid].RecurrenceId.Key <= key)
             {
-                best = f;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
             }
         }
 
-        return best;
+        return lo == 0 ? null : _future[lo - 1];
     }
 
     private static long Key(Occurrence o) => o.StartUtc?.Ticks ?? o.Start.Value.Ticks;
@@ -513,7 +541,8 @@ public sealed class RecurrenceSet
         return s < we && (e > ws || (e == s && s >= ws));
     }
 
-    private bool Excluded(Inst inst, List<RuleStream> streams, List<Inst> current, List<bool> has)
+    // True when EXDATE or an EXRULE names the instant. <paramref name="steps"/> counts the EXRULE instants passed over.
+    private bool Excluded(Inst inst, PriorityQueue<RuleStream, long> exQueue, ref long steps)
     {
         long key = inst.Key;
         if (_exKeys.Contains(key) || (_exDays.Count > 0 && _exDays.Contains(inst.Wall.Ticks / TimeSpan.TicksPerDay)))
@@ -521,22 +550,29 @@ public sealed class RecurrenceSet
             return true;
         }
 
-        bool hit = false;
-        for (int i = 0; i < streams.Count; i++)
+        while (exQueue.TryPeek(out RuleStream? stream, out long at))
         {
-            while (has[i] && current[i].Key < key)
+            if (at >= key)
             {
-                has[i] = streams[i].Next(out Inst n);
-                current[i] = n;
+                return at == key;
             }
 
-            if (has[i] && current[i].Key == key)
+            if (++steps > _options.MaxInstancesScanned)
             {
-                hit = true;
+                break;
+            }
+
+            if (stream.Next(out Inst next))
+            {
+                exQueue.DequeueEnqueue(stream, next.Key);
+            }
+            else
+            {
+                exQueue.Dequeue();
             }
         }
 
-        return hit;
+        return false;
     }
 
     private RuleStream? MakeStream(RecurrenceRule rule, string text, SeriesFrame frame, ExpansionReport report)
@@ -561,7 +597,7 @@ public sealed class RecurrenceSet
             }
         }
 
-        return new RuleStream(engine, rule, text, frame, _options.SkippedTime, report);
+        return new RuleStream(engine, rule, text, frame, _options, report);
     }
 
     /// <summary>One ordered supply of instants: a list, or a rule.</summary>

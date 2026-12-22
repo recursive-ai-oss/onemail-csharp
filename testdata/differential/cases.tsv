@@ -52,6 +52,7 @@ bnd-23-bare-cr-delimiters	Delimiter lines separated by bare CR only.
 bnd-24-long-boundary	Boundary of 80 characters (RFC 2046 limit is 70).
 bnd-25-multipart-nonmultipart-body	multipart type whose body has no delimiters at all.
 bnd-26-nested-same-boundary	Inner multipart reuses the outer boundary string.
+bnd-27-trailing-space-boundary-trimmed-delimiters	Boundary with a trailing space; delimiters written without it.
 ct-01-case-and-space	Odd case and spacing: `TEXT/Plain ; Charset = "UTF-8"`.
 ct-02-no-subtype	Content-Type `text` with no subtype.
 ct-03-empty-subtype	Content-Type `text/`.
@@ -155,6 +156,13 @@ enc-27-iso2022jp	ISO-2022-JP encoded word.
 enc-28-empty-word	Empty encoded text `=?utf-8?q??=`.
 enc-29-comments-subject	Comments and Keywords with encoded words.
 enc-30-2047-in-ct-name	Encoded word in the Content-Type `name` parameter, unquoted token form.
+enc-31-base64-stray-character	Base64 word with a character outside the alphabet.
+enc-32-base64-data-after-padding	Base64 word with data after its padding.
+enc-33-base64-one-character-tail	Base64 word cut to a single trailing character.
+enc-34-base64-no-padding	Base64 word without its padding.
+enc-35-q-bad-escape	Q word with `=` not followed by two hex digits.
+enc-36-word-cut-off	A value that ends inside an encoded word.
+enc-37-word-cut-after-charset	A value that ends right after the encoding letter.
 eol-01-lf-only	Whole message with bare LF line endings.
 eol-02-cr-only	Whole message with bare CR line endings.
 eol-03-mixed-headers	Headers mix CRLF and LF endings.

@@ -197,6 +197,7 @@ in `Allow` (`NdbOpenRisks`), one class at a time:
 | the density list page is damaged | `DensityList` | `DensityList`: rebuilt from the maps |
 | the maps' totals add up, but a tree reaches a page or block they call free | `AllocationMaps` | `AllocationMaps`: rebuilt as above |
 | more than `DefectThreshold` (default 0) other defects from the node database reader | `Damage` | `Damage` |
+| a B-tree page's keys are out of order or repeated, or lie outside the range the page above gives them (down the left edge of a tree a key may be below that range: searches still find it) | `Damage` | `Damage` |
 | a B-tree page fails its checks, repeats, or sits at the wrong level; a page or block lies outside the allocated part of the file the header describes (below its first allocation map, or past `ibFileEof` or the end of the file); `ibFileEof` is smaller than the first allocation map; a BID is implausibly large | `Damage` | never (`CanAllow` false): such a file is repaired into a fresh PST (recovery), not edited |
 
 Opening walks both B-trees once (one pass over their pages and the block entries; no block is read), so a damaged page is found when the file is opened and not half-way through an edit.

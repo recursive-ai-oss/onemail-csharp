@@ -57,7 +57,9 @@ public sealed class SmtpClientOptions
 
     /// <summary>
     /// Turn bare LF and bare CR in the message into CRLF while sending (SMTP forbids both). Default true. A message that already uses CRLF
-    /// is sent byte for byte; set false to send the bytes exactly as they are.
+    /// is sent byte for byte; set false to send the bytes exactly as they are. With
+    /// <c>BODY=BINARYMIME</c> the content of <c>Content-Transfer-Encoding: binary</c> parts is never changed, and the message is held in memory
+    /// while it is sent.
     /// </summary>
     public bool NormalizeLineEndings { get; init; } = true;
 }

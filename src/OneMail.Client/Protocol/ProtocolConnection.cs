@@ -192,6 +192,8 @@ public sealed class ProtocolConnection : IAsyncDisposable, IDisposable
     {
         if (Reader.Buffered != 0)
         {
+            // The two sides no longer agree on where the new layer starts; the connection must not be used in the old one.
+            Dispose();
             throw new MailProtocolViolationException("The server sent data after the " + what + " acknowledgement and before the switch; refusing to continue.");
         }
 
@@ -201,7 +203,8 @@ public sealed class ProtocolConnection : IAsyncDisposable, IDisposable
         }
     }
 
-    /// <summary>Runs the TLS handshake over the current stream (after STARTTLS/STLS was acknowledged, or at once for implicit TLS).</summary>
+    /// <summary>Runs the TLS handshake over the current stream (after STARTTLS/STLS was acknowledged, or at once for implicit TLS). A failed or
+    /// cancelled handshake, and data already buffered from the server, close the connection: it cannot carry on unencrypted.</summary>
     /// <param name="cancellationToken">Cancels the handshake.</param>
     /// <exception cref="MailProtocolViolationException">The reader held unread bytes (see the class remarks).</exception>
     /// <exception cref="InvalidOperationException">TLS is already active.</exception>
@@ -217,8 +220,13 @@ public sealed class ProtocolConnection : IAsyncDisposable, IDisposable
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            ssl.Dispose();
+            await AbandonTlsAsync(ssl).ConfigureAwait(false);
             throw new TimeoutException("The TLS handshake timed out.");
+        }
+        catch
+        {
+            await AbandonTlsAsync(ssl).ConfigureAwait(false);
+            throw;
         }
 
         _tls = ssl;
@@ -231,9 +239,26 @@ public sealed class ProtocolConnection : IAsyncDisposable, IDisposable
         PrepareTls();
         var ssl = new SslStream(_stream, leaveInnerStreamOpen: false);
         SetSocketTimeouts();
-        ssl.AuthenticateAsClient(BuildTlsOptions());
+        try
+        {
+            ssl.AuthenticateAsClient(BuildTlsOptions());
+        }
+        catch
+        {
+            ssl.Dispose();
+            Dispose();
+            throw;
+        }
+
         _tls = ssl;
         _stream = ssl;
+    }
+
+    // A failed handshake leaves the server expecting TLS; closing also keeps a caller who catches the error from going on in clear text.
+    private async ValueTask AbandonTlsAsync(SslStream ssl)
+    {
+        await ssl.DisposeAsync().ConfigureAwait(false);
+        await DisposeAsync().ConfigureAwait(false);
     }
 
     private void PrepareTls()

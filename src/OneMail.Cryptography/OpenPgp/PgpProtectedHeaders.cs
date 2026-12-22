@@ -123,7 +123,7 @@ public sealed class PgpProtectedHeaders
         }
         else if (copy.GetContentTypeParameter("protected-headers") is null)
         {
-            ct.SetValue(ct.Value.TrimEnd().TrimEnd(';') + "; protected-headers=\"v1\"");
+            ct.SetValue(CopiedHeader.Value(ct).TrimEnd().TrimEnd(';') + "; protected-headers=\"v1\"");
         }
 
         return copy;

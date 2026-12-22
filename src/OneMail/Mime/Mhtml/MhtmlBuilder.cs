@@ -33,12 +33,13 @@ public sealed class MhtmlBuilder
     /// <summary>Sets the root document.</summary>
     /// <param name="html">The HTML text. It is written as UTF-8; the markup's own <c>&lt;meta charset&gt;</c> should agree.</param>
     /// <param name="location">The URL the document was saved from, for its <c>Content-Location</c>. Absolute, so that relative references in it have a base.</param>
-    /// <param name="contentId">An optional <c>Content-ID</c> without angle brackets. When set, the multipart's <c>start</c> parameter names it.</param>
+    /// <param name="contentId">An optional <c>Content-ID</c>, with or without its angle brackets. When set, the multipart's <c>start</c> parameter names it.</param>
     /// <returns>This builder.</returns>
     public MhtmlBuilder SetRoot(string html, string location, string? contentId = null)
     {
         ArgumentNullException.ThrowIfNull(html);
         ArgumentNullException.ThrowIfNull(location);
+        contentId = contentId is null ? null : FieldSyntax.BareId(contentId, nameof(contentId));
         _root = (Encoding.UTF8.GetBytes(html), "text/html; charset=utf-8", location, contentId);
         return this;
     }
@@ -47,11 +48,12 @@ public sealed class MhtmlBuilder
     /// <param name="content">The bytes.</param>
     /// <param name="contentType">The media type, for example <c>image/png</c>.</param>
     /// <param name="location">The <c>Content-Location</c>: the URL the HTML refers to it by. Null for a part reachable only by <paramref name="contentId"/>.</param>
-    /// <param name="contentId">The <c>Content-ID</c> without angle brackets, for <c>cid:</c> references; null for none.</param>
+    /// <param name="contentId">The <c>Content-ID</c>, with or without its angle brackets, for <c>cid:</c> references; null for none.</param>
     /// <returns>This builder.</returns>
     public MhtmlBuilder AddResource(ReadOnlyMemory<byte> content, string contentType, string? location, string? contentId = null)
     {
         ArgumentNullException.ThrowIfNull(contentType);
+        contentId = contentId is null ? null : FieldSyntax.BareId(contentId, nameof(contentId));
         _resources.Add((content.ToArray(), contentType, location, contentId));
         return this;
     }
@@ -66,7 +68,7 @@ public sealed class MhtmlBuilder
             throw new InvalidOperationException("Call SetRoot first.");
         }
 
-        string subtype = "related; type=\"text/html\"" + (root.ContentId is null ? string.Empty : "; start=\"<" + root.ContentId + ">\"");
+        string subtype = "related; type=\"text/html\"" + (root.ContentId is null ? string.Empty : "; start=\"<" + root.ContentId.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + ">\"");
         var m = new MimeMultipart(subtype, Boundary);
         m.Headers.Add("MIME-Version", "1.0");
         if (Subject is not null)

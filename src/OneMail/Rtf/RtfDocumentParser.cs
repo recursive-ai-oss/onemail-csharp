@@ -495,6 +495,12 @@ internal sealed class RtfDocumentParser
                 PnWord(w, hasParam, param);
                 return;
             case Dest.FieldInst:
+                // An address outside the code page is spelled with \uN in the instruction; it has to be read to be written, and checked.
+                if (w is W.U or W.Uc)
+                {
+                    BodyWord(w, hasParam, param);
+                }
+
                 return;
         }
 
@@ -529,7 +535,19 @@ internal sealed class RtfDocumentParser
                 _cur.Dest = Dest.FieldInst;
                 return true;
             case W.FldRslt:
-                _cur.Href = LinkTarget(_fldInst.ToString()) ?? _cur.Href;
+                if (LinkTarget(_fldInst.ToString()) is { } target)
+                {
+                    // A refused target leaves the field's text as ordinary text.
+                    if (RtfLinkRule.Accept(target) is { } href)
+                    {
+                        _cur.Href = href;
+                    }
+                    else
+                    {
+                        _defects.Add(RtfDefectKind.UnsafeLinkTarget, _offset, "a hyperlink's address is not one that may be a link; its text is kept");
+                    }
+                }
+
                 _fldInst.Clear();
                 return true;
             case W.Field:

@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using RecursiveAI.OneMail.Conversion.OxcMail;
 using RecursiveAI.OneMail.Mapi;
 
 namespace RecursiveAI.OneMail.Contacts;
@@ -49,10 +48,10 @@ public sealed record DistributionListMember(
 public sealed class MapiDistributionList
 {
     private static readonly byte[] WrappedProviderUid = [0xC0, 0x91, 0xAD, 0xD3, 0x51, 0x9D, 0xCF, 0x11, 0xA4, 0xA9, 0x00, 0xAA, 0x00, 0x47, 0xFA, 0xA4];
-    private static readonly byte[] OneOffProviderUid = [0x81, 0x2B, 0x1F, 0xA4, 0xBE, 0xA3, 0x10, 0x19, 0x9D, 0x6E, 0x00, 0xDD, 0x01, 0x0F, 0x54, 0x02];
 
     private readonly MapiMessage _m;
     private IReadOnlyList<DistributionListMember>? _members;
+    private bool _swappedFlags;
 
     /// <summary>Wraps a message.</summary>
     /// <param name="message">A distribution list message.</param>
@@ -75,7 +74,7 @@ public sealed class MapiDistributionList
     /// entry ID, is written in PidLidDistributionListStream instead (section 2.2.2.2.4), which the reader above then prefers.
     /// </summary>
     /// <param name="name">The list's name.</param>
-    /// <param name="members">The members. A <see cref="DistributionListMemberKind.OneOff"/> member needs <see cref="DistributionListMember.Address"/> (its name and type default to the address and <c>SMTP</c>) and gets a one-off entry ID made for it; any other kind must carry its <see cref="DistributionListMember.EntryId"/>, which is kept as it is.</param>
+    /// <param name="members">The members. A <see cref="DistributionListMemberKind.OneOff"/> member needs <see cref="DistributionListMember.Address"/> (its name and type default to the address and <c>SMTP</c>) and gets a one-off entry ID made for it; any other kind must carry its <see cref="DistributionListMember.EntryId"/>. A given entry ID is kept as it is, except that a one-off entry ID with its flag bytes reversed (<see cref="MapiDefectKind.OneOffFlagsSwapped"/>) is written with them in order.</param>
     /// <returns>The item, with no recipients or attachments. Reading it with <see cref="MapiDistributionList"/> gives the members back.</returns>
     /// <exception cref="ArgumentException">A member of another kind than one-off has no entry ID, or a one-off member has no address.</exception>
     public static MapiMessage Create(string name, IEnumerable<DistributionListMember> members)
@@ -105,7 +104,7 @@ public sealed class MapiDistributionList
                     throw new ArgumentException("A member that is not a one-off address needs its entry ID.", nameof(members));
                 }
 
-                ids.Add(m.EntryId);
+                ids.Add(Repaired(m.EntryId));
                 if (m.DisplayName is not null && m.Address is not null)
                 {
                     oneOffs.Add(OneOffEntryId.Build(m.DisplayName, m.AddressType ?? "SMTP", m.Address));
@@ -136,6 +135,23 @@ public sealed class MapiDistributionList
         }
 
         return msg;
+    }
+
+    // A list read from an older file and written again must not carry the reversed flag bytes over.
+    private static byte[] Repaired(byte[] id)
+    {
+        if (OneOffEntryId.RepairSwappedFlags(id) is { } bare)
+        {
+            return bare;
+        }
+
+        if (id.Length > 21 && id.AsSpan(4, 16).SequenceEqual(WrappedProviderUid) && (id[20] & 0x0F) == 0
+            && OneOffEntryId.RepairSwappedFlags(id.AsSpan(21)) is { } embedded)
+        {
+            return [.. id.AsSpan(0, 21), .. embedded];
+        }
+
+        return id;
     }
 
     private static MapiProperty UnicodeProperty(ushort id, string value, MapiNamedProperty? name) =>
@@ -211,6 +227,21 @@ public sealed class MapiDistributionList
     /// <summary>The members, in list order.</summary>
     public IReadOnlyList<DistributionListMember> Members => _members ??= ReadMembers();
 
+    /// <summary>
+    /// What reading the members had to repair: <see cref="MapiDefectKind.OneOffFlagsSwapped"/>, once per list, for one-off entry IDs
+    /// as OneMail 1.0.1 and earlier wrote them. Empty otherwise. Reading this reads the members. The message's own defects are not repeated.
+    /// </summary>
+    public IReadOnlyList<MapiDefect> Defects
+    {
+        get
+        {
+            _ = Members;
+            return _swappedFlags
+                ? [new MapiDefect(MapiDefectKind.OneOffFlagsSwapped, string.Empty, 0, "distribution list members: a one-off entry ID holds its flag bytes as 90 01; read as UTF-16")]
+                : [];
+        }
+    }
+
     private List<DistributionListMember> ReadMembers()
     {
         MapiProperty? stream = _m.Properties.Get(new MapiNamedProperty(MapiPropertySets.Address, 0x8064u), MapiType.Binary);
@@ -231,14 +262,14 @@ public sealed class MapiDistributionList
         {
             byte[] id = members.GetBytes(i).ToArray();
             byte[]? oneOff = oneOffs is { IsMultiValued: true } && i < oneOffs.ValueCount ? oneOffs.GetBytes(i).ToArray() : null;
-            result.Add(Classify(id, oneOff));
+            result.Add(Classify(id, oneOff, ref _swappedFlags));
         }
 
         return result;
     }
 
     // MS-OXOCNTC 2.2.2.2.4: the stream header is 28 bytes, then one DistListMemberInfo per member (an entry ID, a one-off entry ID and an extra block, each with a 4-byte size).
-    private static List<DistributionListMember> ReadStream(ReadOnlySpan<byte> s)
+    private List<DistributionListMember> ReadStream(ReadOnlySpan<byte> s)
     {
         List<DistributionListMember> result = [];
         if (s.Length < 28)
@@ -255,7 +286,7 @@ public sealed class MapiDistributionList
                 break;
             }
 
-            result.Add(Classify(entry.ToArray(), oneOff.Length > 0 ? oneOff.ToArray() : null));
+            result.Add(Classify(entry.ToArray(), oneOff.Length > 0 ? oneOff.ToArray() : null, ref _swappedFlags));
         }
 
         return result;
@@ -281,19 +312,21 @@ public sealed class MapiDistributionList
         return true;
     }
 
-    private static DistributionListMember Classify(byte[] id, byte[]? oneOff)
+    private static DistributionListMember Classify(byte[] id, byte[]? oneOff, ref bool swappedFlags)
     {
         string? name = null, type = null, address = null;
-        if (oneOff is not null && OneOffEntryId.TryParse(oneOff, out string n0, out string t0, out string a0))
+        if (oneOff is not null && OneOffEntryId.TryParse(oneOff, out string n0, out string t0, out string a0, out bool s0))
         {
             (name, type, address) = (n0, t0, a0);
+            swappedFlags |= s0;
         }
 
         // A bare one-off entry ID.
-        if (id.Length >= 24 && id.AsSpan(4, 16).SequenceEqual(OneOffProviderUid))
+        if (OneOffEntryId.IsOneOff(id))
         {
-            if (OneOffEntryId.TryParse(id, out string n, out string t, out string a))
+            if (OneOffEntryId.TryParse(id, out string n, out string t, out string a, out bool s1))
             {
+                swappedFlags |= s1;
                 return new DistributionListMember(DistributionListMemberKind.OneOff, n, t, a, null, id);
             }
 
@@ -307,8 +340,9 @@ public sealed class MapiDistributionList
             switch (t & 0x0F)
             {
                 case 0:
-                    if (OneOffEntryId.TryParse(id.AsSpan(21), out string n, out string ty, out string a))
+                    if (OneOffEntryId.TryParse(id.AsSpan(21), out string n, out string ty, out string a, out bool s2))
                     {
+                        swappedFlags |= s2;
                         return new DistributionListMember(DistributionListMemberKind.OneOff, n, ty, a, null, id);
                     }
 

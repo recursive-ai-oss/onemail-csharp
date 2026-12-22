@@ -81,17 +81,40 @@ internal sealed class FProperty
 
     internal int Column { get; set; }
 
+    // The first parameter of each name among Params[0.._indexed], kept once a property has more than a handful.
+    private Dictionary<string, FParam>? _index;
+    private int _indexed;
+
     internal FParam? Find(string name)
     {
-        foreach (FParam p in Params)
+        if (Params.Count <= 8)
         {
-            if (p.Name == name)
+            foreach (FParam p in Params)
             {
-                return p;
+                if (p.Name == name)
+                {
+                    return p;
+                }
             }
+
+            return null;
         }
 
-        return null;
+        _index ??= new Dictionary<string, FParam>(StringComparer.Ordinal);
+        for (; _indexed < Params.Count; _indexed++)
+        {
+            _index.TryAdd(Params[_indexed].Name, Params[_indexed]);
+        }
+
+        return _index.GetValueOrDefault(name);
+    }
+
+    // Parameters are appended to Params directly; removal has to go through here.
+    internal void Remove(FParam parameter)
+    {
+        Params.Remove(parameter);
+        _index = null;
+        _indexed = 0;
     }
 }
 

@@ -14,6 +14,11 @@ public abstract class SaslMechanism
     /// <summary>The registered mechanism name, upper case (<c>PLAIN</c>).</summary>
     public abstract string Name { get; }
 
+    // The name goes onto the AUTH command line as it is.
+    internal string CheckedName => Name is { Length: > 0 } n && !n.Any(static c => c is <= ' ' or >= (char)0x7F)
+        ? n
+        : throw new ArgumentException("A SASL mechanism name is one ASCII word.");
+
     /// <summary>
     /// Whether the mechanism sends something equivalent to the password in the clear. When true the raw connections refuse to run it
     /// over a connection that is not encrypted unless <see cref="Protocol.ProtocolConnectionOptions.AllowInsecureAuthentication"/> is set.

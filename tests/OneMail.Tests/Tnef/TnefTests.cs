@@ -380,7 +380,8 @@ public class TnefMessageTests
         Assert.Equal("\u041e\u043b\u044f", m.GetString(MapiPid.SenderName));
         Assert.Equal("SMTP", m.GetString(MapiPid.SenderAddressType));
         Assert.Equal("olya@example.test", m.GetString(MapiPid.SenderEmailAddress));
-        Assert.NotNull(m.Properties.Get(MapiPid.SenderEntryId));
+        // MS-OXCDATA 2.2.5.1: version 0, then only the Unicode flag (the sender is reached by TNEF, not as pure MIME).
+        Assert.Equal(new byte[] { 0, 0, 0, 0x80 }, m.Properties.Get(MapiPid.SenderEntryId)!.GetBytes().Slice(20, 4).ToArray());
         Assert.Equal(new DateTimeOffset(2020, 12, 31, 23, 59, 58, TimeSpan.Zero), m.GetTime(MapiPid.ClientSubmitTime));
         Assert.Equal(new DateTimeOffset(2021, 1, 1, 23, 59, 58, TimeSpan.Zero), m.GetTime(MapiPid.StartDate));
         Assert.Equal(2, m.GetInt32(MapiPid.Importance) is 2 ? 2 : -1);
@@ -550,6 +551,24 @@ public class TnefMessageTests
 
         byte[] rows = new StreamBuilder().Header().Msg(TnefAttributeIds.RecipTable, RecipTable(Enumerable.Range(0, 30).Select(_ => List(Int32(0x0C15, 1))).ToArray())).ToArray();
         Assert.Equal(7, TnefMessage.Read(rows, new TnefReaderOptions { MaxRecipients = 7 }).Recipients.Count);
+    }
+
+    [Fact]
+    public void PropertiesAndValuesPastALimitDoNotTakeWhatFollowsWithThem()
+    {
+        byte[] row = List(Int32(0x0C15, 1), Int32(0x3000, 2), Int32(0x6000, 3));
+        byte[] rows = new StreamBuilder().Header().Msg(TnefAttributeIds.RecipTable, RecipTable(row, row)).ToArray();
+        TnefMessage m = TnefMessage.Read(rows, new TnefReaderOptions { MaxProperties = 2 });
+        Assert.Equal(2, m.Recipients.Count);
+        Assert.All(m.Recipients, r => Assert.Equal([(ushort)0x0C15, (ushort)0x3000], r.Properties.Select(p => p.Id)));
+        Assert.Contains(m.TnefDefects, d => d.Kind == TnefDefectKind.LimitReached);
+
+        byte[] multi = new StreamBuilder(1).Msg(TnefAttributeIds.MsgProps, List(MvInt32(0x6001, 1, 2, 3), MvBinary(0x6002, [1], [2], [3]), Int32(0x6003, 9))).ToArray();
+        TnefMessage n = TnefMessage.Read(multi, new TnefReaderOptions { MaxMultiValueCount = 2 });
+        Assert.Equal(2, n.Properties.Get(0x6001)!.ValueCount);
+        Assert.Equal(2, n.Properties.Get(0x6002)!.ValueCount);
+        Assert.Equal(9, n.Properties.Get(0x6003)!.AsInt32());
+        Assert.Contains(n.TnefDefects, d => d.Kind == TnefDefectKind.LimitReached);
     }
 
     [Fact]

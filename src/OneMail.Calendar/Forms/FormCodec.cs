@@ -857,7 +857,9 @@ internal static class FormCodec
     private static string SafeParamName(string name)
     {
         string n = FormText.Upper(name);
-        return n.Length == 0 ? "X-EMPTY" : n.AsSpan().IndexOfAny('\r', '\n') < 0 ? n : n.Replace('\r', '-').Replace('\n', '-');
+        return n.Length == 0 ? "X-EMPTY"
+            : ContentLines.ContentLineWriter.IsParameterName(n) ? n
+            : n.Replace('\r', '-').Replace('\n', '-').Replace('=', '-').Replace(';', '-').Replace(':', '-');
     }
 
     // The component tree refuses only line breaks in a component name (it writes BEGIN:name); a colon is kept so that a mangled
@@ -1042,7 +1044,7 @@ internal static class FormCodec
                 t.Values.RemoveAt(i);
                 if (t.Values.Count == 0)
                 {
-                    p.Params.Remove(t);
+                    p.Remove(t);
                 }
 
                 if (p.Find("pref") is null)

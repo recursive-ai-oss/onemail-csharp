@@ -241,7 +241,7 @@ public interface IMailItem
     /// </summary>
     MailBody? TextBody { get; }
 
-    /// <summary>The HTML body candidate, or null. See <see cref="TextBody"/>.</summary>
+    /// <summary>The HTML body candidate, or null. See <see cref="TextBody"/>. The HTML is the sender's, unsanitised, and may contain script: sanitise it before display.</summary>
     MailBody? HtmlBody { get; }
 
     /// <summary>The RTF body candidate, or null (MIME has none). See <see cref="TextBody"/>.</summary>

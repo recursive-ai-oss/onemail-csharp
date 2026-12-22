@@ -348,7 +348,7 @@ public class ContactTests
         var ms = new MemoryStream();
         ms.Write(new byte[4]);
         ms.Write([0x81, 0x2B, 0x1F, 0xA4, 0xBE, 0xA3, 0x10, 0x19, 0x9D, 0x6E, 0x00, 0xDD, 0x01, 0x0F, 0x54, 0x02]);
-        ms.Write([0, 0, 0x90, 0x01]); // version 0; flags: Unicode, send as MIME
+        ms.Write([0, 0, 0x01, 0x90]); // version 0; flags: send as MIME, Unicode, no address lookup
         foreach (string s in new[] { name, type, address })
         {
             ms.Write(Encoding.Unicode.GetBytes(s));

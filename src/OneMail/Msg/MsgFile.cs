@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using RecursiveAI.OneArchive;
 using RecursiveAI.OneArchive.Cfb;
 using RecursiveAI.OneCompress;
 using RecursiveAI.OneMail.Mapi;
@@ -85,7 +86,7 @@ public sealed class MsgFile : IDisposable
 
         try
         {
-            using var reader = new CompoundFileReader(source.OpenRead(0, source.Length), null, leaveOpen: false);
+            using var reader = new CompoundFileReader(source.OpenRead(0, source.Length), ReaderOptions(null), leaveOpen: false);
             foreach (CfbEntry e in reader.GetChildren(reader.Root))
             {
                 if (e.ObjectType == CfbObjectType.Stream && e.RawName.Equals(MsgObjectReader.PropertyStreamName, StringComparison.OrdinalIgnoreCase))
@@ -163,8 +164,26 @@ public sealed class MsgFile : IDisposable
     public static bool TryOpen(Stream stream, bool leaveOpen, [NotNullWhen(true)] out MsgFile? file, out IReadOnlyList<MapiDefect> defects, MsgReaderOptions? options = null) =>
         TryOpen(new StreamSource(stream, leaveOpen), leaveOpen: false, out file, out defects, options);
 
-    private static CompoundFileReaderOptions? ReaderOptions(MsgReaderOptions? o) =>
-        o is { Recovery: true } ? new CompoundFileReaderOptions { Recovery = true, MaxRecoveryBytes = o.MaxRecoveryBytes } : null;
+    /// <summary>
+    /// The most storage levels (streams included) of a compound file that is opened, and that the writer produces. An embedded message takes two
+    /// levels (MS-OXMSG 2.2.2.1), so this leaves room well past the default <see cref="MsgReaderOptions.MaxEmbeddingDepth"/>; OneArchive's default
+    /// of 64 would refuse whole files that are within it.
+    /// </summary>
+    internal const int MaxStorageDepth = 256;
+
+    private static CompoundFileReaderOptions ReaderOptions(MsgReaderOptions? o)
+    {
+        o ??= new MsgReaderOptions();
+        var limits = new ArchiveLimits
+        {
+            MaxPathDepth = (int)Math.Clamp((2L * o.MaxEmbeddingDepth) + 64, MaxStorageDepth, 4 * MaxStorageDepth),
+            // As many entries as the compound file writer produces.
+            MaxEntryCount = CompoundFileReaderOptions.DefaultMaxDirectoryEntries,
+        };
+        return o.Recovery
+            ? new CompoundFileReaderOptions { Limits = limits, Recovery = true, MaxRecoveryBytes = o.MaxRecoveryBytes }
+            : new CompoundFileReaderOptions { Limits = limits };
+    }
 
     private static bool Open(Func<CompoundFileReader> create, long length, Action? onDispose, [NotNullWhen(true)] out MsgFile? file, out IReadOnlyList<MapiDefect> defects, MsgReaderOptions? options)
     {

@@ -215,16 +215,33 @@ public class DnsTests
 
     private sealed class Stub : IDisposable
     {
-        private readonly UdpClient _udp = new(new IPEndPoint(IPAddress.Loopback, 0));
+        private readonly UdpClient _udp;
         private readonly TcpListener _tcp;
         private readonly CancellationTokenSource _cts = new();
         public Func<byte[], bool, byte[]?> Respond = (_, _) => null;
 
+        // One port for both: a port free for UDP can be taken for TCP by another program, so try another.
+        private static (UdpClient Udp, TcpListener Tcp) Bind()
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+                var tcp = new TcpListener(IPAddress.Loopback, ((IPEndPoint)udp.Client.LocalEndPoint!).Port);
+                try
+                {
+                    tcp.Start();
+                    return (udp, tcp);
+                }
+                catch (SocketException) when (attempt < 20)
+                {
+                    udp.Dispose();
+                }
+            }
+        }
+
         public Stub()
         {
-            int port = ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
-            _tcp = new TcpListener(IPAddress.Loopback, port);
-            _tcp.Start();
+            (_udp, _tcp) = Bind();
             _ = Task.Run(async () =>
             {
                 while (!_cts.IsCancellationRequested)

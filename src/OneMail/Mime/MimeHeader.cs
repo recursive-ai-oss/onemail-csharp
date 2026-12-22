@@ -39,19 +39,23 @@ public sealed class MimeHeader
     private int _valueLength;
     private string? _name;
 
-    /// <summary>Creates a new header field. It is written folded, with CRLF.</summary>
+    /// <summary>
+    /// Creates a new header field. It is written folded, with CRLF. In free text such as <c>Subject</c>, non-ASCII text is written
+    /// as RFC 2047 encoded words. An ASCII value that holds an encoded word which can be decoded is taken as already encoded and
+    /// written as given, so reading the field gives the decoded text; other text holding <c>=?</c> is written as encoded words.
+    /// Fields with their own syntax (addresses, identifiers, <c>Content-*</c>, <c>List-*</c>, signatures) are not treated this way.
+    /// </summary>
     /// <param name="name">The field name: printable ASCII without a colon.</param>
-    /// <param name="value">The value as one logical line (no line breaks).</param>
+    /// <param name="value">The value as one logical line (no line breaks, no NUL).</param>
     /// <exception cref="ArgumentException">The name or the value is not allowed; see <see cref="Writing.MimeWriter.WriteHeader(string, string)"/>.</exception>
     public MimeHeader(string name, string value)
         : this(name, value, "\r\n"u8)
     {
     }
 
-    internal MimeHeader(string name, string value, ReadOnlySpan<byte> newline, bool utf8Text = false)
+    internal MimeHeader(string name, string value, ReadOnlySpan<byte> newline, Writing.HeaderValueForm form = Writing.HeaderValueForm.Text)
     {
-        // utf8Text keeps non-ASCII free text as raw UTF-8 (RFC 6532) instead of encoded-words.
-        _raw = Writing.MimeWriterSupport.FormatHeader(name, value, newline, 78, encodeFreeText: !utf8Text);
+        _raw = Writing.MimeWriterSupport.FormatHeader(name, value, newline, 78, form);
         _rawLength = _raw.Length;
         Reparse(name.Length);
     }
@@ -105,7 +109,7 @@ public sealed class MimeHeader
     /// <summary>The raw value after the colon, up to but not including the line end, with folds as written.</summary>
     public ReadOnlyMemory<byte> RawValue => _raw.AsMemory(_rawStart + _valueOffset, _valueLength);
 
-    /// <summary>The value unfolded and trimmed, as text. Encoded words (RFC 2047) are not decoded at this layer.</summary>
+    /// <summary>The value unfolded and trimmed, as text. Encoded words (RFC 2047) are decoded.</summary>
     public string Value => HeaderText.Decode(_raw.AsSpan(_rawStart + _valueOffset, _valueLength));
 
     /// <summary>Like <see cref="Value"/>, and reports what decoding repaired or guessed.</summary>
@@ -143,7 +147,7 @@ public sealed class MimeHeader
 
     /// <summary>Replaces the value, regenerating the field's bytes (folded, with the same line end style). The name keeps its case.</summary>
     /// <param name="value">The new value, one logical line.</param>
-    /// <exception cref="ArgumentException">The value contains a line break.</exception>
+    /// <exception cref="ArgumentException">The value contains a line break or a NUL character.</exception>
     public void SetValue(string value)
     {
         ReadOnlySpan<byte> nl = RawSpan.EndsWith("\r\n"u8) || !RawSpan.EndsWith("\n"u8) ? "\r\n"u8 : "\n"u8;
@@ -151,6 +155,18 @@ public sealed class MimeHeader
         _rawStart = 0;
         _rawLength = _raw.Length;
         Reparse(_nameLength);
+        Owner?.Changed();
+    }
+
+    /// <summary>Replaces <paramref name="length"/> bytes of the raw field at <paramref name="at"/>, inside the value.</summary>
+    internal void Splice(int at, int length, ReadOnlySpan<byte> replacement)
+    {
+        byte[] r = [.. RawSpan[..at], .. replacement, .. RawSpan[(at + length)..]];
+        _valueLength += replacement.Length - length;
+        _raw = r;
+        _rawStart = 0;
+        _rawLength = r.Length;
+        SourceOffset = -1;
         Owner?.Changed();
     }
 

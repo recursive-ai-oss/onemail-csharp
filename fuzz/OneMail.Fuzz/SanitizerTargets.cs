@@ -75,6 +75,7 @@ internal static class SanitizerTargets
         }
 
         Check(r.Html);
+        CheckContained(r.Html, "omx-box");
     }
 
     public static void Display(ReadOnlySpan<byte> data)
@@ -97,6 +98,7 @@ internal static class SanitizerTargets
         byte[] raw = [.. head, .. data[1..], .. tail];
         DisplayResult r = Mail.Parse(raw).ToDisplayHtml(new DisplayOptions { Sanitizer = Options((byte)(data[0] >> 2)) });
         Check(r.Html);
+        CheckContained(r.Html, "omx-display");
     }
 
     public static void Reparse(ReadOnlySpan<byte> data)
@@ -120,6 +122,58 @@ internal static class SanitizerTargets
     // The spec serialiser writes the text of a pre as is, and the parser then drops one leading newline of it, so a pre that starts with a newline
     // changes by that one character on every pass. That is whitespace only; it is taken out of both strings before they are compared.
     private static string NoPreNewline(string s) => System.Text.RegularExpressions.Regex.Replace(s, "(<pre[^>]*>)\n+", "$1");
+
+    // Written into a block container of a page, the output must be style elements and one wrapper, with everything inside it. The marker
+    // after it must still be its sibling.
+    private static void CheckContained(string output, string wrapperClass)
+    {
+        foreach ((string before, string after) in new[] { ("<div id=h>", "</div>"), ("<ul><li id=h>", "</li></ul>"), ("<dl><dd id=h>", "</dd></dl>"), ("<table><td id=h>", "</td></table>") })
+        {
+            Document doc = Document.Parse("<!DOCTYPE html><body>" + before + output + "<wbr id=end>" + after);
+            Node host = doc.Root.Descendants.First(n => n.IsElement && n.GetAttribute("id") == "h");
+            Node wrapper = host.FirstChild;
+            while (!wrapper.IsNull && wrapper.IsElement && wrapper.LocalName == "style")
+            {
+                wrapper = wrapper.NextSibling;
+            }
+
+            if (wrapper.IsNull || !wrapper.IsElement || wrapper.GetAttribute("class") != wrapperClass
+                || wrapper.NextSibling.IsNull || !wrapper.NextSibling.IsElement || wrapper.NextSibling.GetAttribute("id") != "end"
+                || !wrapper.NextSibling.NextSibling.IsNull)
+            {
+                throw new InvalidOperationException("unexpected shape around " + wrapperClass + " in " + before);
+            }
+
+            if (wrapperClass == "omx-box")
+            {
+                CheckBox(wrapper);
+                continue;
+            }
+
+            for (Node c = wrapper.FirstChild; !c.IsNull; c = c.NextSibling)
+            {
+                string? name = c.IsElement ? c.GetAttribute("class") : null;
+                if (!c.IsElement || (c.LocalName != "style" && name is not ("omx-header" or "omx-box" or "omx-attachments")))
+                {
+                    throw new InvalidOperationException("unexpected child of the display wrapper");
+                }
+
+                if (name == "omx-box")
+                {
+                    CheckBox(c);
+                }
+            }
+        }
+    }
+
+    private static void CheckBox(Node box)
+    {
+        Node inner = box.FirstChild;
+        if (inner.IsNull || !inner.IsElement || inner.GetAttribute("class") is not ("omx" or "omx omx-text") || !inner.NextSibling.IsNull)
+        {
+            throw new InvalidOperationException("unexpected child of the box");
+        }
+    }
 
     private static void Check(string output)
     {

@@ -498,7 +498,7 @@ public sealed class ImapMessage
 
     /// <summary>Returns a fetched section's bytes by specifier (<c>""</c> for the whole message, <c>HEADER</c>, <c>1.2</c> ...; header-field fetches by <see cref="GetHeaderFields"/>).</summary>
     /// <param name="section">The specifier as requested, case-insensitive.</param>
-    /// <returns>The bytes, or empty when the section was not fetched or was too large to buffer.</returns>
+    /// <returns>The bytes, or empty when the section was not fetched or was too large to buffer, or the server sent <c>NIL</c>.</returns>
     public ReadOnlyMemory<byte> GetSection(string section) =>
         _sections is not null && _sections.TryGetValue(section.ToUpperInvariant(), out ReadOnlyMemory<byte> m) ? m : default;
 

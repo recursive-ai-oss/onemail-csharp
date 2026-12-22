@@ -202,6 +202,36 @@ public class OxcMailTests
     }
 
     [Fact]
+    public void TransportHeadersTurnedOffAreReportedAndThePropertiesStillMakeTheHeader()
+    {
+        MapiMessage m = Basic();
+        m.Properties.Add(S(MapiPid.TransportMessageHeaders,
+            "Received: from a by b; Mon, 1 Jan 2020 00:00:00 +0000\r\nReceived: from c by a; Mon, 1 Jan 2020 00:00:00 +0000\r\nX-Custom: kept\r\nSubject: Old subject\r\nContent-Type: text/html\r\n\r\n"));
+        ConversionResult<MimeEntity> r = new MapiToMimeConverter(new OxcMailExportOptions { UseTransportHeaders = false }).Convert(m);
+        Assert.Null(r.Value.Headers.GetFirst("Received"));
+        Assert.Null(r.Value.Headers.GetFirst("X-Custom"));
+        Assert.Equal("Quarterly café report", Parse(r.Value).Subject);
+        Assert.NotNull(r.Value.Headers.GetFirst("Date"));
+        Assert.NotNull(r.Value.Headers.GetFirst("From"));
+        Assert.Equal(
+            ["PidTagTransportMessageHeaders", "Received", "X-Custom"],
+            r.Report.Where(e => e.Code == "TransportHeadersNotUsed" && e.Kind == LossKind.Dropped).Select(e => e.Name));
+    }
+
+    [Fact]
+    public void ATnefMessageCarriesTheTransportHeadersAndReportsRecipientPropertiesItCannot()
+    {
+        MapiMessage m = Basic();
+        m.Properties.Add(S(MapiPid.TransportMessageHeaders, "X-Custom: kept\r\n\r\n"));
+        var recipient = new MapiRecipient(m);
+        recipient.Properties.Add(S(0x6001, "only here"));
+        m.AddRecipient(recipient);
+        ConversionResult<MimeEntity> r = new MapiToMimeConverter(new OxcMailExportOptions { Tnef = OxcMailTnefExport.TnefMessage, UseTransportHeaders = false }).Convert(m);
+        Assert.DoesNotContain(r.Report, e => e.Code == "TransportHeadersNotUsed");
+        Assert.Contains(r.Report, e => e.Code == "NoInternetMapping" && e.Path.EndsWith("recipient", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ResolvesExchangeAddressesAndKeepsTheX500Form()
     {
         const string dn = "/o=Org/ou=First/cn=Recipients/cn=ann";
@@ -270,7 +300,7 @@ public class OxcMailTests
             var ms = new MemoryStream();
             ms.Write(new byte[4]);
             ms.Write([0x81, 0x2B, 0x1F, 0xA4, 0xBE, 0xA3, 0x10, 0x19, 0x9D, 0x6E, 0x00, 0xDD, 0x01, 0x0F, 0x54, 0x02]);
-            ms.Write([0, 0, 0x80, 0]);
+            ms.Write([0, 0, 0, 0x80]);
             foreach (string s in new[] { n, t, a })
             {
                 ms.Write(Encoding.Unicode.GetBytes(s + "\0"));

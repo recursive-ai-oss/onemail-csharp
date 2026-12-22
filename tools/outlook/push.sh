@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Use the shared Outlook machine only through its job scheduler, one job at a time; never reach it directly over ssh or scp.
 # Copies a directory from a Linux build machine to the Outlook machine and back, through this host, with tar over two ssh connections.
 #
 #   push.sh to   <dir on build machine> <subdir under $OUTLOOK_DIR\set>     # build machine -> Outlook machine

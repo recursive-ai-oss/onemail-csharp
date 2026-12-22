@@ -4,6 +4,50 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-22
+
+### Security
+
+- IMAP with STARTTLS required fails on a `PREAUTH` greeting instead of continuing unencrypted, including over a plain stream the caller secured itself. In the raw IMAP, POP3 and SMTP classes, a refused or failed switch to TLS closes the connection. Affects 1.0.0 and 1.0.1.
+- MIME: content added to or changed in a message could contain the delimiter of an enclosing multipart and was written as is, so a receiver could see parts the program never built. When converting an Outlook for Mac archive to EML, the sender of a message could predict the boundary. The writer now gives such a multipart a new boundary, or throws `MimeBoundaryCollisionException` when the caller chose it. Content is never altered. Affects 0.2.0-preview.2 to 1.0.1.
+- RTF to HTML: links with a `javascript:`, `vbscript:` or `data:` address, or a path to another host, are no longer written as links. Affects 0.3.0-preview.2 to 1.0.1.
+- Structured fields: a crafted jCal object could replace an attendee's address in the iCalendar written from it, and a crafted Outlook item could add recipients to the MIME message written from it. Text placed in such fields is now checked. Affects 0.2.0-preview.2 to 1.0.1.
+- Display HTML: a crafted message could make `HtmlSanitizer.Sanitize` and `ToDisplayHtml` put part of its content outside the box meant to hold it, and so cover the page around it. Scripts could not run this way. Affects 0.3.0-preview.2 to 1.0.1.
+- Calendar and contacts: a crafted recurrence rule of about 2 KB could take about 1 GB of memory and minutes of processor time, and crafted vCard, jCard or jCal files could take seconds to minutes. These cases are fixed. Affects 0.2.0-preview.2 to 1.0.1.
+- PST and OST: a crafted store that lists folders under more than one parent could keep a program walking its folders without end (0.2.0-preview.2 to 1.0.1), and so could repairing a store with deeply nested folders (1.0.0 and 1.0.1). These cases are fixed.
+
+### Fixed
+
+- iCalendar to Outlook: a weekly rule without `WKST` was stored with weeks starting on Sunday instead of Monday (RFC 5545 3.3.10). With `INTERVAL` of 2 or more, events and tasks got instances on other dates when `BYDAY` named Sunday and `DTSTART` was another day, or `DTSTART` was a Sunday and `BYDAY` named other days. Items already converted keep the wrong dates until they are converted again.
+- One-off entry IDs (MS-OXCDATA 2.2.5.1): the two option flag bytes were taken in the reverse order. Distribution list members and reply-to addresses written by Outlook and other software were garbled or lost on reading, and the ones OneMail wrote read as 8-bit text elsewhere. Files written by 1.0.1 and earlier still read correctly, and are reported as `MapiDefectKind.OneOffFlagsSwapped`. The other way round, 1.0.1 and earlier misread the entry IDs that this version writes: distribution list members come back garbled there.
+- A NUL character in a new header value is refused with an `ArgumentException`, like a line break, on every API that sets or adds a header or parameter value. NUL in parsed input is still read and written back as it was.
+- An encoded word whose base64 cannot be decoded without losing something (no base64 character at all, data after the padding, a single left-over character, padding alone) now stays in the text as written, with `InvalidEncodedWordBase64`; before, the undecodable part disappeared. A value that ends inside an encoded word is flagged `MalformedEncodedWord`.
+- Text given for a free-text header (`Subject`, `Comments`, `X-` fields and the like) or for a display name that holds `=?` but no encoded word that can be decoded is written as an encoded word, so it reads back as given. A value that holds such a word is taken as already encoded and written as before.
+- With a `boundary` parameter ending in a space, a closing delimiter written with the boundary as given (`--a b --`) is recognised.
+- An `.emlx` byte count padded with spaces, as Apple Mail writes it, is read. Rewriting writes the count without padding.
+- PST in-place editing: a file whose node or block B-tree has keys out of order, repeated or outside the range of the page above is refused as `Damage` instead of being opened and edited. `NdbOpenRisks.Damage` opens it anyway.
+- XML documentation of `PstWritableStore` and `NdbEditor` now says what was checked in Outlook.
+- PST/OST: an attachment whose attachment table row names another identifier than its subnode is no longer dropped, and attachment subnodes without a row are read; a folder or message whose table row names no node is read from the folder's unlisted node when there is no doubt which. Both report `RowIdMismatch` (`docs/ambiguities.md` P3).
+- MSG: a property stream with more entries than `MaxProperties` keeps the first ones instead of none; a multi-valued property over `MaxMultiValueCount` and an oversized named property map keep what is within the limit.
+- MSG: a file with 32 levels of embedded messages, which `MsgWriter` writes by default, is opened instead of refused as `CompoundFileInvalid`, as are files with up to 262,144 directory entries. `MsgWriter` refuses (`EmbeddingTooDeep`) a file nested deeper than the 256 storage levels that are read.
+- TNEF: properties past `MaxProperties` no longer put the rows that follow out of step, and a property over `MaxMultiValueCount` keeps its first values instead of ending the list.
+- PST/OST: reaching the named property or multi-value limit now reports `LimitReached`.
+- Outlook to MIME: with `UseTransportHeaders` false, the stored transport headers and the fields only they hold are listed in the loss report (`TransportHeadersNotUsed`) instead of disappearing silently; a TNEF export now lists recipient properties that have no header form.
+- MIME: editing a parsed tree could write a delimiter line onto the last line of the content before it. Replacing an attached message dropped the line end before the enclosing boundary, which left the multipart broken; the same could happen when parts were added, removed, moved or replaced around nested multiparts, header-only parts, a preamble or an epilogue, or input cut off without a final line end. Line ends are now added where the new neighbours need them, and unchanged parts are still copied byte for byte.
+- IMAP: body section data sent as a quoted string (`BODY[] "tiny"`, RFC 9051 §4.3) is downloaded; `DownloadAsync`, `DownloadBinaryAsync` and `GetMessageAsync` wrote nothing for it. `NIL` is reported as no such section, and `GetSection` returns empty for it.
+- IMAP: a `FETCH` response that cannot be read as the requested section (another section, a value that is not a string, literal or `NIL`, an unterminated string) raises `MailProtocolViolationException` instead of yielding nothing or the wrong bytes.
+- Display HTML: inline images that together made the output large left the body empty, with `Truncated` false. The message is now shown with every image that fits `MaxInlineImageBytes` and `MaxInlineTotalBytes`, and the others are listed in `UnresolvedReferences`. An image over about 6 MB, allowed by a raised `MaxInlineImageBytes`, is inlined instead of dropped, and a large style sheet is no longer cut when the sanitised output is checked. `Truncated` is set when that check or the text-only fallback cuts content.
+- Display HTML: with `PreferText`, a message with no plain-text body showed no body at all. The HTML body is now shown, sanitised as usual.
+- SMTP: with `BODY=BINARYMIME`, bare CR and LF inside `Content-Transfer-Encoding: binary` content were turned into CRLF, so the recipient got different bytes. Binary content is now sent as it is (RFC 3030 section 3).
+
+### Added
+
+- `MapiDistributionList.Defects` and `MapiDefectKind.OneOffFlagsSwapped`.
+
+### Changed
+
+- Corrected on 2026-12-05: entries for earlier versions in this file called reviews of OneMail's own code independent. They were done by the project itself, by an engineer who had not written the code, and not by an outside auditor.
+
 ## [1.0.1] - 2026-11-05
 
 Documentation only; the code is the same as 1.0.0.
@@ -278,7 +322,8 @@ First preview: the MIME core, mailbox stores and the one-line reading path. What
 - The ambiguity table (`docs/ambiguities.md`), the differential and round-trip tools, fuzz targets and the MIME benchmark rows.
 - Package skeleton: the `RecursiveAI.OneMail`, `.Calendar`, `.Client`, `.Cryptography` and `.Render` packages and the `onemail` tool as buildable placeholders, with tests, a benchmark shell, a fuzz shell and NativeAOT and browser WebAssembly smoke apps.
 
-[Unreleased]: https://github.com/recursive-ai-oss/onemail-csharp/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/recursive-ai-oss/onemail-csharp/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/recursive-ai-oss/onemail-csharp/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/recursive-ai-oss/onemail-csharp/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/recursive-ai-oss/onemail-csharp/compare/v0.3.0-preview.2...v1.0.0
 [0.3.0-preview.2]: https://github.com/recursive-ai-oss/onemail-csharp/compare/v0.2.0-preview.2...v0.3.0-preview.2

@@ -6,7 +6,7 @@ namespace RecursiveAI.OneMail.Msg;
 /// </summary>
 public sealed class MsgReaderOptions
 {
-    /// <summary>Most properties read from one object's property stream. Default 1,048,576.</summary>
+    /// <summary>Most properties read from one object. The first ones are kept and <see cref="Mapi.MapiDefectKind.LimitReached"/> is reported for the rest. Default 1,048,576.</summary>
     public int MaxProperties { get; init; } = 1 << 20;
 
     /// <summary>Most recipient storages read from one message. MS-OXMSG allows 2,048; the default is 65,536 because real files exceed the specified limit.</summary>
@@ -15,7 +15,9 @@ public sealed class MsgReaderOptions
     /// <summary>Most attachment storages read from one message. Default 65,536 (the specification allows 2,048).</summary>
     public int MaxAttachments { get; init; } = 65_536;
 
-    /// <summary>Most levels of embedded messages (a message in an attachment of a message ...). The top-level message is level 0. Default 32.</summary>
+    /// <summary>Most levels of embedded messages (a message in an attachment of a message ...). The top-level message is level 0. A deeper one is kept as a raw storage and reported as
+    /// <see cref="Mapi.MapiDefectKind.EmbeddingTooDeep"/>. A file whose storages nest more than 256 levels (each embedded message takes two) is refused as
+    /// <see cref="Mapi.MapiDefectKind.CompoundFileInvalid"/>, unless this is raised past 96, which raises that bound with it (to at most 1,024). Default 32.</summary>
     public int MaxEmbeddingDepth { get; init; } = 32;
 
     /// <summary>Most values read for one multi-valued property. Default 1,048,576.</summary>

@@ -33,13 +33,19 @@ public readonly record struct Pop3MessageInfo(int Number, long Size, string? Uid
 /// <summary>Whether to upgrade a plain connection with STLS.</summary>
 public enum Pop3StartTlsMode
 {
-    /// <summary>Upgrade when not encrypted and the server offers STLS.</summary>
+    /// <summary>
+    /// Upgrade when not encrypted and the server offers STLS; otherwise carry on unencrypted, so someone on the network path can prevent
+    /// the upgrade. An STLS the server offers and then refuses fails the connection.
+    /// </summary>
     Auto,
 
     /// <summary>Never upgrade.</summary>
     Never,
 
-    /// <summary>Upgrade, and fail when the server does not offer STLS.</summary>
+    /// <summary>
+    /// The session is encrypted or connecting fails: the server does not offer STLS, refuses it, or the TLS handshake fails. Before TLS
+    /// nothing but <c>CAPA</c> and <c>STLS</c> is sent.
+    /// </summary>
     Required,
 }
 

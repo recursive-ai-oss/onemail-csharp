@@ -304,18 +304,20 @@ public static class JsonForms
                 break;
             case JsonTokenType.StartObject:
                 v = FormValue.Obj();
+                HashSet<string>? keys = null; // kept once an object is large enough for a scan per member to add up
                 while (r.Read() && r.TokenType == JsonTokenType.PropertyName)
                 {
                     string key = ReadString(ref r, st);
                     r.Read();
                     FormValue member = ReadValue(ref r, st);
-                    foreach (KeyValuePair<string, FormValue> m in v.Members)
+                    if (keys is null && v.Members.Count == 8)
                     {
-                        if (m.Key == key)
-                        {
-                            st.Defects.Add(FormDefectKind.DuplicateKey, offset, key);
-                            break;
-                        }
+                        keys = new HashSet<string>(v.Members.Select(static m => m.Key), StringComparer.Ordinal);
+                    }
+
+                    if (keys is null ? v.Members.Exists(m => m.Key == key) : !keys.Add(key))
+                    {
+                        st.Defects.Add(FormDefectKind.DuplicateKey, offset, key);
                     }
 
                     v.Members.Add(new KeyValuePair<string, FormValue>(key, member));

@@ -61,7 +61,13 @@ public sealed class ContentLineWriter
     /// <param name="parameters">The parameters, or null.</param>
     /// <param name="value">The value, already escaped; it must not contain a line break.</param>
     /// <param name="valueEncoding">The encoding for the value, or null for the writer's default (UTF-8).</param>
-    /// <exception cref="ArgumentException">The name is empty or has a delimiter, or the value has a line break.</exception>
+    /// <remarks>
+    /// Parameter names are written as given. A malformed name that the reader accepts (one holding a double quote, with <c>;</c> or <c>:</c>
+    /// after it) is written as it is when the line still reads back with the same parameters and value; otherwise the <c>"</c>, <c>;</c> and
+    /// <c>:</c> of every parameter name on that line are written as <c>-</c>. The reader reports such a name as <see cref="CalendarDefectKind.InvalidNameCharacter"/>.
+    /// </remarks>
+    /// <exception cref="ArgumentException">The name is empty or has a delimiter, a parameter name has a line break, <c>=</c>, or a <c>;</c>
+    /// or <c>:</c> with no double quote before it, or the value has a line break.</exception>
     public void WriteLine(string? group, string name, IReadOnlyList<ContentParameter>? parameters, string value, Encoding? valueEncoding = null)
     {
         ArgumentNullException.ThrowIfNull(name);
@@ -76,6 +82,32 @@ public sealed class ContentLineWriter
             throw new ArgumentException("A value cannot contain a line break; escape it first.", nameof(value));
         }
 
+        // Parameter values are quoted and caret-encoded below; names are written as they are.
+        if (parameters is not null)
+        {
+            foreach (ContentParameter p in parameters)
+            {
+                if (!CanBeRead(p.Name))
+                {
+                    throw new ArgumentException("A parameter name contains a delimiter.", nameof(parameters));
+                }
+            }
+        }
+
+        Encoding enc = valueEncoding ?? _options.ValueEncoding ?? Encoding.UTF8;
+        string[]? names = null;
+        if (parameters is not null && parameters.Any(static p => p.Name.Contains('"', StringComparison.Ordinal)))
+        {
+            names = WritableNames(group, name, parameters, value, enc);
+        }
+
+        Compose(group, name, parameters, names, value, enc);
+        FlushLine(enc.CodePage == Encoding.UTF8.CodePage);
+    }
+
+    // Puts the unfolded line into the buffer and returns where the value starts. 'names' replaces the parameters' own names.
+    private int Compose(string? group, string name, IReadOnlyList<ContentParameter>? parameters, string[]? names, string value, Encoding enc)
+    {
         _len = 0;
         if (!string.IsNullOrEmpty(group))
         {
@@ -86,10 +118,11 @@ public sealed class ContentLineWriter
         Append(name);
         if (parameters is not null)
         {
-            foreach (ContentParameter p in parameters)
+            for (int n = 0; n < parameters.Count; n++)
             {
+                ContentParameter p = parameters[n];
                 Append(";");
-                Append(p.Name);
+                Append(names?[n] ?? p.Name);
                 if (!p.IsBare)
                 {
                     Append("=");
@@ -107,11 +140,41 @@ public sealed class ContentLineWriter
         }
 
         Append(":");
-        Encoding enc = valueEncoding ?? _options.ValueEncoding ?? Encoding.UTF8;
-        int max = enc.GetMaxByteCount(value.Length);
-        Grow(_len + max);
+        int valueStart = _len;
+        Grow(_len + enc.GetMaxByteCount(value.Length));
         _len += enc.GetBytes(value, 0, value.Length, _line, _len);
-        FlushLine(enc.CodePage == Encoding.UTF8.CodePage);
+        return valueStart;
+    }
+
+    // Whether a stray quote in a name pairs with another depends on the rest of the line, so the composed line is read back. It is
+    // read once, whatever the number of names: if it does not read right, every doubtful name is written without its delimiters.
+    private string[]? WritableNames(string? group, string name, IReadOnlyList<ContentParameter> parameters, string value, Encoding enc)
+    {
+        string[] given = parameters.Select(static p => p.Name).ToArray();
+        return ReadsBack(Compose(group, name, parameters, given, value, enc), parameters, given)
+            ? null
+            : Array.ConvertAll(given, static n => n.Replace('"', '-').Replace(';', '-').Replace(':', '-'));
+    }
+
+    private bool ReadsBack(int valueStart, IReadOnlyList<ContentParameter> parameters, string[] names)
+    {
+        if (!ContentLineReader.TryFindParameters(_line.AsSpan(0, _len), out ReadOnlySpan<byte> text, out int start, out _) || start != valueStart)
+        {
+            return false;
+        }
+
+        int n = 0;
+        foreach (ContentParameterSpan read in new ContentParameterEnumerator(text))
+        {
+            if (n == names.Length || read.HasValue == parameters[n].IsBare || !read.Name.SequenceEqual(Encoding.UTF8.GetBytes(names[n].Trim(' ', '\t'))))
+            {
+                return false;
+            }
+
+            n++;
+        }
+
+        return n == names.Length;
     }
 
     /// <summary>Writes bytes as they are (a stored line, a byte order mark).</summary>
@@ -120,6 +183,32 @@ public sealed class ContentLineWriter
 
     /// <summary>Writes the configured line end.</summary>
     public void WriteLineEnd() => _output.Write(_newLine);
+
+    // What a name read from a file can never hold: a line break or "=" (both end it), or ";" and ":" with no quote before them (only
+    // a quoted stretch keeps those in a name). Such a name was made by the program and is refused.
+    private static bool CanBeRead(string name)
+    {
+        int quote = name.IndexOf('"', StringComparison.Ordinal);
+        return name.AsSpan().IndexOfAny("\r\n=") < 0 && name.AsSpan(0, quote < 0 ? name.Length : quote).IndexOfAny(';', ':') < 0;
+    }
+
+    // The stricter rule for names taken from jCal and xCal: ";" and ":" only inside a pair of quotes.
+    internal static bool IsParameterName(string name)
+    {
+        for (int i = 0; i < name.Length; i++)
+        {
+            switch (name[i])
+            {
+                case '\r' or '\n' or '=' or ';' or ':':
+                    return false;
+                case '"' when name.IndexOf('"', i + 1) is var close and > 0 && name.AsSpan(i, close - i).IndexOfAny("\r\n=") < 0:
+                    i = close;
+                    break;
+            }
+        }
+
+        return true;
+    }
 
     private string EncodeParameterValue(string v)
     {

@@ -18,8 +18,9 @@ internal sealed class RawContent
     private readonly long _offset;
     private readonly byte[]? _bytes;
 
-    private RawContent(IRandomAccessSource? source, long offset, long length, byte[]? bytes)
+    private RawContent(IRandomAccessSource? source, long offset, long length, byte[]? bytes, bool parsed = false)
     {
+        IsParsed = parsed;
         _source = source;
         _offset = offset;
         Length = length;
@@ -30,7 +31,19 @@ internal sealed class RawContent
 
     public long Length { get; }
 
-    public static RawContent FromRange(IRandomAccessSource source, long offset, long length) => new(source, offset, Math.Max(0, length), null);
+    /// <summary>Whether these are bytes of the input a tree was parsed from, not bytes a caller supplied.</summary>
+    public bool IsParsed { get; }
+
+    /// <summary>Whether the content is produced by the base64 encoder, whose alphabet has no hyphen.</summary>
+    public bool IsGeneratedBase64 => _source is Base64WrappedSource;
+
+    public bool EndsWithCr()
+    {
+        Span<byte> last = stackalloc byte[1];
+        return Length > 0 && Peek(Length - 1, last) == 1 && last[0] == (byte)'\r';
+    }
+
+    public static RawContent FromRange(IRandomAccessSource source, long offset, long length) => new(source, offset, Math.Max(0, length), null, parsed: true);
 
     public static RawContent FromSource(IRandomAccessSource source) => new(source, 0, source.Length, null);
 
@@ -179,6 +192,7 @@ internal sealed class RawContent
 public abstract partial class MimeEntity
 {
     private static readonly byte[] Crlf = [(byte)'\r', (byte)'\n'];
+    private static readonly byte[] Lf = [(byte)'\n'];
 
     private readonly List<MimeDefect> _defects = [];
     private bool _modified;
@@ -187,6 +201,10 @@ public abstract partial class MimeEntity
 
     /// <summary>The header fields, in order, duplicates included.</summary>
     public MimeHeaderList Headers { get; }
+
+    // The container this entity was read inside, set by the parser only. The reader split the input with that container's (and
+    // its ancestors') delimiters, so the bytes parsed there hold none of them. It never changes when the entity is moved.
+    internal MimeEntity? ParsedParent { get; set; }
 
     /// <summary>The enclosing multipart or message part, or null for the root.</summary>
     public MimeEntity? Parent { get; internal set; }
@@ -467,6 +485,13 @@ public abstract partial class MimeEntity
     /// </summary>
     internal IEnumerable<WriteSegment> Segments(bool forceAssemble = false)
     {
+        // Before the first byte goes out, so that a refusal leaves no partial message behind.
+        CheckBoundaries();
+        return SegmentsCore(forceAssemble);
+    }
+
+    internal IEnumerable<WriteSegment> SegmentsCore(bool forceAssemble)
+    {
         if (!_modified && !forceAssemble && Source is not null)
         {
             yield return new WriteSegment(null, Source, SourceStart, SourceLength);
@@ -487,6 +512,21 @@ public abstract partial class MimeEntity
         {
             yield return new WriteSegment(Separator, null, 0, Separator.Length);
         }
+        else if (HasBody)
+        {
+            // Input cut off in its header block, or with no blank line, gets what new content needs to stay a body.
+            byte[] newline = Headers.Count > 0 && Headers[Headers.Count - 1].Raw.Span.EndsWith("\n"u8) && !Headers[Headers.Count - 1].Raw.Span.EndsWith("\r\n"u8) ? Lf : Crlf;
+            if (!HeadersEndLine)
+            {
+                yield return new WriteSegment(newline, null, 0, newline.Length);
+            }
+
+            // A new field in front of parsed body bytes could otherwise take in a first line that starts with white space.
+            if (BodyNeedsBlankLine || Headers.Any(static h => h.SourceOffset < 0))
+            {
+                yield return new WriteSegment(newline, null, 0, newline.Length);
+            }
+        }
 
         foreach (WriteSegment s in BodySegments(forceAssemble))
         {
@@ -496,8 +536,35 @@ public abstract partial class MimeEntity
 
     internal abstract IEnumerable<WriteSegment> BodySegments(bool forceAssemble);
 
+    private bool HeadersEndLine => Headers.Count == 0 || Headers[Headers.Count - 1].Raw.Span.EndsWith("\n"u8);
+
+    /// <summary>Whether anything follows the separator.</summary>
+    private protected abstract bool HasBody { get; }
+
+    /// <summary>Whether, without a separator, the body could be read as more header fields.</summary>
+    private protected virtual bool BodyNeedsBlankLine => false;
+
+    /// <summary>Whether the entity writes any byte at all.</summary>
+    internal bool HasOutput => Headers.Count > 0 || Separator.Length > 0 || !EnvelopeLine.IsEmpty || HasBody;
+
+    // RFC 2046 section 5.1.1: the line end before a delimiter belongs to the delimiter. So a delimiter written after an entity
+    // needs its own line end unless the entity ends with one that is structure (a header line, the blank line, a delimiter
+    // line) and would not be read as content.
+    internal virtual bool EndsWithStructuralLineEnd => Separator.Length > 0 ? Separator[^1] == (byte)'\n' : HeadersEndLine;
+
+    internal virtual bool EndsWithCr => false;
+
     /// <summary>Writes the entity (header block, separator and body) to a stream. Unchanged parts are copied byte for byte from the source.</summary>
+    /// <remarks>
+    /// <para>Line ends that delimiter lines need (RFC 2046 section 5.1.1) are added around parts that were added, replaced or moved.</para>
+    /// <para>No new content may hold a line that starts with the delimiter of a multipart around it. Before anything is written, a
+    /// colliding multipart is given a new random boundary, which changes <see cref="MimeMultipart.Boundary"/> and its
+    /// <c>Content-Type</c> in this tree; content bytes are never changed. A boundary the caller chose, or one of an unchanged
+    /// parsed multipart, is not replaced. Nested multiparts that were both given boundaries may have ones that start alike, as long
+    /// as they differ.</para>
+    /// </remarks>
     /// <param name="output">The stream.</param>
+    /// <exception cref="MimeBoundaryCollisionException">A boundary that cannot be replaced collides with the content; nothing was written.</exception>
     public void WriteTo(Stream output)
     {
         ArgumentNullException.ThrowIfNull(output);
@@ -519,6 +586,7 @@ public abstract partial class MimeEntity
     /// <param name="output">The stream.</param>
     /// <param name="cancellationToken">Cancels writing.</param>
     /// <returns>A task that completes when everything is written and flushed.</returns>
+    /// <exception cref="MimeBoundaryCollisionException">As for <see cref="WriteTo(Stream)"/>.</exception>
     public async Task WriteToAsync(Stream output, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(output);
@@ -540,6 +608,7 @@ public abstract partial class MimeEntity
 
     /// <summary>The whole entity as one array. For large entities write to a stream instead.</summary>
     /// <returns>The bytes.</returns>
+    /// <exception cref="MimeBoundaryCollisionException">As for <see cref="WriteTo(Stream)"/>.</exception>
     public byte[] ToArray()
     {
         using var ms = new MemoryStream();
@@ -896,6 +965,16 @@ public sealed class MimePart : MimeEntity
 
     internal override IEnumerable<MimeEntity> ChildEntities() => [];
 
+    internal RawContent Body => _body;
+
+    private protected override bool HasBody => _body.Length > 0;
+
+    private protected override bool BodyNeedsBlankLine => !_body.IsParsed;
+
+    internal override bool EndsWithStructuralLineEnd => _body.Length == 0 && base.EndsWithStructuralLineEnd;
+
+    internal override bool EndsWithCr => _body.EndsWithCr();
+
     internal override IEnumerable<WriteSegment> BodySegments(bool forceAssemble)
     {
         if (_body.Length > 0)
@@ -952,19 +1031,29 @@ public sealed class MimeMessagePart : MimeEntity
     {
         _message = message;
         message.Parent = this;
+        message.ParsedParent = this;
     }
+
+    private protected override bool HasBody => _message is { HasOutput: true };
+
+    private protected override bool BodyNeedsBlankLine => _message?.ParsedParent != this;
+
+    internal override bool EndsWithStructuralLineEnd =>
+        _message is { HasOutput: true } ? _message.EndsWithStructuralLineEnd : base.EndsWithStructuralLineEnd;
+
+    internal override bool EndsWithCr => _message?.EndsWithCr ?? false;
 
     internal override IEnumerable<MimeEntity> ChildEntities() => _message is null ? [] : [_message];
 
     internal override IEnumerable<WriteSegment> BodySegments(bool forceAssemble) =>
-        _message is null ? [] : _message.Segments(forceAssemble);
+        _message is null ? [] : _message.SegmentsCore(forceAssemble);
 }
 
 /// <summary>
 /// A multipart entity: preamble, child entities separated by delimiter lines, and epilogue (RFC 2046 §5.1). The exact
 /// delimiter lines are kept, so an unchanged multipart reproduces its input, including a missing closing delimiter.
 /// </summary>
-public sealed class MimeMultipart : MimeEntity
+public sealed partial class MimeMultipart : MimeEntity
 {
     private readonly List<MimeEntity> _children = [];
     private readonly List<byte[]?> _delimiters = [];
@@ -976,12 +1065,54 @@ public sealed class MimeMultipart : MimeEntity
 
     /// <summary>Creates a new multipart.</summary>
     /// <param name="subtype">The subtype, e.g. <c>mixed</c> or <c>alternative</c>.</param>
-    /// <param name="boundary">The boundary; null generates a random one. Pass one for reproducible output.</param>
+    /// <param name="boundary">The boundary; null generates a random one. Pass one for reproducible output. A boundary given
+    /// here is never changed: writing throws <see cref="MimeBoundaryCollisionException"/> when a line of the content begins
+    /// with <c>--</c> followed by it. A generated boundary (and a parsed multipart's) is replaced instead. Two multiparts given
+    /// different boundaries here may be nested even when one boundary starts with the other.</param>
+    /// <exception cref="ArgumentException">The subtype does not start with a token or carries its own <c>boundary</c> parameter, or the
+    /// boundary is not printable ASCII free of quotes and backslashes.</exception>
     public MimeMultipart(string subtype = "mixed", string? boundary = null)
     {
+        CheckMultipartArguments(subtype, boundary);
         _boundary = boundary is null ? NewBoundary() : System.Text.Encoding.Latin1.GetBytes(boundary);
+        _fixedBoundary = boundary is not null;
         _generateClose = true;
         Headers.Add("Content-Type", "multipart/" + subtype + "; boundary=\"" + System.Text.Encoding.Latin1.GetString(_boundary) + "\"");
+    }
+
+    /// <summary>A multipart whose boundary the library chose itself (perhaps reproducibly) and may replace.</summary>
+    internal static MimeMultipart WithOwnBoundary(string subtype, string boundary)
+    {
+        var m = new MimeMultipart(subtype, boundary);
+        m._fixedBoundary = false;
+        return m;
+    }
+
+    // The two arguments are written into the Content-Type field: a delimiter in either would change the parameters it declares.
+    private void CheckMultipartArguments(string subtype, string? boundary)
+    {
+        ArgumentNullException.ThrowIfNull(subtype);
+        if (boundary is not null && !FieldSyntax.IsBoundary(boundary))
+        {
+            throw new ArgumentException("A boundary must be printable ASCII without quotes or backslashes.", nameof(boundary));
+        }
+
+        int semicolon = subtype.IndexOf(';', StringComparison.Ordinal);
+        if (!FieldSyntax.IsToken(subtype.AsSpan(0, semicolon < 0 ? subtype.Length : semicolon).Trim()))
+        {
+            throw new ArgumentException("A multipart subtype must be a token, optionally followed by parameters.", nameof(subtype));
+        }
+
+        if (semicolon >= 0)
+        {
+            Headers.Add("Content-Type", "multipart/" + subtype);
+            if (GetContentTypeParameter("boundary") is not null)
+            {
+                throw new ArgumentException("The boundary is given by its own argument, not in the subtype.", nameof(subtype));
+            }
+
+            Headers.Remove(Headers.GetFirst("Content-Type")!);
+        }
     }
 
     internal MimeMultipart(byte[] boundary)
@@ -995,7 +1126,10 @@ public sealed class MimeMultipart : MimeEntity
     /// <summary>The child entities in order.</summary>
     public IReadOnlyList<MimeEntity> Children => _children;
 
-    /// <summary>The boundary string (without the leading dashes).</summary>
+    /// <summary>
+    /// The boundary string (without the leading dashes). Writing the tree replaces a boundary the caller did not give when new
+    /// content would hold a line starting with its delimiter (RFC 2046 section 5.1.1).
+    /// </summary>
     public string Boundary => System.Text.Encoding.Latin1.GetString(_boundary);
 
     /// <summary>Whether the input had a closing delimiter (<c>--boundary--</c>). New multiparts always get one when written.</summary>
@@ -1030,7 +1164,10 @@ public sealed class MimeMultipart : MimeEntity
     {
         _children[index].Parent = null;
         _children.RemoveAt(index);
-        _delimiters.RemoveAt(index);
+
+        // The first delimiter follows the header block and has no line end of its own, so with no preamble it stays, and
+        // the one that separated the removed first child from the next goes.
+        _delimiters.RemoveAt(index == 0 && _preamble.Length == 0 && _delimiters.Count > 1 && _delimiters[0] is not null ? 1 : index);
         StructureChanged();
     }
 
@@ -1077,6 +1214,7 @@ public sealed class MimeMultipart : MimeEntity
     internal void AddParsed(byte[] delimiter, MimeEntity child)
     {
         child.Parent = this;
+        child.ParsedParent = this;
         _children.Add(child);
         _delimiters.Add(delimiter);
     }
@@ -1096,6 +1234,59 @@ public sealed class MimeMultipart : MimeEntity
 
     internal override IEnumerable<MimeEntity> ChildEntities() => _children;
 
+    // An epilogue can only follow a close delimiter.
+    private bool WritesClose => _closeDelimiter is not null || _generateClose || _epilogue.Length > 0;
+
+    private protected override bool HasBody => _preamble.Length > 0 || _children.Count > 0 || WritesClose;
+
+    internal override bool EndsWithStructuralLineEnd
+    {
+        get
+        {
+            if (_epilogue.Length > 0)
+            {
+                return false;
+            }
+
+            if (WritesClose)
+            {
+                return _closeDelimiter is null || _closeDelimiter[^1] == (byte)'\n';
+            }
+
+            if (_children.Count > 0)
+            {
+                MimeEntity last = _children[^1];
+                return last.HasOutput ? last.EndsWithStructuralLineEnd : _delimiters[^1] is not { } d || d[^1] == (byte)'\n';
+            }
+
+            return _preamble.Length == 0 && base.EndsWithStructuralLineEnd;
+        }
+    }
+
+    internal override bool EndsWithCr =>
+        _epilogue.Length > 0 ? _epilogue.EndsWithCr() : !WritesClose && _children.Count > 0 && _children[^1].EndsWithCr;
+
+    // A parsed delimiter keeps its bytes wherever it still fits; a line end is added where its new neighbours need one.
+    private static byte[] FitDelimiter(byte[] delimiter, bool afterLineEnd, bool afterCr, bool followed)
+    {
+        bool crlf = delimiter.AsSpan().IndexOf("\r\n"u8) >= 0 || delimiter[^1] != (byte)'\n';
+        ReadOnlySpan<byte> newline = crlf ? "\r\n"u8 : "\n"u8;
+        ReadOnlySpan<byte> before = default;
+        if (delimiter[0] == (byte)'-')
+        {
+            before = afterLineEnd ? default : newline;
+        }
+
+        // A bare LF after content ending in CR would be read as CRLF and take the CR from the content.
+        if (afterCr && (before.Length > 0 ? before[0] : delimiter[0]) == (byte)'\n')
+        {
+            before = before.Length > 0 ? "\r\n"u8 : "\r"u8;
+        }
+
+        ReadOnlySpan<byte> after = followed && delimiter[^1] != (byte)'\n' ? newline : default;
+        return before.IsEmpty && after.IsEmpty ? delimiter : [.. before, .. delimiter, .. after];
+    }
+
     internal override IEnumerable<WriteSegment> BodySegments(bool forceAssemble)
     {
         if (_preamble.Length > 0)
@@ -1103,24 +1294,42 @@ public sealed class MimeMultipart : MimeEntity
             yield return _preamble.Segment();
         }
 
+        bool close = WritesClose;
+        bool afterLineEnd = _preamble.Length == 0;
+        bool afterCr = _preamble.EndsWithCr();
         for (int i = 0; i < _children.Count; i++)
         {
-            byte[] delimiter = _delimiters[i] ?? MimeWriterSupport.FormatDelimiter(_boundary, close: false, leadingNewline: i > 0 || _preamble.Length > 0, "\r\n"u8);
+            MimeEntity child = _children[i];
+            bool more = i < _children.Count - 1 || close;
+            byte[] delimiter = _delimiters[i] is { } parsed
+                ? FitDelimiter(parsed, afterLineEnd, afterCr, more || child.HasOutput)
+                : MimeWriterSupport.FormatDelimiter(_boundary, close: false, leadingNewline: i > 0 || _preamble.Length > 0, "\r\n"u8);
             yield return new WriteSegment(delimiter, null, 0, delimiter.Length);
-            foreach (WriteSegment s in _children[i].Segments(forceAssemble))
+            foreach (WriteSegment s in child.SegmentsCore(forceAssemble))
             {
                 yield return s;
             }
+
+            // A part with no bytes at all would leave two delimiter lines in a row, which readers take as one.
+            if (!child.HasOutput && more)
+            {
+                yield return new WriteSegment("\r\n"u8.ToArray(), null, 0, 2);
+                afterLineEnd = true;
+                afterCr = false;
+            }
+            else
+            {
+                afterLineEnd = child.HasOutput ? child.EndsWithStructuralLineEnd : delimiter[^1] == (byte)'\n';
+                afterCr = child.EndsWithCr;
+            }
         }
 
-        if (_closeDelimiter is not null)
+        if (close)
         {
-            yield return new WriteSegment(_closeDelimiter, null, 0, _closeDelimiter.Length);
-        }
-        else if (_generateClose)
-        {
-            byte[] close = MimeWriterSupport.FormatDelimiter(_boundary, close: true, leadingNewline: _children.Count > 0 || _preamble.Length > 0, "\r\n"u8);
-            yield return new WriteSegment(close, null, 0, close.Length);
+            byte[] end = _closeDelimiter is { } parsed
+                ? FitDelimiter(parsed, afterLineEnd, afterCr, _epilogue.Length > 0)
+                : MimeWriterSupport.FormatDelimiter(_boundary, close: true, leadingNewline: _children.Count > 0 || _preamble.Length > 0, "\r\n"u8);
+            yield return new WriteSegment(end, null, 0, end.Length);
         }
 
         if (_epilogue.Length > 0)

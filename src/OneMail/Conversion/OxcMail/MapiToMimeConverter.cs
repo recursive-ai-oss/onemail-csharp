@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using RecursiveAI.OneMail.Mapi;
 using RecursiveAI.OneMail.Mime;
+using RecursiveAI.OneMail.Mime.Writing;
 using RecursiveAI.OneMail.Mime.Transfer;
 using RecursiveAI.OneMail.Rtf;
 using RecursiveAI.OneMail.Text;
@@ -32,13 +33,16 @@ public sealed class OxcMailExportOptions
     /// Use <c>PidTagTransportMessageHeaders</c>, when the message has it, as the header block of the Internet message (MS-OXCMAIL
     /// 2.2.3.2.28 says readers keep the received headers there). Default true. Fields the properties also define are kept as received when
     /// they agree with the properties and replaced by the properties' values when they do not, with an <see cref="LossKind.Overridden"/> entry.
+    /// When false the header block is built from the properties, and the stored block and each field only it holds are
+    /// <see cref="LossKind.Dropped"/> entries (<c>TransportHeadersNotUsed</c>), except in a TNEF message, whose TNEF part carries the property.
     /// </summary>
     public bool UseTransportHeaders { get; init; } = true;
 
     /// <summary>Write the Bcc header (and keep one found in the transport headers). Default false: a message that travels does not name its blind copies.</summary>
     public bool IncludeBcc { get; init; }
 
-    /// <summary>Supplies multipart boundaries, for reproducible output. Null (the default) generates random ones.</summary>
+    /// <summary>Supplies multipart boundaries, for reproducible output. Null (the default) generates random ones. A supplied boundary is
+    /// never replaced: writing the result throws <see cref="Mime.MimeBoundaryCollisionException"/> when the content collides with it.</summary>
     public Func<string>? BoundaryFactory { get; init; }
 
     /// <summary>The deepest nesting of embedded messages converted; a deeper one is left out and reported. Default 16.</summary>
@@ -150,30 +154,35 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
             bool anyAttachments = false;
             MimeEntity root = asTnef ? BuildTnefStructure(m, body, path) : BuildStructure(m, body, path, depth, out anyAttachments);
             List<(string Name, string Value)> computed = ComputeHeaders(m, resolver, path);
-            List<(string Name, string Value)> final = MergeTransport(m, resolver, computed, path);
+            List<(string Name, string Value, bool Wire)> final = MergeTransport(m, resolver, computed, path);
             if (asTnef)
             {
                 // The received block may carry the correlator of the message this one was read from; the new TNEF part has its own.
                 final.RemoveAll(f => f.Name.Equals("X-MS-TNEF-Correlator", StringComparison.OrdinalIgnoreCase) || f.Name.Equals("X-MS-Tnef-Correlation", StringComparison.OrdinalIgnoreCase));
             }
 
-            final.Add(("MIME-Version", "1.0"));
+            final.Add(("MIME-Version", "1.0", false));
             for (int i = 0; i < final.Count; i++)
             {
-                root.Headers.Insert(i, new MimeHeader(final[i].Name, OneLine(final[i].Value)));
+                HeaderValueForm form = final[i].Wire ? HeaderValueForm.Wire : HeaderValueForm.Text;
+                root.Headers.Insert(i, new MimeHeader(final[i].Name, OneLine(final[i].Value), "\r\n"u8, form));
             }
 
             _ = anyAttachments;
+            // In a TNEF message the message's properties travel in the TNEF part; the writer's warnings name what it could not carry.
             if (!asTnef)
             {
-                // In a TNEF message the properties travel in the TNEF part; the writer's warnings name what it could not carry.
                 ReportProperties(m, path);
             }
+
+            // Recipients are left to the header fields in either form (MS-OXCMAIL 2.1.3.1.1), so what those do not say is lost.
+            ReportRecipientProperties(m, path);
 
             return root;
         }
 
-        private static string OneLine(string v) => v.Replace("\r\n", " ", StringComparison.Ordinal).Replace('\r', ' ').Replace('\n', ' ');
+        private static string OneLine(string v) =>
+            v.Replace("\r\n", " ", StringComparison.Ordinal).Replace('\r', ' ').Replace('\n', ' ').Replace("\0", string.Empty, StringComparison.Ordinal);
 
         // ---- structure ----------------------------------------------------------------------------------------------------------
 
@@ -519,7 +528,7 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
                 var list = new List<string>();
                 foreach (byte[] e in OneOffEntryId.ParseList(replyTo.GetBytes().Span))
                 {
-                    if (OneOffEntryId.TryParse(e, out string name, out string type, out string address) && string.Equals(type, "SMTP", StringComparison.OrdinalIgnoreCase) && address.Length > 0)
+                    if (OneOffEntryId.TryParse(e, out string name, out string type, out string address) && string.Equals(type, "SMTP", StringComparison.OrdinalIgnoreCase) && address.Length > 0 && FieldSyntax.IsSingleAddress(address.Trim()))
                     {
                         list.Add(FormatMailbox(name, address));
                     }
@@ -732,7 +741,11 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
                     continue;
                 }
 
-                if (a.Smtp is not null)
+                if (a.Smtp is not null && !FieldSyntax.IsSingleAddress(a.Smtp.Trim()))
+                {
+                    report.Add("mapi", header, LossKind.Dropped, "AddressUnresolved", "The stored address holds characters that would read as more than one address, so it is not written.", path);
+                }
+                else if (a.Smtp is not null)
                 {
                     parts.Add(FormatMailbox(a.Name, a.Smtp));
                     if (a.X500 is not null)
@@ -760,7 +773,7 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
 
             string display = name.Trim();
             string phrase;
-            if (display.AsSpan().ContainsAnyExceptInRange((char)0x20, (char)0x7E))
+            if (display.AsSpan().ContainsAnyExceptInRange((char)0x20, (char)0x7E) || display.Contains("=?", StringComparison.Ordinal) && !Rfc2047.HoldsEncodedWord(display))
             {
                 // RFC 2047 §5(3): in a phrase every word is an atom or an encoded-word, so the whole name is encoded; a name whose plain
                 // stretches held specials such as "@" or "(" would otherwise corrupt the address.
@@ -843,12 +856,17 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
 
         // ---- transport headers ----------------------------------------------------------------------------------------------------------
 
-        private List<(string Name, string Value)> MergeTransport(MapiMessage m, MapiAddressResolver r, List<(string Name, string Value)> computed, string path)
+        private List<(string Name, string Value, bool Wire)> MergeTransport(MapiMessage m, MapiAddressResolver r, List<(string Name, string Value)> computed, string path)
         {
+            if (!options.UseTransportHeaders && options.Tnef != OxcMailTnefExport.TnefMessage)
+            {
+                ReportTransportNotUsed(m, r, computed, path);
+            }
+
             IReadOnlyList<HeaderField> transport = options.UseTransportHeaders ? r.Transport : [];
             if (transport.Count == 0)
             {
-                return computed;
+                return computed.ConvertAll(static f => (f.Name, f.Value, false));
             }
 
             var byName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -857,7 +875,7 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
                 byName.TryAdd(n, v);
             }
 
-            var result = new List<(string, string)>();
+            var result = new List<(string, string, bool)>(); // Wire: taken from the received block, encoded words and all.
             var emitted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool rewritten = false;
             if (r.SkippedLines > 0)
@@ -885,7 +903,7 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
                 {
                     if (Agrees(f.Name, f.Value, mine))
                     {
-                        result.Add((f.Name, f.Value));
+                        result.Add((f.Name, f.Value, true));
                         if (IsAddressField(f.Name) && MailboxSet(f.Value) != MailboxSet(mine))
                         {
                             report.Add("mime", f.Name, LossKind.Approximated, "AddressSpellingFromTransportHeader",
@@ -895,12 +913,12 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
                     else if (named.Contains(f.Name))
                     {
                         // Two sources for an arbitrary field disagree; the received one is the original, so it stays.
-                        result.Add((f.Name, f.Value));
+                        result.Add((f.Name, f.Value, true));
                         report.Add("mime", f.Name, LossKind.Overridden, "NamedPropertyValueSetAside", "The transport headers and the PS_INTERNET_HEADERS property give different values; the transport headers' value is written.", path);
                     }
                     else
                     {
-                        result.Add((f.Name, mine));
+                        result.Add((f.Name, mine, false));
                         rewritten = true;
                         report.Add("mime", f.Name, LossKind.Overridden, "TransportHeaderOverridden",
                             "The transport headers' " + f.Name + " differs from the message's properties; the properties' value is written, since the properties are the item's truth.", path);
@@ -908,7 +926,7 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
                 }
                 else
                 {
-                    result.Add((f.Name, f.Value));
+                    result.Add((f.Name, f.Value, true));
                 }
             }
 
@@ -916,7 +934,7 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
             {
                 if (!emitted.Contains(n))
                 {
-                    result.Add((n, v));
+                    result.Add((n, v, false));
                     rewritten = true;
                 }
             }
@@ -929,6 +947,26 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
             }
 
             return result;
+        }
+
+        // The caller asked for a header built from the properties: what only the stored block says does not come with it.
+        private void ReportTransportNotUsed(MapiMessage m, MapiAddressResolver r, List<(string Name, string Value)> computed, string path)
+        {
+            if (m.GetString(MapiPid.TransportMessageHeaders) is not { Length: > 0 })
+            {
+                return;
+            }
+
+            report.Add("mapi", "PidTagTransportMessageHeaders", LossKind.Dropped, "TransportHeadersNotUsed",
+                "The options ask for a header built from the properties, so the received header block is not written; its own spelling and order of fields are not kept.", path);
+            var written = new HashSet<string>(computed.Select(c => c.Name), StringComparer.OrdinalIgnoreCase);
+            foreach (HeaderField f in r.Transport)
+            {
+                if (!IsStructural(f.Name) && written.Add(f.Name))
+                {
+                    report.Add("mime", f.Name, LossKind.Dropped, "TransportHeadersNotUsed", "Only the received header block holds this field; it is not written.", path);
+                }
+            }
         }
 
         // The fields this conversion builds itself, so the received ones are never copied.
@@ -1008,6 +1046,10 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
                 }
             }
 
+        }
+
+        private void ReportRecipientProperties(MapiMessage m, string path)
+        {
             var seen = new HashSet<MapiTag>();
             foreach (MapiRecipient rec in m.Recipients)
             {

@@ -358,6 +358,11 @@ public sealed class MapiMailItem : IMailItem
             yield return d;
         }
 
+        foreach (MapiDefect d in EntryIdDefects(m))
+        {
+            yield return d;
+        }
+
         foreach (MapiRecipient r in m.Recipients)
         {
             foreach (MapiDefect d in r.Defects)
@@ -379,6 +384,30 @@ public sealed class MapiMailItem : IMailItem
                 {
                     yield return d;
                 }
+            }
+        }
+    }
+
+    // What the views repair in the entry IDs they read: the reply-to list and, for a distribution list, its members.
+    private static IEnumerable<MapiDefect> EntryIdDefects(MapiMessage m)
+    {
+        if (m.Properties.Get(MapiPid.ReplyRecipientEntries, MapiType.Binary) is { } replyTo)
+        {
+            foreach (byte[] entry in OneOffEntryId.ParseList(replyTo.GetBytes().Span))
+            {
+                if (OneOffEntryId.TryParse(entry, out _, out _, out _, out bool swapped) && swapped)
+                {
+                    yield return new MapiDefect(MapiDefectKind.OneOffFlagsSwapped, string.Empty, 0, "PidTagReplyRecipientEntries: a one-off entry ID holds its flag bytes as 90 01; read as UTF-16");
+                    break;
+                }
+            }
+        }
+
+        if (m.GetString(MapiPid.MessageClass)?.StartsWith("IPM.DistList", StringComparison.OrdinalIgnoreCase) == true)
+        {
+            foreach (MapiDefect d in new Contacts.MapiDistributionList(m).Defects)
+            {
+                yield return d;
             }
         }
     }

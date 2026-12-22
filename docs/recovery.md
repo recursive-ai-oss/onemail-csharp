@@ -102,6 +102,18 @@ The index is held in memory: about 60 bytes per block and per node, so the peak 
 250,000 messages; about 165 MiB at 80,000 messages with a small allocation budget). Everything else streams, one item at a time. A message whose heap spans several blocks is lost with its node entry (only its first block can be found, and it reads incomplete). 4 KiB compressed blocks are found by the scan like any other; ANSI stores are
 scanned and parsed from the layout; the one real ANSI store we have (`testdata/pst/outlook-ansi.pst`, written by Outlook) goes through the damage campaign below like the Unicode ones.
 
+### Known faults (PST and OST)
+
+Recovery reads the source and never changes it. In the result:
+
+- **Overwritten blocks.** When newer data was written over part of a block an item used, the item is `Partial` and the block is in `Lost`, but its
+  bytes are still returned as part of the value, and `RepairTo` copies them. The value can therefore hold bytes of another item. Treat a value
+  as unverified when `Lost` is not empty.
+- **`Live` items that are short.** A message whose subnode index refers to itself, or one that passes a limit the caller set in the reader
+  options (data tree blocks, recipients, attachments, value size), loses that content and is still tagged `Live` with no defect.
+- **The end of a truncated file.** A block that ends inside the last incomplete 512 bytes of the file is not found by the scan, so a message
+  that needs it is `Partial` or missing.
+
 ### Checked against Outlook
 
 The damaged and deleted-from stores below started as stores Outlook made (`tools/outlook/Make-Fixtures.ps1`: a 15-item mixed store with folders, an appointment, a contact, a task, a note and an attachment; a 770-item store; and a store with 23 live items, items deleted but kept in Deleted Items, a folder deleted whole, and 6 items deleted and then deleted again from Deleted Items so they are gone for good) and were damaged with the 11 methods of `PstOracle pstcampaign`. Outlook 16.0.20527 and its repair tool `scanpst.exe` 16.0.20527.20088 were the judges:
@@ -220,7 +232,7 @@ Generated deleted DBX stores (`tools/dbx/DbxTool gen-deleted`, seed 2026) and `t
 `onemail recover [--format eml|msg] [--include-duplicates] [--forensic] [--pst] <input.dbx | store directory | input.olm | input.pst | input.ost> <output directory>` writes each recovered item
 (DBX: only what the live reader does not list; OLM: every item that can be read, tagged) and `recovery-report.json` beside them: input, format, one
 entry per item with file, source, status, bytes, ranges, lost ranges and defects, the OLM damage records and defects, and a count per tag.
-The output directory must be outside the input.
+The output directory must be outside the input. Use an empty one: files of the same name are replaced without asking.
 
 For a PST or OST (`!BDN` at the start, or `--pst` when the header is destroyed) it writes `recovered.pst` and `recovery-report.json` (the library's
 report: file format, inferred header, scan counts, defects, and per item: status, folders, locators, ranges, lost ranges, defects, dropped

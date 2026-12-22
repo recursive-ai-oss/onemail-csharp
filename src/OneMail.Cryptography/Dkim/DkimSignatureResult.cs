@@ -116,7 +116,7 @@ public sealed partial class DkimSignatureResult
         var sb = new System.Text.StringBuilder(method).Append('=').Append(status);
         if (Detail is not null)
         {
-            sb.Append(" (").Append(Detail.Replace('(', '[').Replace(')', ']')).Append(')');
+            sb.Append(" (").Append(CommentText(Detail)).Append(')');
         }
         else if (Warnings.HasFlag(DkimWarnings.WeakAlgorithm) || Warnings.HasFlag(DkimWarnings.WeakKey))
         {
@@ -140,6 +140,24 @@ public sealed partial class DkimSignatureResult
 
         return sb.ToString();
     }
+
+    // A detail can quote the received signature, so it is kept to what cannot end the comment (RFC 5322 §3.2.2), end the line or look
+    // like the next method result: printable ASCII without parentheses, backslashes or semicolons.
+    internal static string CommentText(string s) => string.Create(s.Length, s, static (to, from) =>
+    {
+        for (int i = 0; i < from.Length; i++)
+        {
+            to[i] = from[i] switch
+            {
+                '(' => '[',
+                ')' => ']',
+                '\\' => '/',
+                ';' => ',',
+                < ' ' or > '~' => '?',
+                char c => c,
+            };
+        }
+    });
 
     private static bool IsToken(string s)
     {

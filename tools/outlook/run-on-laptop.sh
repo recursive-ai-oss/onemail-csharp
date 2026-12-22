@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Use the shared Outlook machine only through its job scheduler, one job at a time; never reach it directly over ssh or scp.
 # Runs one PowerShell script inside the signed-in desktop session of a Windows machine that has Outlook, from Linux over ssh.
 # Office automation and the scanpst window need that session, so the script is started by an interactive scheduled task (never from the ssh
 # session itself). The task is deleted afterwards. Nothing is forced: if nobody is logged on, the run stops with a message.

@@ -38,7 +38,7 @@ public sealed record ExpansionOptions
     /// </summary>
     public int MaxIterationsWithoutHit { get; init; } = 1_000_000;
 
-    /// <summary>The most instances one expansion may look at without yielding them: before the window starts (only rules with COUNT must generate those), excluded, replaced by an override, or outside the window. Default 5,000,000.</summary>
+    /// <summary>The most instances one expansion may look at without yielding them: before the window starts (only rules with COUNT must generate those), excluded, replaced by an override, or outside the window. Instants an EXRULE passes over, and repeats of one instant from several rules or dates, are held to the same number. Default 5,000,000.</summary>
     public long MaxInstancesScanned { get; init; } = 5_000_000;
 
     /// <summary>Local times in a DST gap. Default <see cref="SkippedTimePolicy.Shift"/>.</summary>
@@ -205,16 +205,18 @@ internal sealed class RuleStream
     private readonly string _text;
     private readonly SkippedTimePolicy _policy;
     private readonly ExpansionReport _report;
+    private readonly long _maxSkipped;
     private long _emitted;
     private bool _done;
 
-    internal RuleStream(RuleEngine engine, RecurrenceRule rule, string text, SeriesFrame frame, SkippedTimePolicy policy, ExpansionReport report)
+    internal RuleStream(RuleEngine engine, RecurrenceRule rule, string text, SeriesFrame frame, ExpansionOptions options, ExpansionReport report)
     {
         _engine = engine;
         _rule = rule;
         _text = text;
         _zone = frame.Zone;
-        _policy = policy;
+        _policy = options.SkippedTime;
+        _maxSkipped = options.MaxIterationsWithoutHit;
         _report = report;
     }
 
@@ -230,6 +232,7 @@ internal sealed class RuleStream
     internal bool Next(out Inst inst)
     {
         inst = default;
+        long skipped = 0;
         while (!_done && _engine.TryNext(out DateTime wall))
         {
             Inst candidate;
@@ -241,6 +244,14 @@ internal sealed class RuleStream
                     _report.Add(RecurrenceDefectKind.AmbiguousSkippedLocalTime);
                     if (_policy == SkippedTimePolicy.Skip)
                     {
+                        // A zone whose gaps swallow everything the rule produces counts like periods that produce nothing.
+                        if (++skipped > _maxSkipped)
+                        {
+                            _report.Add(RecurrenceDefectKind.IterationLimit, _text);
+                            _done = true;
+                            return false;
+                        }
+
                         continue;
                     }
                 }

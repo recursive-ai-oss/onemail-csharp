@@ -241,7 +241,7 @@ public sealed class DisplayOptions
     /// <summary>Show the list of attachments (names, types, sizes; inline images used by the body excluded) after the body. Default true.</summary>
     public bool IncludeAttachmentList { get; init; } = true;
 
-    /// <summary>Use the plain-text body even when an HTML body exists. Default false.</summary>
+    /// <summary>Use the plain-text body even when an HTML body exists. Without a plain-text body the HTML body is shown. Default false.</summary>
     public bool PreferText { get; init; }
 
     /// <summary>How <c>cid:</c> and <c>Content-Location</c> references resolve. Default <see cref="ContentReferenceForm.DataUri"/>.</summary>

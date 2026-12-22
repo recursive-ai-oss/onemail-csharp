@@ -102,7 +102,7 @@ internal static class PgpCanonical
             if (HasTrailingWhitespace(h.RawValue.Span))
             {
                 // RFC 3156 §3: trailing white space in header lines is removed; a line of only white space is removed whole.
-                string value = string.Join("\r\n", h.Value.Split('\n').Select(static l => l.TrimEnd(' ', '\t', '\r')).Where(static l => l.Length > 0));
+                string value = string.Join("\r\n", h.Value.Replace("\0", string.Empty, StringComparison.Ordinal).Split('\n').Select(static l => l.TrimEnd(' ', '\t', '\r')).Where(static l => l.Length > 0));
                 h.SetValue(value.Length == 0 ? string.Empty : " " + value.TrimStart());
                 changed = true;
             }

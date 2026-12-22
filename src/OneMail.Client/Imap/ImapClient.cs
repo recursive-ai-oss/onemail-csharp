@@ -25,13 +25,20 @@ public sealed class ImapCommandException : MailProtocolException
 /// <summary>Whether to upgrade a plain connection with STARTTLS.</summary>
 public enum ImapStartTlsMode
 {
-    /// <summary>Upgrade when the connection is not already encrypted and the server offers STARTTLS. Passwords are never sent unencrypted either way unless the connection options allow it.</summary>
+    /// <summary>
+    /// Upgrade when the connection is not already encrypted and the server offers STARTTLS; otherwise carry on unencrypted, so someone on
+    /// the network path can prevent the upgrade. A <c>PREAUTH</c> greeting cannot be upgraded. A STARTTLS the server offers and then
+    /// refuses fails the connection. Passwords are not sent unencrypted unless the connection options allow it.
+    /// </summary>
     Auto,
 
     /// <summary>Never upgrade.</summary>
     Never,
 
-    /// <summary>Upgrade, and fail when the server does not offer STARTTLS.</summary>
+    /// <summary>
+    /// The session is encrypted or connecting fails: the server does not offer STARTTLS, refuses it, greets with <c>PREAUTH</c>, or the TLS
+    /// handshake fails. Before TLS nothing but <c>CAPABILITY</c> and <c>STARTTLS</c> is sent.
+    /// </summary>
     Required,
 }
 
@@ -171,6 +178,13 @@ public sealed partial class ImapClient : IAsyncDisposable, IDisposable
         }
 
         IsAuthenticated = g.Status == ImapStatus.PreAuth;
+        // RFC 9051 §7.1.4 and §11.1: STARTTLS is not allowed after PREAUTH, so a required upgrade can no longer happen. Anyone on the
+        // network path can send that greeting; stop before anything is written.
+        if (IsAuthenticated && !IsEncrypted && _options.StartTls == ImapStartTlsMode.Required)
+        {
+            throw new MailProtocolException("STARTTLS is required, but the server greeted with PREAUTH, after which the connection cannot be encrypted.");
+        }
+
         if (_raw.Capabilities.Count == 0)
         {
             await RefreshCapabilitiesAsync(ct).ConfigureAwait(false);

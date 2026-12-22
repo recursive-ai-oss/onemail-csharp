@@ -61,7 +61,8 @@ public sealed class MsgWriterOptions
     /// <summary>Most attachments in one message. Default 2,048, the most MS-OXMSG 2.2.2 allows.</summary>
     public int MaxAttachments { get; init; } = 2048;
 
-    /// <summary>Most levels of embedded messages; the top-level message is level 0. Default 32, the reader's limit.</summary>
+    /// <summary>Most levels of embedded messages; the top-level message is level 0. Default 32, the reader's limit. Whatever this is set to, a file whose storages would nest
+    /// more than 256 levels (each embedded message takes two) is not written: <see cref="MsgWriteDefectKind.EmbeddingTooDeep"/>.</summary>
     public int MaxEmbeddingDepth { get; init; } = 32;
 
     /// <summary>Most values in one multi-valued property. Default 1,048,576, the reader's limit.</summary>

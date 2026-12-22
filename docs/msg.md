@@ -86,6 +86,16 @@ Properties per object 1,048,576; recipients and attachments 65,536 each (the spe
 embedding depth 32; values per multi-valued property 1,048,576; bytes per value 256 MiB; kept defects 10,000. Sizes are checked
 before anything is allocated. The compound-file reader has its own total-size limit (1 GiB by default).
 
+A limit on a count keeps the first entries, properties or values and raises `LimitReached`; a single value larger than the
+byte limit is not read into memory (it can still be streamed). Value streams without a property entry count toward the
+property limit.
+
+Depth. An embedded message past the embedding depth is kept as a raw storage (`EmbeddingTooDeep`). Each level takes two
+storage levels of the compound file, which is opened to 256 storage levels (streams included) and at most 262,144 directory
+entries, the most the compound file writer makes. A file nested deeper is refused as `CompoundFileInvalid`; raising
+`MaxEmbeddingDepth` past 96 raises the bound with it, to at most 1,024. `MsgWriter` refuses to write past 256 levels
+(`EmbeddingTooDeep`), whatever its own depth option says.
+
 ## Property-exact re-encoding
 
 `MsgStreams.Encode` re-encodes an object's property stream and value streams from the model. For all 53 openable corpus files
@@ -137,7 +147,7 @@ property take its bytes lazily from a caller's stream, so a large attachment is 
 
 Every limit is checked while planning, before the first byte is written; a model over a limit throws `MsgWriteException` with all findings
 and the output stays empty (a path is not created). Defaults: 2,048 recipients and 2,048 attachments (the format's own limit), 32 levels of
-embedding (a message that contains itself is caught the same way), 64 Ki properties per object, 1 GiB per value and 1 GiB in total, 0x7FFF
+embedding (a message that contains itself is caught the same way), 1,048,576 properties per object, 1 GiB per value and 1 GiB in total, 0x7FFF
 named properties. `KeepEmptyStrings` writes an empty string as a zero-length stream; by default it is left out (MS-OXMSG 2.4.2.2).
 
 `AddRequiredProperties` (default true) repairs what Outlook refuses or cannot save, found by opening written files in Outlook 16.0.20527. Each is reported

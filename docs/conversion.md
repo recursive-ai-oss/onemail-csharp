@@ -38,6 +38,10 @@ Options (`OxcMailExportOptions`): `UseTransportHeaders` (default true), `Include
 unless given), `MaxEmbeddedDepth` (16).
 
 **Header block.** From `PidTagTransportMessageHeaders` when the message has it and the option is on, else built from the properties.
+With the option off, the stored block is a `Dropped` entry (`TransportHeadersNotUsed`), and so is each field name that only it
+holds (`Received`, `X-` fields and so on; the `Content-*` fields a conversion never copies are not listed). Addresses of an
+Exchange sender or recipient are still resolved with its help. In a TNEF message the property travels in the TNEF part, so there is
+no entry. Recipient properties with no header form are reported in both forms.
 
 - The received fields are the base, in their order. `MIME-Version` and every `Content-*` field except `Content-Language` and
   `Content-Class`, and `Lines`, are dropped: the new message's structure is its own. Lines that are not header fields are not written
@@ -250,7 +254,7 @@ codes (folders, flags, keywords, mbox line endings). The matrix of what each sou
 `NoInternetMapping`, `PartHeaderNotMapped`, `PartsTooDeep`, `RepeatedHeaderNotMapped`, `ReplyToUnresolved`, `RtfCarriedAsTextRtf`,
 `RtfRedundant`, `RtfUndecodable`, `SignatureNotVerifiable`, `StoreBookkeeping`, `SubjectPrefixMarkerRemoved`,
 `SubjectWhitespaceTrimmed`, `TextFromRtf`, `ThreadIndexNotBase64`, `TransportHeaderLineSkipped`, `TransportHeaderOverridden`,
-`TransportHeadersRewritten`, `ValueOutOfRange`; TNEF: `TnefCodePageDiffers`, `TnefMessageClassUsed`, `TnefNotUsed`, `TnefPartUnpacked`, `TnefTrailingCrLfIgnored`,
+`TransportHeadersNotUsed`, `TransportHeadersRewritten`, `ValueOutOfRange`; TNEF: `TnefCodePageDiffers`, `TnefMessageClassUsed`, `TnefNotUsed`, `TnefPartUnpacked`, `TnefTrailingCrLfIgnored`,
 `TnefPlainTextNotRendered`, `TnefPropertyIgnored`, `TnefPropertyWithoutName`, `TnefRecipientIgnored`, `TnefWriterLimit`; MSG: `MsgDuplicatePropertyDropped`, `MsgEmptyStringDropped`, `MsgNamedPropertyUnmapped`, `MsgPropertyAdjusted`, `MsgStorageDropped`,
 `MsgStorageEntryDropped`, `MsgStringsConverted`, `MsgValueResized`; PST: `PstDuplicatePropertyDropped`, `PstEmbeddingTooDeep`, `PstNamedPropertyLimit`,
 `PstNamedPropertyUnmapped`, `PstObjectStorageDropped`, `PstPropertyAdded` (bookkeeping: a property every PST item must have was added), `PstPropertyAdjusted` (bookkeeping: a value was rewritten in the form the PST needs), `PstTooManyChildren`, `PstUnsupportedType`.

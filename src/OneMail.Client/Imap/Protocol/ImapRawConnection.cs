@@ -158,6 +158,14 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
         return (r, f);
     }
 
+    // RFC 9051 §11.1: nothing learned before the handshake counts after it.
+    private void ForgetCleartextState()
+    {
+        _capabilities.Clear();
+        _pending.Clear();
+        Utf8Enabled = false;
+    }
+
     private void Observe(ImapResponse r)
     {
         if (r.TryGetCapabilities(out IReadOnlyList<string> caps))
@@ -423,7 +431,7 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
         if (r.IsOk)
         {
             await Connection.StartTlsAsync(cancellationToken).ConfigureAwait(false);
-            _capabilities.Clear();
+            ForgetCleartextState();
         }
 
         return r;
@@ -437,7 +445,7 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
         if (r.IsOk)
         {
             Connection.StartTls();
-            _capabilities.Clear();
+            ForgetCleartextState();
         }
 
         return r;
@@ -537,7 +545,7 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
 
         ProtocolWriter w = Connection.Writer;
         string tag = NextTag();
-        w.WriteAscii(tag + " AUTHENTICATE " + mechanism.Name);
+        w.WriteAscii(tag + " AUTHENTICATE " + mechanism.CheckedName);
         bool initialSent = false;
         if (mechanism.ClientFirst && HasCapability("SASL-IR"))
         {

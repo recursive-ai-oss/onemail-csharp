@@ -124,7 +124,7 @@ public sealed class ReportFieldBlock : IReadOnlyList<ReportField>
     /// <summary>Appends a field.</summary>
     /// <param name="name">Printable ASCII without a colon.</param>
     /// <param name="value">The value as one logical line. It may hold any text (RFC 6533 allows UTF-8).</param>
-    /// <exception cref="ArgumentException">The name is empty or has a character that cannot be in a name, or the value holds a line break.</exception>
+    /// <exception cref="ArgumentException">The name is empty or has a character that cannot be in a name, or the value holds a line break or a NUL character.</exception>
     public void Add(string name, string value)
     {
         ArgumentNullException.ThrowIfNull(name);
@@ -137,6 +137,11 @@ public sealed class ReportFieldBlock : IReadOnlyList<ReportField>
         if (value.AsSpan().IndexOfAny('\r', '\n') >= 0)
         {
             throw new ArgumentException("A field value cannot contain a line break; it would start a new field.", nameof(value));
+        }
+
+        if (value.Contains('\0', StringComparison.Ordinal))
+        {
+            throw new ArgumentException("A field value cannot contain a NUL character.", nameof(value));
         }
 
         _fields.Add(new ReportField(name, value.Trim(' ', '\t')));
@@ -166,7 +171,8 @@ public sealed class ReportFieldBlock : IReadOnlyList<ReportField>
         byte[] nl = Encoding.ASCII.GetBytes(newline);
         foreach (ReportField f in _fields)
         {
-            byte[] value = Encoding.UTF8.GetBytes(f.Value);
+            // A bare CR kept from a parsed field must not be written out again as something a transport may read as a line end.
+            byte[] value = Encoding.UTF8.GetBytes(f.Value.Replace('\r', ' '));
             byte[] head = Encoding.ASCII.GetBytes(f.Name + ": ");
             to.Write(head);
             int col = head.Length;

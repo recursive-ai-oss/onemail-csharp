@@ -50,6 +50,83 @@ public class SmtpClientTests
         Assert.EndsWith("LAST", server.Commands.Last(c => c.StartsWith("BDAT", StringComparison.Ordinal)), StringComparison.Ordinal);
     }
 
+    // Chunks of 1,024 bytes put the ends of binary content, and a CR waiting for its LF, on chunk boundaries.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1020)]
+    [InlineData(1021)]
+    [InlineData(1022)]
+    [InlineData(1023)]
+    [InlineData(1024)]
+    public async Task BinaryContentIsSentAsItIsAndLineEndsAreNormalisedOnlyAroundIt(int pad)
+    {
+        using var server = new FakeSmtpServer("CHUNKING", "BINARYMIME", "8BITMIME", "SIZE 100000");
+        SmtpClientOptions o = new() { Host = "127.0.0.1", Port = server.Port, Security = SmtpSecurity.None, ChunkSize = 1024 };
+        await using SmtpClient client = await SmtpClient.ConnectAsync(o, Ct);
+        string binary = "\0\n\r" + new string('x', pad) + "\r.\n\r\n\r";
+        const string Root = "From: a@example.com\nTo: b@example.com\nContent-Type: multipart/mixed; boundary=b\n\n";
+        const string Head = "--b\nContent-Type: text/plain\n\none\ntwo\n--b\nContent-Type: application/octet-stream\nContent-Transfer-Encoding: (raw) Binary\n\n";
+        const string Middle = "--b\nContent-Type: message/rfc822\nContent-Transfer-Encoding: binary\n\n";
+        const string Attached = "Subject: in\n\nbare\rends\n";
+        const string Tail = "\n--b--\n";
+        MimeEntity tree = MimeEntity.Parse(Encoding.ASCII.GetBytes(Root + Head + binary + "\r\n" + Middle + Attached + Tail));
+
+        SmtpSendResult r = await client.SendAsync(SmtpMessage.FromEntity(tree), Ct);
+        client.Send(SmtpMessage.FromEntity(tree));
+
+        static string Crlf(string s) => s.Replace("\n", "\r\n", StringComparison.Ordinal);
+        Assert.True(r.Complete);
+        Assert.Contains("BODY=BINARYMIME", server.MailFromLines[0], StringComparison.Ordinal);
+        Assert.Equal(
+            Crlf(Root + Head) + binary + "\r\n" + Crlf(Middle) + Attached + Crlf(Tail),
+            Encoding.ASCII.GetString(server.Messages[0]));
+        Assert.Equal(server.Messages[0], server.Messages[1]);
+    }
+
+    // Parts are told apart down to 128 levels; what is nested deeper is sent as it is rather than risk altering binary content.
+    [Theory]
+    [InlineData(100)]
+    [InlineData(2000)]
+    public async Task BinaryContentInADeeplyNestedMessageIsNotAltered(int depth)
+    {
+        using var server = new FakeSmtpServer("CHUNKING", "BINARYMIME");
+        SmtpClientOptions o = new() { Host = "127.0.0.1", Port = server.Port, Security = SmtpSecurity.None };
+        await using SmtpClient client = await SmtpClient.ConnectAsync(o, Ct);
+        const string Binary = "\0\n--\r.\n";
+        var b = new StringBuilder("From: a@example.com\nTo: b@example.com\nContent-Type: multipart/mixed; boundary=r\n\n--r\nContent-Transfer-Encoding: binary\n\nx\n--r\n");
+        for (int i = 0; i < depth; i++)
+        {
+            b.Append("Content-Type: multipart/mixed; boundary=b").Append(i).Append(".\n\n--b").Append(i).Append(".\n");
+        }
+
+        b.Append("Content-Transfer-Encoding: binary\n\n").Append(Binary);
+        for (int i = depth - 1; i >= 0; i--)
+        {
+            b.Append("\r\n--b").Append(i).Append(".--");
+        }
+
+        string message = b.Append("\n--r--\n").ToString();
+
+        SmtpSendResult r = await client.SendAsync(SmtpMessage.FromEntity(MimeEntity.Parse(Encoding.ASCII.GetBytes(message))), Ct);
+
+        static string Crlf(string s) => s.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal);
+        // As they are: the binary content, or the whole body of the multipart at level 128 (b127).
+        int start, end;
+        if (depth < 128)
+        {
+            start = message.IndexOf(Binary, StringComparison.Ordinal);
+            end = start + Binary.Length;
+        }
+        else
+        {
+            start = message.IndexOf("boundary=b127.\n\n", StringComparison.Ordinal) + "boundary=b127.\n\n".Length;
+            end = message.IndexOf("\r\n--b126.--", StringComparison.Ordinal);
+        }
+
+        Assert.True(r.Complete);
+        Assert.Equal(Crlf(message[..start]) + message[start..end] + Crlf(message[end..]), Encoding.ASCII.GetString(server.Messages.Single()));
+    }
+
     [Fact]
     public async Task RejectedRecipientIsAResultNotAnException()
     {

@@ -117,6 +117,10 @@ public abstract class ComponentItem
 /// </summary>
 public sealed class ContentProperty : ComponentItem
 {
+    // Counts name and group changes, which a property cannot report to the component holding it; lookups cached over a
+    // component are rebuilt when it moves.
+    private static long s_renames;
+
     private string? _group;
     private string _name;
     private string _value;
@@ -167,6 +171,7 @@ public sealed class ContentProperty : ComponentItem
             EnsureEditable();
             CheckGroup(value);
             _group = value;
+            Interlocked.Increment(ref s_renames);
             Touch();
         }
     }
@@ -180,6 +185,7 @@ public sealed class ContentProperty : ComponentItem
             EnsureEditable();
             CheckName(value);
             _name = value;
+            Interlocked.Increment(ref s_renames);
             Touch();
         }
     }
@@ -214,6 +220,8 @@ public sealed class ContentProperty : ComponentItem
 
     /// <summary>True once the property has been changed (or was created in memory) and will be written from its parts.</summary>
     public bool IsModified => _modified;
+
+    internal static long Renames => Interlocked.Read(ref s_renames);
 
     internal ReadOnlyMemory<byte> Raw => _raw;
 
@@ -376,6 +384,9 @@ public sealed class Component : ComponentItem
     /// <summary>Everything inside, in source order.</summary>
     public IReadOnlyList<ComponentItem> Items => _items;
 
+    // Changes to the item list, for lookups cached over it.
+    internal long Edits { get; private set; }
+
     /// <summary>The real properties, in order (blank and malformed lines excluded).</summary>
     public IEnumerable<ContentProperty> Properties => _items.OfType<ContentProperty>().Where(p => p.Kind == ContentLineKind.Property);
 
@@ -428,6 +439,7 @@ public sealed class Component : ComponentItem
     {
         ArgumentNullException.ThrowIfNull(item);
         _items.Add(item);
+        Edits++;
     }
 
     /// <summary>Inserts an item.</summary>
@@ -437,17 +449,26 @@ public sealed class Component : ComponentItem
     {
         ArgumentNullException.ThrowIfNull(item);
         _items.Insert(index, item);
+        Edits++;
     }
 
     /// <summary>Removes an item.</summary>
     /// <param name="item">The item.</param>
     /// <returns>True if it was there.</returns>
-    public bool Remove(ComponentItem item) => _items.Remove(item);
+    public bool Remove(ComponentItem item)
+    {
+        Edits++;
+        return _items.Remove(item);
+    }
 
     /// <summary>Removes every property with this name.</summary>
     /// <param name="name">The property name.</param>
     /// <returns>How many were removed.</returns>
-    public int RemoveProperties(string name) => _items.RemoveAll(i => i is ContentProperty p && p.IsNamed(name));
+    public int RemoveProperties(string name)
+    {
+        Edits++;
+        return _items.RemoveAll(i => i is ContentProperty p && p.IsNamed(name));
+    }
 
     internal ReadOnlyMemory<byte> BeginRaw => _modifiedName ? default : _beginRaw;
 
@@ -709,6 +730,11 @@ public sealed class ContentDocument
         {
             ps ??= new List<ContentParameter>(1);
             string pname = TokenCache.Get(p.Name);
+            if (pname.AsSpan().IndexOfAny('"', ';', ':') >= 0)
+            {
+                defects.Add(new CalendarDefect(CalendarDefectKind.InvalidNameCharacter, line.Offset, 0, depth));
+            }
+
             if (!p.HasValue)
             {
                 ps.Add(ContentParameter.Bare(pname));

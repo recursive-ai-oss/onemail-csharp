@@ -75,9 +75,9 @@ generate the instances before the window.
 |---|---|---|
 | `MaxOccurrences` | 100,000 | enumeration ends, `OccurrenceLimit` |
 | `MaxIterationsWithoutHit` | 1,000,000 | that rule ends, `IterationLimit` (rules that never match, like `BYMONTH=2;BYMONTHDAY=30`, end here or at year 9999) |
-| `MaxInstancesScanned` | 5,000,000 | enumeration ends, `ScanLimit` (instances looked at without yielding one: before the window, which only rules with COUNT must generate, excluded, replaced by an override, or outside the window because the occurrence ends before it starts) |
+| `MaxInstancesScanned` | 5,000,000 | enumeration ends, `ScanLimit` (instances looked at without yielding one: before the window, which only rules with COUNT must generate, excluded, replaced by an override, or outside the window because the occurrence ends before it starts). Instants an EXRULE passes over, and repeats of one instant from several rules or RDATEs, are counted together and held to the same number |
 
-A rule that can never match still yields DTSTART (R3) and then ends at a limit.
+A rule written more than once is expanded once. A rule that can never match still yields DTSTART (R3) and then ends at a limit.
 
 ## Time zones
 
@@ -86,6 +86,7 @@ A rule that can never match still yields DTSTART (R3) and then ends at a limit.
 1. **A VTIMEZONE in the file** with that `TZID` (`ZoneSource.VTimeZone`). Its STANDARD/DAYLIGHT observances (with their own
    RRULE/RDATE) are expanded, as are fixed ones. A VTIMEZONE without usable observances is `InvalidTimeZone`; then
    `TZID-ALIAS-OF` (RFC 7808) is tried.
+   A zone is expanded to at most 100,000 transitions, 20,000 per observance rule; later ones are left out.
 2. **UTC names** (`UTC`, `Etc/UTC`, `GMT`, `Z`, …).
 3. **The runtime's IANA database** (`ZoneSource.Iana`), when `UseRuntimeDatabase` is true (default).
 4. **A vendor-prefixed id** (`/softwarestudio.org/Olson_20011030_5/America/New_York`): the longest tail of up to three segments

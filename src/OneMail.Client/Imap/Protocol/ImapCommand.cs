@@ -117,6 +117,7 @@ public sealed class ImapCommand
     public ImapCommand Astring(string text, bool secret = false)
     {
         ArgumentNullException.ThrowIfNull(text);
+        RefuseNul(text, nameof(text));
         _parts.Add(new Part(PartKind.Astring, text, default, null, 0, default, secret));
         return this;
     }
@@ -128,6 +129,7 @@ public sealed class ImapCommand
     public ImapCommand Quoted(string text, bool secret = false)
     {
         ArgumentNullException.ThrowIfNull(text);
+        RefuseNul(text, nameof(text));
         _parts.Add(new Part(PartKind.Quoted, text, default, null, 0, default, secret));
         return this;
     }
@@ -141,6 +143,7 @@ public sealed class ImapCommand
     public ImapCommand Mailbox(string name)
     {
         ArgumentNullException.ThrowIfNull(name);
+        RefuseNul(name, nameof(name));
         _parts.Add(new Part(PartKind.Mailbox, name, default, null, 0, default, false));
         return this;
     }
@@ -204,6 +207,15 @@ public sealed class ImapCommand
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         _parts.Add(new Part(PartKind.LiteralStream, null, default, stream, length, mode, false));
         return this;
+    }
+
+    // CR and LF can travel in a literal; NUL cannot travel in any string form (RFC 9051 §9, CHAR8).
+    private static void RefuseNul(string value, string parameter)
+    {
+        if (value.Contains('\0', StringComparison.Ordinal))
+        {
+            throw new ArgumentException("An IMAP string cannot contain NUL.", parameter);
+        }
     }
 
     internal static bool IsAtomSafe(string s) =>

@@ -22,6 +22,7 @@ internal static class Program
             ["text"] = TextTarget.Run,
             ["mime-reader"] = MimeTargets.Reader,
             ["mime-tree"] = MimeTargets.Tree,
+            ["mime-edit"] = MimeEditTarget.Run,
             ["ndb"] = NdbTarget.Run,
             ["msg"] = MsgTarget.Run,
             ["msg-write"] = MsgWriteTarget.Run,

@@ -14,8 +14,8 @@ namespace RecursiveAI.OneMail.Pst.Ndb;
 /// </summary>
 /// <remarks>
 /// This is the node database layer: blocks and nodes. <c>RecursiveAI.OneMail.Pst.Messaging.PstWritableStore</c> builds folders and items on it. The
-/// commit path has had an independent review (see <c>docs/pst-writing.md</c>); it has not been opened in Outlook or checked by <c>scanpst.exe</c>, so keep
-/// a copy of files you cannot lose.
+/// commit path was reviewed by an engineer who did not write it, and Outlook and its repair tool <c>scanpst.exe</c> checked edited files (see
+/// <c>docs/pst-writing.md</c>). Keep a copy of files you cannot lose.
 /// </remarks>
 public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDisposable
 {
@@ -244,10 +244,15 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
             // Walk both trees once. Every page must pass its checks, and every page and block must lie in the allocated part of the file the header describes.
             // Otherwise ibFileEof is wrong, and cutting the file at it (below), or adding a range at it later, would destroy live data; and a damaged page found
             // half-way through an edit is worse than one found now. Such a file is repaired into a fresh PST (recovery), not edited.
-            string? bad = FindBadExtent(_eof, out string? unmarked, out ulong maxBlockBid, out ulong maxPageBid);
+            string? bad = FindBadExtent(_eof, out string? unmarked, out string? disordered, out ulong maxBlockBid, out ulong maxPageBid);
             if (bad is not null)
             {
                 throw new NdbEditRefusedException([new NdbRefusal(NdbRefusalReason.Damage, bad, false)]);
+            }
+
+            if (disordered is not null && (NdbOpenRisks.Damage & ~_options.Allow) != 0)
+            {
+                throw new NdbEditRefusedException([new NdbRefusal(NdbRefusalReason.Damage, disordered, true)]);
             }
 
             // A header whose bidNextB or bidNextP lags the trees (a write that was torn, or another program's) would have new blocks reuse BIDs that are in use.
@@ -286,12 +291,14 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
     }
 
     // The first page or block of either tree that is not inside [first allocation map, limit), described; null when all are. Also fails (InvalidDataException,
-    // turned into a refusal by the caller) on a page that fails its checks, repeats, or sits at the wrong level.
-    private string? FindBadExtent(long limit, out string? unmarked, out ulong maxBlockBid, out ulong maxPageBid)
+    // turned into a refusal by the caller) on a page that fails its checks, repeats, or sits at the wrong level. The same pass over the pages finds keys that a
+    // search would be misled by (disordered).
+    private string? FindBadExtent(long limit, out string? unmarked, out string? disordered, out ulong maxBlockBid, out ulong maxPageBid)
     {
         ulong maxBlock = 0, maxPage = 0;
         string? found = null;
         string? notMarked = null;
+        string? misordered = null;
         NdbFile file = _reader;
         void Check(ulong ib, long length, string what)
         {
@@ -309,12 +316,12 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         {
             maxPage = Math.Max(maxPage, r.Bid.Value);
             Check(r.Ib, EditorMaps.PageSize, "a node tree page");
-        });
+        }, d => misordered ??= d);
         _bbt.ForEachPage(r =>
         {
             maxPage = Math.Max(maxPage, r.Bid.Value);
             Check(r.Ib, EditorMaps.PageSize, "a block tree page");
-        });
+        }, d => misordered ??= d);
         _bbt.ForEach((key, entry) =>
         {
             maxBlock = Math.Max(maxBlock, key | (BinaryPrimitives.ReadUInt64LittleEndian(entry) & 3));
@@ -328,6 +335,7 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         maxBlockBid = maxBlock;
         maxPageBid = maxPage;
         unmarked = notMarked;
+        disordered = misordered;
         return found;
     }
 

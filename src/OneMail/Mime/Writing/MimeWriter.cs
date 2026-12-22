@@ -181,10 +181,13 @@ public sealed class MimeWriter : IDisposable
     /// columns, ended by the writer's line end. Non-ASCII text in free-text fields (Subject, Comments, Keywords,
     /// Content-Description and unknown fields) is written as RFC 2047 encoded words; the fields with their own syntax (addresses,
     /// identifiers, dates, Content-*) keep it as UTF-8 (RFC 6532), and parameters are built with <see cref="MimeHeaderValue.Parameter"/>.
+    /// An ASCII free-text value that holds an encoded word which can be decoded is taken as already encoded and written as given
+    /// (<see cref="Text.Rfc2047.Encode"/> output can be passed as it is), so readers see the decoded text. Other free text holding
+    /// <c>=?</c> is written as encoded words.
     /// </summary>
     /// <param name="name">The field name: printable ASCII without a colon.</param>
-    /// <param name="value">The value as one logical line. It must not contain a line break.</param>
-    /// <exception cref="ArgumentException">The name is not a valid field name, or the value contains CR or LF (which would let a value inject headers).</exception>
+    /// <param name="value">The value as one logical line. It must not contain a line break or a NUL.</param>
+    /// <exception cref="ArgumentException">The name is not a valid field name, or the value contains CR or LF (which would let a value inject headers) or NUL.</exception>
     public void WriteHeader(string name, string value)
     {
         ArgumentNullException.ThrowIfNull(name);
@@ -253,6 +256,22 @@ public sealed class MimeWriter : IDisposable
 }
 
 /// <summary>Byte formatting shared by the writer and the entity tree.</summary>
+// What the text given for a header field is.
+internal enum HeaderValueForm
+{
+    // Text as a person wrote it: a reader of the field must get exactly this back.
+    Text,
+
+    // A value already in the form it has on the wire (it may hold encoded words); only non-ASCII text is encoded.
+    Wire,
+
+    // As Text, with non-ASCII characters left as UTF-8 (RFC 6532).
+    Utf8Text,
+
+    // As Wire, with non-ASCII characters left as UTF-8.
+    Utf8Wire,
+}
+
 internal static class MimeWriterSupport
 {
     public static byte[] FormatDelimiter(ReadOnlySpan<byte> boundary, bool close, bool leadingNewline, ReadOnlySpan<byte> newline)
@@ -293,12 +312,37 @@ internal static class MimeWriterSupport
         || name.Equals("MIME-Version", StringComparison.OrdinalIgnoreCase) || name.Equals("Return-Path", StringComparison.OrdinalIgnoreCase)
         || name.Equals("Received", StringComparison.OrdinalIgnoreCase);
 
-    // RFC 2047 §5(1): free text (Subject, Comments, Keywords, Content-Description, X- fields ...) carries non-ASCII text as encoded words.
-    private static string EncodeText(string name, string value) =>
-        IsStructured(name) || System.Text.Ascii.IsValid(value) ? value : Text.Rfc2047.Encode(value);
+    // Fields with their own syntax that are not in the list above: "=?" in them is part of an address, a URL or a tag value, so it
+    // is never turned into an encoded word.
+    private static bool HasOwnSyntax(string name) =>
+        name.StartsWith("List-", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("ARC-", StringComparison.OrdinalIgnoreCase)
+        || name.StartsWith("Autocrypt", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Author", StringComparison.OrdinalIgnoreCase) || name.Equals("Mail-Followup-To", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Original-From", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Disposition-Notification-To", StringComparison.OrdinalIgnoreCase) || name.Equals("Return-Receipt-To", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Errors-To", StringComparison.OrdinalIgnoreCase) || name.Equals("Apparently-To", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Delivered-To", StringComparison.OrdinalIgnoreCase) || name.Equals("DKIM-Signature", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("DomainKey-Signature", StringComparison.OrdinalIgnoreCase) || name.Equals("Authentication-Results", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("Received-SPF", StringComparison.OrdinalIgnoreCase) || name.Equals("Archived-At", StringComparison.OrdinalIgnoreCase);
+
+    // RFC 2047 §5(1): free text (Subject, Comments, Keywords, Content-Description, X- fields ...) carries non-ASCII text as encoded
+    // words. A value that already holds an encoded word was encoded by the caller and is written as it is; other text that holds
+    // "=?" is encoded.
+    private static string EncodeText(string name, string value, HeaderValueForm form)
+    {
+        if (IsStructured(name))
+        {
+            return value;
+        }
+
+        bool looksEncoded = form is HeaderValueForm.Text or HeaderValueForm.Utf8Text && value.Contains("=?", StringComparison.Ordinal) && !Text.Rfc2047.HoldsEncodedWord(value) && !HasOwnSyntax(name);
+        bool nonAscii = form is HeaderValueForm.Text or HeaderValueForm.Wire && !System.Text.Ascii.IsValid(value);
+        return looksEncoded || nonAscii ? Text.Rfc2047.Encode(value) : value;
+    }
 
     // RFC 5322 §2.2.3: fold only at whitespace, so the unfolded value is the value given.
-    public static byte[] FormatHeader(string name, string value, ReadOnlySpan<byte> newline, int foldWidth, bool encodeFreeText = true)
+    public static byte[] FormatHeader(string name, string value, ReadOnlySpan<byte> newline, int foldWidth, HeaderValueForm form = HeaderValueForm.Text)
     {
         if (name.Length == 0)
         {
@@ -318,7 +362,13 @@ internal static class MimeWriterSupport
             throw new ArgumentException("A header value cannot contain a line break; it would start a new header.", nameof(value));
         }
 
-        byte[] v = Encoding.UTF8.GetBytes(encodeFreeText ? EncodeText(name, value.Trim(' ', '\t')) : value.Trim(' ', '\t'));
+        if (value.Contains('\0', StringComparison.Ordinal))
+        {
+            // RFC 5322 §4: NUL is obsolete syntax and is never generated.
+            throw new ArgumentException("A header value cannot contain a NUL character.", nameof(value));
+        }
+
+        byte[] v = Encoding.UTF8.GetBytes(EncodeText(name, value.Trim(' ', '\t'), form));
         var w = new ArrayBufferWriter<byte>(name.Length + v.Length + 16);
         w.Write(Encoding.ASCII.GetBytes(name));
         w.Write(": "u8);

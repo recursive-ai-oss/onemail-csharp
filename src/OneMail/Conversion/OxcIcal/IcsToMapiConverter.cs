@@ -597,7 +597,9 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
                 return null;
             }
 
-            RecurrencePattern p = new() { WriterVersion = 0x3004, ReaderVersion = 0x3004, FirstDayOfWeek = r.WeekStart is { } w ? (uint)w : 0 };
+            // RFC 5545 3.3.10: a weekly rule with no WKST counts its weeks from Monday. Other patterns never use the field and keep 0.
+            DayOfWeek weekStart = r.WeekStart ?? (r.Frequency == Calendar.Ics.RecurrenceFrequency.Weekly ? DayOfWeek.Monday : DayOfWeek.Sunday);
+            RecurrencePattern p = new() { WriterVersion = 0x3004, ReaderVersion = 0x3004, FirstDayOfWeek = (uint)weekStart };
             int iv = Math.Max(1, r.Interval);
             bool plainDays = r.ByDay.Count > 0 && r.ByDay.All(d => d.Ordinal is null);
             switch (r.Frequency)

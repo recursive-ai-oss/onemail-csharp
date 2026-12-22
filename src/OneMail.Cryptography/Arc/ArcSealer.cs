@@ -79,7 +79,7 @@ public sealed class ArcSealer
     /// <summary>Creates a sealer.</summary>
     /// <param name="key">The private key.</param>
     /// <param name="options">The sealing settings.</param>
-    /// <exception cref="ArgumentException">The domain or selector is not an ASCII DNS name.</exception>
+    /// <exception cref="ArgumentException">The domain or selector is not an ASCII DNS name, or a header name to sign cannot be written in <c>h=</c>.</exception>
     public ArcSealer(DkimSigningKey key, ArcSealerOptions options)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -89,6 +89,11 @@ public sealed class ArcSealer
         if (!SignatureEngine.IsDomainName(options.Domain) || !SignatureEngine.IsDomainName(options.Selector))
         {
             throw new ArgumentException("Domain and Selector must be ASCII DNS names.", nameof(options));
+        }
+
+        if (options.HeadersToSign is { } listed && listed.Any(static n => n.Length == 0 || n.Any(static c => c is ':' or ';' or '=' || c <= 32 || c > 126)))
+        {
+            throw new ArgumentException("A header name to sign has characters that cannot be written in h=.", nameof(options));
         }
     }
 
@@ -105,7 +110,7 @@ public sealed class ArcSealer
     public async Task<ArcSealResult> SealAsync(ReadOnlyMemory<byte> message, string authenticationResults, ArcChainStatus? chainStatus = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(authenticationResults);
-        if (authenticationResults.Any(c => c is '\r' or '\n' || c > 126))
+        if (authenticationResults.Any(c => c is '\r' or '\n' or '\0' || c > 126))
         {
             throw new ArgumentException("The results text must be one line of ASCII.", nameof(authenticationResults));
         }
@@ -304,13 +309,22 @@ public sealed class ArcSealer
 public static class AuthenticationResultsFormatter
 {
     /// <summary>Renders <c>authserv-id; dkim=pass header.d=...; arc=pass ...</c>.</summary>
-    /// <param name="authservId">The identifier of the server that did the checking, usually its host name.</param>
+    /// <param name="authservId">
+    /// The identifier of the server that did the checking, usually its host name: a token (RFC 8601 §2.2; letters outside ASCII are allowed,
+    /// RFC 8616) or a quoted string without <c>;</c>, quotes or backslashes inside, optionally followed by a space and the version number.
+    /// </param>
     /// <param name="dkim">The DKIM results; with none, <c>dkim=none</c> is written.</param>
     /// <param name="arc">The ARC result, or null to leave ARC out.</param>
     /// <returns>The header value, on one line.</returns>
+    /// <exception cref="ArgumentException">The identifier is not of the form above, so it could change what the field reports.</exception>
     public static string Format(string authservId, IEnumerable<DkimSignatureResult>? dkim, ArcVerificationResult? arc = null)
     {
         ArgumentNullException.ThrowIfNull(authservId);
+        if (!IsAuthservId(authservId))
+        {
+            throw new ArgumentException("An authentication service identifier is one word (usually a host name), optionally followed by a version.", nameof(authservId));
+        }
+
         var sb = new StringBuilder(authservId);
         bool any = false;
         foreach (DkimSignatureResult r in dkim ?? [])
@@ -330,5 +344,35 @@ public static class AuthenticationResultsFormatter
         }
 
         return sb.ToString();
+    }
+
+    // RFC 8601 §2.2: authserv-id [ CFWS authres-version ], where authserv-id is a MIME value (token or quoted-string).
+    private static bool IsAuthservId(string s)
+    {
+        int end;
+        if (s.StartsWith('"'))
+        {
+            end = s.IndexOf('"', 1) + 1;
+            if (end < 3 || s.AsSpan(1, end - 2).ContainsAny(';', '\\') || s.AsSpan(1, end - 2).ToArray().Any(char.IsControl))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            end = 0;
+            while (end < s.Length && !char.IsControl(s[end]) && !char.IsWhiteSpace(s[end]) && !"()<>@,;:\\\"/[]?=".Contains(s[end], StringComparison.Ordinal))
+            {
+                end++;
+            }
+
+            if (end == 0)
+            {
+                return false;
+            }
+        }
+
+        ReadOnlySpan<char> version = s.AsSpan(end);
+        return version.IsEmpty || (version.Length > 1 && version[0] == ' ' && !version[1..].ContainsAnyExceptInRange('0', '9'));
     }
 }

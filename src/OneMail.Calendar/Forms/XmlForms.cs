@@ -501,7 +501,37 @@ public static class XmlForms
         internal string Name = string.Empty;
         internal string Ns = string.Empty;
         internal string? GroupName;
-        internal string Text = string.Empty;
+        private string _text = string.Empty;
+        private System.Text.StringBuilder? _more; // the text arrives in pieces around comments and CDATA sections
+
+        internal string Text
+        {
+            get
+            {
+                if (_more is not null)
+                {
+                    _text = _more.ToString();
+                    _more = null;
+                }
+
+                return _text;
+            }
+        }
+
+        internal int TextLength => _more?.Length ?? _text.Length;
+
+        internal void AppendText(string piece)
+        {
+            if (_text.Length == 0 && _more is null)
+            {
+                _text = piece;
+            }
+            else
+            {
+                (_more ??= new System.Text.StringBuilder(_text)).Append(piece);
+            }
+        }
+
         internal bool Foreign;
         internal string Outer = string.Empty;
         internal int Line;
@@ -658,12 +688,12 @@ public static class XmlForms
                         if (stack.Count > 0)
                         {
                             XEl top = stack.Peek();
-                            if (top.Text.Length + r.Value.Length > limits.MaxStringChars)
+                            if (top.TextLength + r.Value.Length > limits.MaxStringChars)
                             {
                                 throw new LimitException(FormDefectKind.StringTooLong);
                             }
 
-                            top.Text += r.Value;
+                            top.AppendText(r.Value);
                         }
 
                         break;
@@ -955,15 +985,16 @@ public static class XmlForms
     private static FormValue MapRecur(XEl ve)
     {
         FormValue obj = FormValue.Obj();
+        Dictionary<string, int> positions = new(StringComparer.Ordinal);
         foreach (XEl k in ve.Kids)
         {
             string key = FormText.Lower(k.Name);
             bool numeric = key is "count" or "interval" or "bysecond" or "byminute" or "byhour" or "bymonthday" or "byyearday" or "byweekno" or "bymonth" or "bysetpos";
             string? n = numeric ? FormText.NormalizeNumber(k.Text, true) : null;
             FormValue v = n is null ? FormValue.Str(k.Text) : FormValue.Num(n);
-            int i = obj.Members.FindIndex(m => m.Key == key);
-            if (i < 0)
+            if (!positions.TryGetValue(key, out int i))
             {
+                positions[key] = obj.Members.Count;
                 obj.Members.Add(new KeyValuePair<string, FormValue>(key, v));
             }
             else

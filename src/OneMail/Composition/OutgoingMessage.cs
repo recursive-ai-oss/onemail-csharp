@@ -9,7 +9,8 @@ namespace RecursiveAI.OneMail.Composition;
 /// <summary>A file attached to an <see cref="OutgoingMessage"/>.</summary>
 /// <param name="FileName">The name shown to the recipient; non-ASCII names are written as RFC 2231 extended parameters.</param>
 /// <param name="Content">The file's bytes.</param>
-/// <param name="MediaType">The media type; <c>application/octet-stream</c> when null.</param>
+/// <param name="MediaType">The media type, optionally with parameters; <c>application/octet-stream</c> when null, empty or not a type. Its own
+/// <c>name</c>/<c>filename</c>, comments and malformed parameters are left out, since <paramref name="FileName"/> is written as the name.</param>
 public sealed record OutgoingAttachment(string FileName, ReadOnlyMemory<byte> Content, string? MediaType = null);
 
 /// <summary>
@@ -49,10 +50,10 @@ public sealed class OutgoingMessage
     /// <summary>The <c>Date</c> header. Null: the current time, with the local offset.</summary>
     public DateTimeOffset? Date { get; init; }
 
-    /// <summary>The <c>Message-ID</c> without angle brackets. Null: a random one at the sender's domain. Empty string: none.</summary>
+    /// <summary>The <c>Message-ID</c> without angle brackets. Null: a random one at the sender's domain. Empty or blank: none. White space and one pair of angle brackets around it are taken off.</summary>
     public string? MessageId { get; init; }
 
-    /// <summary>Extra header fields, written after the standard ones. Values must be ASCII (or already RFC 2047 encoded, or UTF-8 with <see cref="Utf8Headers"/>) and contain no line breaks.</summary>
+    /// <summary>Extra header fields, written after the standard ones. Values must be ASCII (or already RFC 2047 encoded, or UTF-8 with <see cref="Utf8Headers"/>) and contain no line breaks or NUL characters.</summary>
     public IReadOnlyList<KeyValuePair<string, string>> Headers { get; init; } = [];
 
     /// <summary>
@@ -64,7 +65,8 @@ public sealed class OutgoingMessage
 
     /// <summary>Builds the MIME tree.</summary>
     /// <returns>The top-level entity, ready to write or send.</returns>
-    /// <exception cref="ArgumentException">An address is not parseable, a header holds a line break, or there is no recipient.</exception>
+    /// <exception cref="ArgumentException">An address is not parseable, a header holds a line break or a NUL character, the message ID or an
+    /// attachment's media type is malformed, or there is no recipient.</exception>
     public MimeEntity ToEntity()
     {
         MimeEntity body;
@@ -89,8 +91,9 @@ public sealed class OutgoingMessage
             mixed.Add(body);
             foreach (OutgoingAttachment a in Attachments)
             {
-                var part = new MimePart(a.MediaType ?? "application/octet-stream");
-                part.Headers.Set("Content-Type", (a.MediaType ?? "application/octet-stream") + HeaderText.Parameter("name", a.FileName, Utf8Headers));
+                string mediaType = FieldSyntax.AttachmentMediaType(a.MediaType);
+                var part = new MimePart(mediaType);
+                part.Headers.Set("Content-Type", mediaType + HeaderText.Parameter("name", a.FileName, Utf8Headers));
                 part.Headers.Add("Content-Disposition", "attachment" + HeaderText.Parameter("filename", a.FileName, Utf8Headers));
                 part.SetDecodedContent(a.Content.Span);
                 mixed.Add(part);
@@ -113,11 +116,12 @@ public sealed class OutgoingMessage
         }
 
         if (ReplyTo is not null) { headers.Add(("Reply-To", Format(ReplyTo, Utf8Headers))); }
-        if (!string.IsNullOrEmpty(Subject)) { headers.Add(("Subject", Clean(HeaderText.Unstructured(Subject, Utf8Headers)))); }
+        if (!string.IsNullOrEmpty(Subject)) { headers.Add(("Subject", Clean(HeaderText.Unstructured(RefuseNul(Subject), Utf8Headers)))); }
         headers.Add(("Date", MessageComposer.FormatDate(Date ?? DateTimeOffset.Now)));
-        if (MessageId != string.Empty)
+        string? id = MessageId is null ? NewMessageId() : FieldSyntax.BareId(MessageId, nameof(MessageId));
+        if (id.Length > 0)
         {
-            headers.Add(("Message-ID", "<" + (MessageId ?? NewMessageId()) + ">"));
+            headers.Add(("Message-ID", "<" + id + ">"));
         }
 
         headers.Add(("MIME-Version", "1.0"));
@@ -129,7 +133,7 @@ public sealed class OutgoingMessage
         int at = 0;
         foreach ((string name, string value) in headers)
         {
-            top.Headers.Insert(at++, HeaderText.Header(name, value, Utf8Headers));
+            top.Headers.Insert(at++, HeaderText.Header(name, value, Utf8Headers, wire: true));
         }
 
         return top;
@@ -141,7 +145,8 @@ public sealed class OutgoingMessage
         List<MimeAddress> parsed = AddressParser.Parse(Encoding.UTF8.GetBytes(From));
         if (AddressParser.Flatten(parsed).FirstOrDefault() is { } m && m.Address.LastIndexOf('@') is > 0 and int at)
         {
-            domain = m.Address[(at + 1)..];
+            string parsedDomain = m.Address[(at + 1)..];
+            domain = FieldSyntax.IsMessageId(parsedDomain) ? parsedDomain : domain;
         }
 
         return Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12)) + "@" + domain;
@@ -152,6 +157,16 @@ public sealed class OutgoingMessage
         if (value.AsSpan().IndexOfAny('\r', '\n') >= 0)
         {
             throw new ArgumentException("A header value cannot contain a line break.");
+        }
+
+        return RefuseNul(value);
+    }
+
+    private static string RefuseNul(string value)
+    {
+        if (value.Contains('\0', StringComparison.Ordinal))
+        {
+            throw new ArgumentException("A header value cannot contain a NUL character.");
         }
 
         return value;
@@ -167,7 +182,9 @@ public sealed class OutgoingMessage
             throw new ArgumentException("Not an address: " + address);
         }
 
-        return string.Join(", ", boxes.Select(b => HeaderText.Mailbox(b.Name, b.Address, utf8)));
+        // The names come back decoded, so whether the caller passed encoded words is read off the address as given.
+        bool encoded = OneMail.Text.Rfc2047.HoldsEncodedWord(address);
+        return string.Join(", ", boxes.Select(b => HeaderText.Mailbox(b.Name, b.Address, utf8, encoded)));
     }
 
     private static MimePart TextPart(string type, string text)

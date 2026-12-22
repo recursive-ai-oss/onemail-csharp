@@ -134,8 +134,21 @@ internal sealed class MsgPlanner
 
         PlanMessage(message, string.Empty, depth: 0);
         WriteNameMap();
+        CheckStorageDepth();
         _plan.NamedProperties = _names.Count;
         return _plan;
+    }
+
+    // A file nested deeper than the reader opens must not be written.
+    private void CheckStorageDepth()
+    {
+        foreach (MsgPart part in _plan.Parts)
+        {
+            if (part.Path.AsSpan().Trim('/').Count('/') >= MsgFile.MaxStorageDepth)
+            {
+                Fail(MsgWriteDefectKind.EmbeddingTooDeep, part.Path, $"storages are nested deeper than {MsgFile.MaxStorageDepth} levels, the most a message file is read with");
+            }
+        }
     }
 
     private static void ScanStrings(MapiObject o, ref bool narrow, ref bool wide, int depth)

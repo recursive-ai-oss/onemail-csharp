@@ -751,10 +751,21 @@ public sealed class DispositionNotification
     /// <param name="originalMessageId">The <c>Message-ID</c> of the message, with its angle brackets; null to omit.</param>
     /// <param name="disposition">What happened.</param>
     /// <returns>The notification.</returns>
+    /// <exception cref="ArgumentException">A value holds a line break, or a mode, type or modifier of the disposition holds one of the delimiters
+    /// <c>/</c>, <c>;</c> or <c>,</c> or a control character.</exception>
     public static DispositionNotification Create(string? reportingUa, string finalRecipient, string? originalMessageId, MdnDisposition disposition)
     {
         ArgumentNullException.ThrowIfNull(finalRecipient);
         ArgumentNullException.ThrowIfNull(disposition);
+        // RFC 8098 §3.2.6: "/", ";" and "," separate these, so one inside a word would change what the field reports.
+        foreach (string word in disposition.Modifiers.Prepend(disposition.TypeText).Prepend(disposition.SendingMode).Prepend(disposition.ActionMode))
+        {
+            if (word.Any(static c => c is '/' or ';' or ',' || char.IsControl(c)))
+            {
+                throw new ArgumentException("A disposition mode, type or modifier cannot contain delimiters or controls.", nameof(disposition));
+            }
+        }
+
         var b = new ReportFieldBlock();
         if (reportingUa is not null)
         {

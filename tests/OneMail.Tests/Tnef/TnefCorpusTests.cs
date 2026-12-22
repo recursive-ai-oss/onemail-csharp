@@ -42,7 +42,8 @@ public class TnefCorpusTests
             Assert.True(diffs.Count == 0, Path.GetFileName(path) + ": " + string.Join("; ", diffs.Take(3)));
             if (Path.GetFileName(path) == "oom.tnef")
             {
-                Assert.Contains(first.TnefDefects, x => x.Kind == TnefDefectKind.LimitReached);
+                // It promises hundreds of millions of values and holds none of them.
+                Assert.Contains(first.TnefDefects, x => x.Kind is TnefDefectKind.PropertyListTruncated);
             }
 
             n++;

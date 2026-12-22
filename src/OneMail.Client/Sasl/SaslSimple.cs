@@ -143,6 +143,12 @@ public sealed class SaslOAuthBearer : SaslMechanism
     public SaslOAuthBearer(string userName, string accessToken, string? host = null, int? port = null)
     {
         CheckToken(userName, accessToken);
+        // A 0x01 would end the host pair and start another, such as a second auth.
+        if (host is not null && host.Any(char.IsControl))
+        {
+            throw new ArgumentException("The host must not contain control characters.", nameof(host));
+        }
+
         // RFC 7628 §3.1: gs2-header = "n,a=" authzid ",", where "=" and "," in the authzid become "=3D" and "=2C".
         var sb = new StringBuilder("n,a=").Append(userName.Replace("=", "=3D", StringComparison.Ordinal).Replace(",", "=2C", StringComparison.Ordinal)).Append(',').Append('\u0001');
         if (host is not null) { sb.Append("host=").Append(host).Append('\u0001'); }

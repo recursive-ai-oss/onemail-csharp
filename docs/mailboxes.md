@@ -119,7 +119,7 @@ never listed; names starting with `.` inside `cur` and `new` are ignored.
 
 ## EMLX and Apple Mail bundles
 
-An `.emlx` file is a decimal byte count and a line feed, that many bytes of message, and (usually) an XML property list.
+An `.emlx` file is a decimal byte count (Apple Mail pads it with spaces) and a line feed, that many bytes of message, and (usually) an XML property list.
 `EmlxReader.Read` returns the three ranges; a bad count line gives no message and the whole file as trailer (`BadByteCount`), a count
 past the end of the file is cut there (`TruncatedMessage`). The property list gives the flag word, dates, remote id and conversation id
 (S12); `Plist.TryParse` reads XML property lists only, ignores DTDs (nothing is fetched or expanded), and is bounded (1 MiB,
@@ -129,7 +129,7 @@ past the end of the file is cut there (`TruncatedMessage`). The property list gi
 `AppleMailBundle` finds `Messages` directories at any depth up to eight below the bundle (older layouts hold `Messages` directly, newer
 ones nest it under `<GUID>/Data/…`) and lists their `.emlx` files by number. `EmlxWriter.Write` writes a message with a new property
 list; `WriteFrom` rewrites a file from its parts (canonical count line, message, original trailer bytes), so a file with a canonical
-count line is reproduced exactly.
+count line is reproduced exactly. The canonical line is the digits without padding, which every reader of the format accepts.
 
 ## Outlook Express (DBX)
 

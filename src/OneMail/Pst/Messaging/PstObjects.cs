@@ -57,13 +57,14 @@ public sealed class PstFolder : MapiObject
     {
         get
         {
-            if (ParentFolder is null)
+            var names = new List<string>();
+            for (PstFolder f = this; f.ParentFolder is not null; f = f.ParentFolder)
             {
-                return string.Empty;
+                names.Add(f.Name ?? string.Empty);
             }
 
-            string parent = ParentFolder.Path;
-            return parent.Length == 0 ? Name ?? string.Empty : parent + "/" + (Name ?? string.Empty);
+            names.Reverse();
+            return PstFolderPath.Join(names);
         }
     }
 
@@ -106,9 +107,8 @@ public sealed class PstFolder : MapiObject
             yield break;
         }
 
-        foreach (uint id in PstFolderLoader.RowIds(_ctx, this, TableNid(NidType.HierarchyTable), "hierarchy of " + Nid, cancellationToken))
+        foreach (Nid child in ChildIds(TableNid(NidType.HierarchyTable), "hierarchy of " + Nid, NidType.NormalFolder, cancellationToken))
         {
-            var child = new Nid(id);
             if (IsSelfOrAncestor(child))
             {
                 _ctx.Report(this, MapiDefectKind.FolderLoop, "folder " + Nid, 0, $"the hierarchy table lists {child}, which is this folder or one of its ancestors; it is skipped");
@@ -137,24 +137,80 @@ public sealed class PstFolder : MapiObject
     /// <summary>Lists the NIDs of the folder's messages without opening them.</summary>
     /// <param name="set">Which messages. A search folder has one result table; <see cref="PstMessageSet.Associated"/> adds nothing there.</param>
     /// <param name="cancellationToken">Cancels the enumeration.</param>
-    /// <returns>The NIDs in table order.</returns>
+    /// <returns>The NIDs in table order. A row that names no node may be answered, last, by a node of the folder that no row lists (docs/ambiguities.md P3).</returns>
     public IEnumerable<Nid> EnumerateMessageIds(PstMessageSet set = PstMessageSet.Normal, CancellationToken cancellationToken = default)
     {
         if ((set & PstMessageSet.Normal) != 0)
         {
-            Nid table = TableNid(IsSearchFolder ? NidType.SearchContentsTable : NidType.ContentsTable);
-            foreach (uint id in PstFolderLoader.RowIds(_ctx, this, table, "contents of " + Nid, cancellationToken))
+            // A search folder's rows are links to other folders' messages, so no node can stand in for one.
+            if (IsSearchFolder)
             {
-                yield return new Nid(id);
+                foreach (uint id in PstFolderLoader.RowIds(_ctx, this, TableNid(NidType.SearchContentsTable), "contents of " + Nid, cancellationToken))
+                {
+                    yield return new Nid(id);
+                }
+            }
+            else
+            {
+                foreach (Nid id in ChildIds(TableNid(NidType.ContentsTable), "contents of " + Nid, NidType.NormalMessage, cancellationToken))
+                {
+                    yield return id;
+                }
             }
         }
 
         if ((set & PstMessageSet.Associated) != 0 && !IsSearchFolder)
         {
-            foreach (uint id in PstFolderLoader.RowIds(_ctx, this, TableNid(NidType.AssocContentsTable), "associated contents of " + Nid, cancellationToken))
+            foreach (Nid id in ChildIds(TableNid(NidType.AssocContentsTable), "associated contents of " + Nid, NidType.AssocMessage, cancellationToken))
             {
-                yield return new Nid(id);
+                yield return id;
             }
+        }
+    }
+
+    // The children a hierarchy or contents table lists, in table order. A row's identifier is the child's NID (MS-PST 2.4.4), and the child's node
+    // names its folder. When a row names no node, the nodes decide (docs/ambiguities.md P3): the children of this folder that no row lists stand in
+    // for such rows and come last, provided there are no more of them than of those rows. With more, which node a row meant cannot be told, and the
+    // rows are left as missing.
+    private IEnumerable<Nid> ChildIds(Nid table, string location, NidType type, CancellationToken cancellationToken)
+    {
+        List<Nid>? missing = null;
+        foreach (uint id in PstFolderLoader.RowIds(_ctx, this, table, location, cancellationToken))
+        {
+            var child = new Nid(id);
+            if (!_ctx.NodesDecide || _ctx.File.Nodes.TryGet(child, out _))
+            {
+                yield return child;
+            }
+            else
+            {
+                (missing ??= []).Add(child);
+            }
+        }
+
+        if (missing is null)
+        {
+            yield break;
+        }
+
+        bool searchRows = type == NidType.NormalFolder && missing.Exists(static m => m.Type == NidType.SearchFolder);
+        List<Nid> unlisted = [.. _ctx.ChildNodes(Nid).Where(c => (c.Type == type || (searchRows && c.Type == NidType.SearchFolder)) && !IsSelfOrAncestor(c))];
+        if (unlisted.Count > 0)
+        {
+            var listed = new HashSet<uint>(PstFolderLoader.RowIds(_ctx, this, table, location, cancellationToken, report: false));
+            unlisted.RemoveAll(c => listed.Contains(c.Value));
+        }
+
+        int stand = unlisted.Count <= missing.Count ? unlisted.Count : 0;
+        for (int i = 0; i < stand; i++)
+        {
+            _ctx.Report(this, MapiDefectKind.RowIdMismatch, location, 0, $"a row names a node that does not exist; {unlisted[i]}, a node of this folder that no row lists, is read instead");
+            yield return unlisted[i];
+        }
+
+        for (int i = stand; i < missing.Count; i++)
+        {
+            yield return missing[i];
         }
     }
 
@@ -341,6 +397,7 @@ public sealed class PstMessage : MapiMessage
 
             string loc = _location + " attachments";
             var nids = new List<Nid>();
+            bool fromTable = false;
             if (subs.TryGet(new Nid(NidAttachmentTable), out SubnodeEntry tableEntry))
             {
                 if (HeapNode.TryOpen(_ctx.File, tableEntry, out HeapNode? th, out IReadOnlyList<LtpDefect> why, _ctx.Ltp) && th is not null)
@@ -361,6 +418,7 @@ public sealed class PstMessage : MapiMessage
                                     }
                                 }
 
+                                fromTable = true;
                                 if (rows > nids.Count && nids.Count >= _ctx.Options.MaxAttachments)
                                 {
                                     _ctx.Report(this, MapiDefectKind.LimitReached, loc, 0, $"more than {_ctx.Options.MaxAttachments} attachments; the rest are not read");
@@ -394,11 +452,10 @@ public sealed class PstMessage : MapiMessage
                 }
             }
 
-            foreach (Nid nid in nids)
+            foreach (Nid nid in fromTable ? MatchRows(nids, subs, loc) : nids)
             {
                 if (!subs.TryGet(nid, out SubnodeEntry e))
                 {
-                    _ctx.Report(this, MapiDefectKind.NodeMissing, loc, 0, $"the attachment table lists {nid}, which is not a subnode of the message");
                     continue;
                 }
 
@@ -411,6 +468,68 @@ public sealed class PstMessage : MapiMessage
         }
 
         return list;
+    }
+
+    // The attachments the table's rows stand for. The subnodes decide (docs/ambiguities.md P3): a row that names no subnode, or one a row before it
+    // has named, takes the next attachment subnode no row names, and subnodes left over after the rows are attachments too.
+    private List<Nid> MatchRows(List<Nid> rows, SubnodeTree subs, string loc)
+    {
+        var subnodes = new List<Nid>();
+        CollectAttachmentSubnodes(subs, subnodes);
+        var claimed = new HashSet<uint>();
+        var named = new bool[rows.Count];
+        for (int i = 0; i < rows.Count; i++)
+        {
+            // A writer may not give attachments the attachment node type, so a row may name any subnode that is not a table or a value.
+            named[i] = rows[i].Value is not (NidAttachmentTable or NidRecipientTable) && rows[i].Type != NidType.Ltp
+                && subs.TryGet(rows[i], out _) && claimed.Add(rows[i].Value);
+        }
+
+        var result = new List<Nid>(rows.Count);
+        int next = 0;
+        bool TakeUnnamed(out Nid nid)
+        {
+            while (next < subnodes.Count)
+            {
+                nid = subnodes[next++];
+                if (claimed.Add(nid.Value))
+                {
+                    return true;
+                }
+            }
+
+            nid = default;
+            return false;
+        }
+
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (named[i])
+            {
+                result.Add(rows[i]);
+            }
+            else if (TakeUnnamed(out Nid other))
+            {
+                _ctx.Report(this, MapiDefectKind.RowIdMismatch, loc, 0, $"an attachment table row names {rows[i]}; the attachment subnode {other} is read for it");
+                result.Add(other);
+            }
+            else if (claimed.Contains(rows[i].Value))
+            {
+                _ctx.Report(this, MapiDefectKind.RowIdMismatch, loc, 0, $"the attachment table names {rows[i]} twice; it is read once");
+            }
+            else
+            {
+                _ctx.Report(this, MapiDefectKind.NodeMissing, loc, 0, $"the attachment table lists {rows[i]}, which is not a subnode of the message");
+            }
+        }
+
+        while (result.Count < _ctx.Options.MaxAttachments && TakeUnnamed(out Nid extra))
+        {
+            _ctx.Report(this, MapiDefectKind.RowIdMismatch, loc, 0, $"the attachment subnode {extra} has no row in the attachment table; it is read as an attachment");
+            result.Add(extra);
+        }
+
+        return result;
     }
 
     private void CollectAttachmentSubnodes(SubnodeTree subs, List<Nid> into)
@@ -521,7 +640,17 @@ public sealed class PstAttachment : MapiAttachment
                 }
                 else if (!subs.TryGet(new Nid(nid), out e))
                 {
-                    why = $"subnode {new Nid(nid)} is not among the attachment's {subs.Entries.Count} subnodes";
+                    // The subnodes decide: the message an attachment holds can be only its one message subnode.
+                    SubnodeEntry[] messages = [.. subs.Entries.Where(static s => s.Nid.Type == NidType.NormalMessage).Take(2)];
+                    if (declared && messages.Length == 1)
+                    {
+                        e = messages[0];
+                        _ctx.Report(this, MapiDefectKind.RowIdMismatch, _location, 0, $"the object property names {new Nid(nid)}, which is not a subnode; the message subnode {e.Nid} is used");
+                    }
+                    else
+                    {
+                        why = $"subnode {new Nid(nid)} is not among the attachment's {subs.Entries.Count} subnodes";
+                    }
                 }
             }
 
@@ -562,5 +691,20 @@ public sealed class PstAttachment : MapiAttachment
             h.Dispose();
             return sig;
         }
+    }
+}
+
+/// <summary>Joins folder names, the outermost first. Nothing is put before a name while the path is still empty.</summary>
+internal static class PstFolderPath
+{
+    public static string Join(List<string> names)
+    {
+        int first = 0;
+        while (first < names.Count && names[first].Length == 0)
+        {
+            first++;
+        }
+
+        return string.Join('/', names.GetRange(first, names.Count - first));
     }
 }

@@ -25,8 +25,8 @@
   <ItemGroup>
     <Compile Include="*.cs" />
     <!-- Everything under tests/OneMail.Tests except the packages the browser does not host: protocols, crypto, rendering,
-         and the command-line tool. -->
-    <Compile Include="../OneMail.Tests/**/*.cs" Exclude="../OneMail.Tests/Client/**;../OneMail.Tests/Cryptography/**;../OneMail.Tests/Render/**;../OneMail.Tests/Cli/**;../OneMail.Tests/PackageLayoutTests.cs;../OneMail.Tests/obj/**" />
+         and the command-line tool. The files named one by one use those packages too. -->
+    <Compile Include="../OneMail.Tests/**/*.cs" Exclude="../OneMail.Tests/Client/**;../OneMail.Tests/Cryptography/**;../OneMail.Tests/Render/**;../OneMail.Tests/Cli/**;../OneMail.Tests/PackageLayoutTests.cs;../OneMail.Tests/StructuredFieldTextTests.cs;../OneMail.Tests/Rtf/RtfLinkTests.cs;../OneMail.Tests/obj/**" />
   </ItemGroup>
 
   <ItemGroup>

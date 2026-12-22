@@ -55,11 +55,14 @@ internal static class MsgObjectReader
         // ---- the property stream and its header (MS-OXMSG 2.4)
         int headerSize = HeaderSize(kind);
         byte[] ps = [];
+        long psSize = 0;
+        int maxProperties = Math.Max(0, opt.MaxProperties);
         string psPath = Where(PropertyStreamName);
         if (index.TryGetValue(PropertyStreamName, out int psIndex) && kids[psIndex].ObjectType == CfbObjectType.Stream)
         {
             claimed[psIndex] = true;
-            ps = c.ReadAll(kids[psIndex], psPath, headerSize + (16L * opt.MaxProperties)) ?? [];
+            ps = c.ReadPrefix(kids[psIndex], psPath, headerSize + (16L * maxProperties));
+            psSize = ps.Length == 0 ? 0 : kids[psIndex].Size;
         }
         else
         {
@@ -72,18 +75,19 @@ internal static class MsgObjectReader
             c.Report(target, MapiDefectKind.PropertyStreamTruncated, psPath, ps.Length, $"{ps.Length} bytes is shorter than the {headerSize}-byte header");
         }
 
-        int dataLength = Math.Max(0, ps.Length - headerSize);
-        int count = dataLength / 16;
+        long dataLength = Math.Max(0, psSize - headerSize);
+        long entries = dataLength / 16;
         if (dataLength % 16 != 0)
         {
-            c.Report(target, MapiDefectKind.PropertyStreamTruncated, psPath, headerSize + (count * 16L), $"{dataLength % 16} bytes after the last whole 16-byte entry are ignored");
+            c.Report(target, MapiDefectKind.PropertyStreamTruncated, psPath, headerSize + (entries * 16), $"{dataLength % 16} bytes after the last whole 16-byte entry are ignored");
         }
 
-        if (count > opt.MaxProperties)
+        if (entries > maxProperties)
         {
-            c.Report(target, MapiDefectKind.LimitReached, psPath, headerSize, $"{count} entries; only the first {opt.MaxProperties} are read");
-            count = opt.MaxProperties;
+            c.Report(target, MapiDefectKind.LimitReached, psPath, headerSize, $"{entries} entries; only the first {maxProperties} are read");
         }
+
+        int count = (int)Math.Min(Math.Min(entries, maxProperties), Math.Max(0, ps.Length - headerSize) / 16);
 
         // ---- the entries
         var metas = new List<MsgEntryMeta>(count);
@@ -268,6 +272,7 @@ internal static class MsgObjectReader
         var recipients = result.Recipients;
         var attachments = result.Attachments;
         bool isMessage = kind is MsgObjectKind.Message or MsgObjectKind.EmbeddedMessage;
+        bool orphanLimitReported = false;
         for (int k = 0; k < kids.Count; k++)
         {
             if (claimed[k])
@@ -327,6 +332,18 @@ internal static class MsgObjectReader
                 && uint.TryParse(kidName.AsSpan(ValuePrefix.Length), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out uint orphanTag))
             {
                 // A value stream whose property has no entry. The data is there, so it is read as a property; there is no entry to keep flags from.
+                if (target.Properties.Count >= maxProperties)
+                {
+                    // A property cut by the limit leaves its value stream here; reading it would undo the limit.
+                    if (entries <= maxProperties && !orphanLimitReported)
+                    {
+                        orphanLimitReported = true;
+                        c.Report(target, MapiDefectKind.LimitReached, Where(kidName), 0, $"the object has {maxProperties} properties; value streams without an entry are not read");
+                    }
+
+                    continue;
+                }
+
                 var otag = new MapiTag(orphanTag);
                 MapiNamedProperty? oname = otag.IsNamed ? map.Get(otag.Id) : null;
                 c.Report(target, MapiDefectKind.AmbiguousOrphanValueStream, Where(kidName), 0, $"stream for property {otag} has no entry in the property stream; it is read as a property");
@@ -460,10 +477,16 @@ internal static class MsgObjectReader
             c.Report(target, MapiDefectKind.ValueSizeMismatch, psPath, entryOffset, $"{tag}: the entry says {entrySize} bytes but the length stream holds {lengthStream.Size}");
         }
 
-        byte[] lengths = c.ReadAll(lengthStream, lengthPath, (long)opt.MaxMultiValueCount * unit) ?? [];
-        if (lengths.Length % unit != 0)
+        int maxValues = Math.Max(0, opt.MaxMultiValueCount);
+        byte[] lengths = c.ReadPrefix(lengthStream, lengthPath, (long)maxValues * unit);
+        if (lengthStream.Size % unit != 0)
         {
-            c.Report(target, MapiDefectKind.MultiValueLengthMismatch, lengthPath, lengths.Length - (lengths.Length % unit), $"{tag}: the length stream is not a whole number of {unit}-byte entries");
+            c.Report(target, MapiDefectKind.MultiValueLengthMismatch, lengthPath, lengthStream.Size - (lengthStream.Size % unit), $"{tag}: the length stream is not a whole number of {unit}-byte entries");
+        }
+
+        if (lengthStream.Size / unit > maxValues)
+        {
+            c.Report(target, MapiDefectKind.LimitReached, lengthPath, (long)maxValues * unit, $"{tag} has {lengthStream.Size / unit} values; only the first {maxValues} are read");
         }
 
         int n = lengths.Length / unit;

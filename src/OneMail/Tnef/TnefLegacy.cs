@@ -356,7 +356,8 @@ internal static class MessageLegacy
 
             if (Missing(entryId))
             {
-                AddBinary(entryId, OneOffEntryId(name, addrType, address));
+                // A sender taken from TNEF is one TNEF reaches, so the send-as-MIME flag stays clear.
+                AddBinary(entryId, OneOffEntryId.Build(name, addrType, address, flags: 0));
             }
         }
 
@@ -432,22 +433,6 @@ internal static class MessageLegacy
         {
             int n = s.IndexOf((byte)0);
             return _enc.GetString(n < 0 ? s : s[..n]);
-        }
-
-        // MS-OXCDATA 2.2.5.1: a one-off entry ID is four flag bytes, the provider UID, a version, option flags (bit 15: strings are Unicode) and three strings.
-        private static byte[] OneOffEntryId(string name, string type, string address)
-        {
-            using var ms = new MemoryStream();
-            ms.Write(new byte[4]);
-            ms.Write([0x81, 0x2B, 0x1F, 0xA4, 0xBE, 0xA3, 0x10, 0x19, 0x9D, 0x6E, 0x00, 0xDD, 0x01, 0x0F, 0x54, 0x02]);
-            ms.Write([0x00, 0x00, 0x00, 0x80]);
-            foreach (string s in new[] { name, type, address })
-            {
-                ms.Write(Encoding.Unicode.GetBytes(s));
-                ms.Write([0, 0]);
-            }
-
-            return ms.ToArray();
         }
     }
 }

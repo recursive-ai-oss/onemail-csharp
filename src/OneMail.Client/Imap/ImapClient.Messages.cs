@@ -68,9 +68,14 @@ public sealed partial class ImapClient
                     yield break;
                 }
 
-                if (r.Kind == ImapResponseKind.Untagged && r.Is("FETCH") && r.TryGetFetch(out ImapFetchData d))
+                if (r.Kind == ImapResponseKind.Untagged && r.Is("FETCH"))
                 {
-                    yield return new ImapMessage(d, Sections(d));
+                    if (!r.TryGetFetch(out ImapFetchData d))
+                    {
+                        throw new MailProtocolViolationException("A FETCH response could not be read.");
+                    }
+
+                    yield return new ImapMessage(d, Sections(r, d));
                 }
                 else
                 {
@@ -217,7 +222,7 @@ public sealed partial class ImapClient
     }
 
     // BODY[1.2]<0> -> "1.2"; BODY[HEADER.FIELDS (FROM)] -> "HEADER.FIELDS"; BINARY[1] -> "BINARY:1".
-    private static Dictionary<string, ReadOnlyMemory<byte>>? Sections(ImapFetchData d)
+    private static Dictionary<string, ReadOnlyMemory<byte>>? Sections(ImapResponse r, ImapFetchData d)
     {
         if (d.Sections.Count == 0)
         {
@@ -230,7 +235,18 @@ public sealed partial class ImapClient
             string name = s.Name;
             int open = name.IndexOf('[', StringComparison.Ordinal);
             int close = name.IndexOf(']', open + 1);
-            if (open < 0 || close < 0 || s.Data.IsSkipped)
+            if (open < 0 || close < 0)
+            {
+                continue;
+            }
+
+            // BINARY.SIZE[...] is a number; every other section is an nstring or literal (RFC 9051 §9, RFC 3516).
+            if (!name.StartsWith("BINARY.SIZE[", StringComparison.OrdinalIgnoreCase))
+            {
+                RequireString(r, s);
+            }
+
+            if (s.Data.IsNil || s.Data.IsSkipped)
             {
                 continue;
             }
@@ -261,7 +277,8 @@ public sealed partial class ImapClient
     /// <param name="offset">First octet for a partial fetch, or null for from the start.</param>
     /// <param name="count">Octets to fetch with <paramref name="offset"/>.</param>
     /// <param name="cancellationToken">Cancels the exchange.</param>
-    /// <returns>The number of bytes written, or -1 when the server returned no such message or section.</returns>
+    /// <returns>The number of bytes written, or -1 when the server returned no such message or section (including a <c>NIL</c> section).</returns>
+    /// <exception cref="MailProtocolViolationException">The server answered with data this client cannot read as the requested section. Part of it may already be in <paramref name="destination"/>.</exception>
     public ValueTask<long> DownloadAsync(long uid, string section, Stream destination, long? offset = null, long? count = null, CancellationToken cancellationToken = default) =>
         DownloadCoreAsync(uid, section, offset, count, false, async (ctx, lit, ct) =>
         {
@@ -301,15 +318,161 @@ public sealed partial class ImapClient
         ArgumentNullException.ThrowIfNull(destination);
         var query = new ImapFetchQuery { Sections = [new ImapSectionRequest(section ?? "", offset, count, binary)] };
         ImapCommand cmd = BuildFetch(ImapSet.Of(uid), query, uid: true);
+        var answer = new SectionAnswer(uid, section ?? "", binary);
         long written = -1;
         await RunAsync(cmd, async (ctx, lit, token) =>
         {
-            long before = ctx.Length;
-            bool done = await copy(ctx, lit, token).ConfigureAwait(false);
-            written = before;
-            return done;
-        }, ct: ct).ConfigureAwait(false);
+            if (!answer.Take(ctx.ItemName))
+            {
+                return false;
+            }
+
+            written = ctx.Length;
+            return await copy(ctx, lit, token).ConfigureAwait(false);
+        }, answer.Read, ct: ct).ConfigureAwait(false);
+        answer.ThrowIfUnreadable();
+        if (answer.Inline is { } bytes)
+        {
+            await destination.WriteAsync(bytes, ct).ConfigureAwait(false);
+            written = bytes.Length;
+        }
+
         return written;
+    }
+
+    // A section value is a quoted string, a literal or NIL. Anything else must not pass for an empty or a short section.
+    private static void RequireString(ImapResponse r, ImapFetchSection s)
+    {
+        bool broken = r.Defects.Any(d => d.Kind is ProtocolDefectKind.UnterminatedQuoted or ProtocolDefectKind.UnterminatedList or ProtocolDefectKind.Malformed);
+        if (broken || s.Data.Kind is not (ImapValueKind.Quoted or ImapValueKind.Literal or ImapValueKind.Nil))
+        {
+            throw new MailProtocolViolationException("The server's FETCH " + s.Name + " data is not a well-formed string, literal or NIL.");
+        }
+    }
+
+    // What the server's FETCH responses say about the one section a download asked for. Problems are kept until the command has
+    // completed, so the connection stays usable.
+    private sealed class SectionAnswer(long uid, string section, bool binary)
+    {
+        private readonly string _prefix = binary ? "BINARY[" : "BODY[";
+        private MailProtocolViolationException? _failure;
+        private bool _taken;
+        private bool _nil;
+        private bool _omitted;
+
+        // The section's bytes when they did not arrive as a streamed literal (a quoted string, or a literal that was buffered).
+        public ReadOnlyMemory<byte>? Inline { get; private set; }
+
+        private bool Matches(string item)
+        {
+            int close = item.LastIndexOf(']');
+            return close >= _prefix.Length && item.StartsWith(_prefix, StringComparison.OrdinalIgnoreCase)
+                && Specifier(item.AsSpan(_prefix.Length, close - _prefix.Length)).Equals(Specifier(section), StringComparison.OrdinalIgnoreCase);
+        }
+
+        // "HEADER.FIELDS (FROM)" -> "HEADER.FIELDS": servers need not echo a field list the way it was written.
+        private static ReadOnlySpan<char> Specifier(ReadOnlySpan<char> s)
+        {
+            int space = s.IndexOf(' ');
+            return space < 0 ? s : s[..space];
+        }
+
+        // True when the literal about to be read is the one to deliver.
+        public bool Take(string item)
+        {
+            if (!Matches(item))
+            {
+                return false;
+            }
+
+            if (_taken)
+            {
+                Fail("The server sent the requested section twice.");
+                return false;
+            }
+
+            _taken = true;
+            return true;
+        }
+
+        public void Read(ImapResponse r)
+        {
+            if (r.Kind != ImapResponseKind.Untagged || !r.Is("FETCH"))
+            {
+                return;
+            }
+
+            if (!r.TryGetFetch(out ImapFetchData d))
+            {
+                Fail("A FETCH response could not be read.");
+                return;
+            }
+
+            bool found = false;
+            foreach (ImapFetchSection s in d.Sections)
+            {
+                if (s.Name.StartsWith("BINARY.SIZE[", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!Matches(s.Name))
+                {
+                    Fail("The server sent " + s.Name + ", which was not asked for.");
+                    continue;
+                }
+
+                found = true;
+                try
+                {
+                    RequireString(r, s);
+                }
+                catch (MailProtocolViolationException e)
+                {
+                    _failure ??= e;
+                    continue;
+                }
+
+                _nil |= s.Data.IsNil;
+                if (s.Data.IsNil || s.Data.IsStreamed)
+                {
+                    continue;
+                }
+
+                if (s.Data.IsSkipped)
+                {
+                    Fail("The section arrived in a form that could not be streamed and is too large to buffer.");
+                }
+                else if (_taken)
+                {
+                    Fail("The server sent the requested section twice.");
+                }
+                else
+                {
+                    _taken = true;
+                    Inline = s.Data.Bytes;
+                }
+            }
+
+            // A server may report other items of the message in responses of their own (RFC 9051 §7.5.2), so this only matters
+            // if no response answers for the section. A flag update says nothing about it either way.
+            _omitted |= !found && d.Uid == uid && d.Flags is null && d.ModSeq is null;
+        }
+
+        private void Fail(string message) => _failure ??= new MailProtocolViolationException(message);
+
+        public void ThrowIfUnreadable()
+        {
+            if (_failure is not null)
+            {
+                throw _failure;
+            }
+
+            if (_omitted && !_taken && !_nil)
+            {
+                throw new MailProtocolViolationException("The server answered for the message without the requested section.");
+            }
+        }
     }
 
     /// <summary>Fetches one whole message and parses it into the MIME entity tree. The literal goes from the connection into the reader; the tree keeps the bytes (limited by the MIME reader's total-size limit).</summary>
@@ -317,15 +480,29 @@ public sealed partial class ImapClient
     /// <param name="options">MIME reader options, or null for the defaults.</param>
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>The root entity, or null when the server returned no such message.</returns>
+    /// <exception cref="MailProtocolViolationException">The server answered with data this client cannot read as the message.</exception>
     public async ValueTask<MimeEntity?> GetMessageAsync(long uid, MimeReaderOptions? options = null, CancellationToken cancellationToken = default)
     {
         MimeEntity? entity = null;
         ImapCommand cmd = BuildFetch(ImapSet.Of(uid), new ImapFetchQuery { Source = true }, uid: true);
+        var answer = new SectionAnswer(uid, "", binary: false);
         await RunAsync(cmd, async (ctx, lit, token) =>
         {
+            if (!answer.Take(ctx.ItemName))
+            {
+                return false;
+            }
+
             entity = await MimeEntity.LoadAsync(lit, options, token).ConfigureAwait(false);
             return true;
-        }, ct: cancellationToken).ConfigureAwait(false);
+        }, answer.Read, ct: cancellationToken).ConfigureAwait(false);
+        answer.ThrowIfUnreadable();
+        if (answer.Inline is { } bytes)
+        {
+            using var stream = new MemoryStream(bytes.ToArray(), writable: false);
+            entity = await MimeEntity.LoadAsync(stream, options, cancellationToken).ConfigureAwait(false);
+        }
+
         return entity;
     }
 

@@ -176,18 +176,22 @@ internal sealed class TnefPropertyReader
             count = (uint)(c.Remaining / 4);
         }
 
-        if (count > _options.MaxProperties)
+        int limit = Math.Max(0, _options.MaxProperties);
+        if (count > limit)
         {
-            _defect(TnefDefectKind.LimitReached, listStart, count + " properties in one list, limit " + _options.MaxProperties);
-            count = (uint)_options.MaxProperties;
+            _defect(TnefDefectKind.LimitReached, listStart, count + " properties in one list, limit " + limit);
         }
 
+        // Properties past the limit are read and let go, so that whatever follows the list (the next recipient row) is found.
+        List<TnefParsedProperty>? beyond = null;
         for (uint i = 0; i < count; i++)
         {
-            if (!ReadProperty(c, into))
+            if (!ReadProperty(c, i < limit ? into : beyond ??= []))
             {
                 return false;
             }
+
+            beyond?.Clear();
         }
 
         return true;
@@ -258,11 +262,12 @@ internal sealed class TnefPropertyReader
                 return false;
             }
 
-            var values = new byte[count][];
+            var values = new byte[Kept(count, at)][];
+            var past = new byte[fixedSize];
             for (int i = 0; i < count; i++)
             {
-                values[i] = new byte[fixedSize];
-                if (!c.TryRead(values[i]))
+                byte[] slot = i < values.Length ? values[i] = new byte[fixedSize] : past;
+                if (!c.TryRead(slot))
                 {
                     _defect(TnefDefectKind.PropertyListTruncated, at, "multi-valued property 0x" + id.ToString("X4") + " cut off at element " + i);
                     return false;
@@ -299,7 +304,7 @@ internal sealed class TnefPropertyReader
                 }
 
                 // Values past the first of a mismatched count are read to keep the list in step and then dropped.
-                for (uint k = 1; k < count && k < _options.MaxMultiValueCount; k++)
+                for (uint k = 1; k < count; k++)
                 {
                     if (!SkipVariable(c, at))
                     {
@@ -315,9 +320,19 @@ internal sealed class TnefPropertyReader
                 return false;
             }
 
-            var values = new byte[count][];
+            var values = new byte[Kept(count, at)][];
             for (int i = 0; i < count; i++)
             {
+                if (i >= values.Length)
+                {
+                    if (!SkipVariable(c, at))
+                    {
+                        return false;
+                    }
+
+                    continue;
+                }
+
                 MapiProperty? one = ReadVariableValue(c, at, new MapiTag(id, element), null, element, out _, out _, forceEager: true);
                 if (one is null)
                 {
@@ -349,12 +364,6 @@ internal sealed class TnefPropertyReader
             return false;
         }
 
-        if (count > _options.MaxMultiValueCount)
-        {
-            _defect(TnefDefectKind.LimitReached, at, count + " values in one property, limit " + _options.MaxMultiValueCount);
-            return false;
-        }
-
         if (count > c.Remaining / minimumElementBytes)
         {
             _defect(TnefDefectKind.PropertyListTruncated, at, count + " values promised, " + c.Remaining + " bytes left");
@@ -362,6 +371,19 @@ internal sealed class TnefPropertyReader
         }
 
         return true;
+    }
+
+    // How many of a property's values are kept; the rest are stepped over, so the properties after it are still read.
+    private int Kept(uint count, long at)
+    {
+        int limit = Math.Max(0, _options.MaxMultiValueCount);
+        if (count <= limit)
+        {
+            return (int)count;
+        }
+
+        _defect(TnefDefectKind.LimitReached, at, count + " values in one property, limit " + limit);
+        return limit;
     }
 
     private bool SkipVariable(TnefCursor c, long at)

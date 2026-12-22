@@ -136,6 +136,14 @@ public static class Rfc2047
                 WordStatus status = ParseWord(value, at, out wordEnd, out charsetStart, out charsetLength, out isB, out textStart, out textLength, out spaces);
                 if (status == WordStatus.Word)
                 {
+                    if (isB && !IsDecodableBase64(value.Slice(textStart, textLength)))
+                    {
+                        // RFC 2047 §6.3: a word that cannot be decoded may be shown as ordinary text; decoding it would lose some.
+                        issues?.Add(new TextIssue(TextIssueKind.InvalidBase64, at, textLength));
+                        search = wordEnd;
+                        continue;
+                    }
+
                     q = at;
                     break;
                 }
@@ -214,6 +222,38 @@ public static class Rfc2047
         }
     }
 
+    // Whether decoding would replace anything: the text holds a word of the right form whose content can be decoded. A writer takes
+    // such a value as already encoded by the caller.
+    internal static bool HoldsEncodedWord(string text)
+    {
+        if (!text.Contains("=?", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<byte> value = System.Text.Encoding.UTF8.GetBytes(text);
+        int search = 0;
+        int idx;
+        while ((idx = value[search..].IndexOf("=?"u8)) >= 0)
+        {
+            int at = search + idx;
+            if (ParseWord(value, at, out int end, out _, out _, out bool isB, out int textStart, out int textLength, out _) != WordStatus.Word)
+            {
+                search = at + 2;
+            }
+            else if (isB && !IsDecodableBase64(value.Slice(textStart, textLength)))
+            {
+                search = end;
+            }
+            else
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static bool CharsetIsUtf8(ReadOnlySpan<byte> charset) =>
         System.Text.Ascii.EqualsIgnoreCase(charset, "utf-8"u8) || System.Text.Ascii.EqualsIgnoreCase(charset, "utf8"u8);
 
@@ -276,7 +316,10 @@ public static class Rfc2047
 
         if (i + 2 >= value.Length || value[i] != (byte)'?' || value[i + 2] != (byte)'?')
         {
-            return WordStatus.NotAWord;
+            // "=?charset?" or "=?charset?B" at the very end is a word that was cut off.
+            bool cut = i < value.Length && value[i] == (byte)'?' && i + 2 >= value.Length
+                && (i + 1 == value.Length || (value[i + 1] | 0x20) is (byte)'b' or (byte)'q');
+            return cut ? WordStatus.Malformed : WordStatus.NotAWord;
         }
 
         byte e = (byte)(value[i + 1] | 0x20);
@@ -323,14 +366,14 @@ public static class Rfc2047
         return WordStatus.Malformed;
     }
 
-    private static int DecodeBase64(ReadOnlySpan<byte> text, Span<byte> destination, List<TextIssue>? issues, int wordOffset)
+    // Whether decoding a B word's text loses none of the sender's data. Characters outside the alphabet are ignored, as RFC 2045
+    // §6.8 requires, and missing padding costs nothing; data after the padding, a single left-over character, or a text with nothing
+    // in the alphabet at all would disappear.
+    private static bool IsDecodableBase64(ReadOnlySpan<byte> text)
     {
-        int w = 0;
-        uint bits = 0;
-        int nbits = 0;
-        bool bad = false;
         int chars = 0;
-        bool paddingSeen = false;
+        bool padded = false;
+        bool other = false;
         foreach (byte b in text)
         {
             if (b is 0x20 or 0x09 or 0x0D or 0x0A)
@@ -340,15 +383,51 @@ public static class Rfc2047
 
             if (b == (byte)'=')
             {
-                paddingSeen = true;
+                padded = true;
+            }
+            else if (Base64Alphabet.Value(b) < 0)
+            {
+                other = true;
+            }
+            else if (padded)
+            {
+                return false;
+            }
+            else
+            {
+                chars++;
+            }
+        }
+
+        return chars == 0 ? !padded && !other : chars % 4 != 1;
+    }
+
+    // The text has passed IsDecodableBase64; what can still be wrong is a stray character or the padding.
+    private static int DecodeBase64(ReadOnlySpan<byte> text, Span<byte> destination, List<TextIssue>? issues, int wordOffset)
+    {
+        int w = 0;
+        uint bits = 0;
+        int nbits = 0;
+        int chars = 0;
+        int padding = 0;
+        bool stray = false;
+        foreach (byte b in text)
+        {
+            if (b is 0x20 or 0x09 or 0x0D or 0x0A)
+            {
+                continue;
+            }
+
+            if (b == (byte)'=')
+            {
+                padding++;
                 continue;
             }
 
             int v = Base64Alphabet.Value(b);
-            if (v < 0 || paddingSeen)
+            if (v < 0)
             {
-                // Characters outside the alphabet, and data after the padding, are skipped.
-                bad = true;
+                stray = true;
                 continue;
             }
 
@@ -367,19 +446,9 @@ public static class Rfc2047
             }
         }
 
-        // A group has 4 characters; 2 or 3 leave a correct tail only with the '=' padding RFC 2045 §6.8 requires. A single
-        // trailing character carries no whole byte and is dropped.
+        // A group has 4 characters; 2 or 3 leave a correct tail only with the '=' padding RFC 2045 §6.8 requires.
         int tail = chars % 4;
-        int padding = 0;
-        foreach (byte b in text)
-        {
-            if (b == (byte)'=')
-            {
-                padding++;
-            }
-        }
-
-        if (bad || tail == 1 || (tail != 0 && padding != 4 - tail) || (tail == 0 && padding != 0))
+        if (stray || (tail != 0 && padding != 4 - tail) || (tail == 0 && padding != 0))
         {
             issues?.Add(new TextIssue(TextIssueKind.InvalidBase64, wordOffset, text.Length));
         }

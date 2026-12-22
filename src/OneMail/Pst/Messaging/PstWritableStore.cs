@@ -55,8 +55,8 @@ internal enum PstTableUpdates
 /// <see cref="Commit"/>; disposing without committing drops them. <see cref="View"/> shows the file as of the last commit.
 /// </summary>
 /// <remarks>
-/// The commit path has had an independent review (see <c>docs/pst-writing.md</c>), but edited files have not been opened in Outlook or checked by
-/// <c>scanpst.exe</c>. Keep a copy of files you cannot lose.
+/// The commit path was reviewed by an engineer who did not write it, and Outlook and its repair tool <c>scanpst.exe</c> checked edited files (see
+/// <c>docs/pst-writing.md</c>). Keep a copy of files you cannot lose.
 /// Search folders' criteria and update queues are not maintained: a client rebuilds a search folder when it opens it (MS-PST 2.4.8).
 /// </remarks>
 public sealed partial class PstWritableStore : IDisposable, IAsyncDisposable

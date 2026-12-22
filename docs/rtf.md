@@ -135,6 +135,18 @@ turns them into HTML and plain text; the MAPI view uses it whenever the item has
 - **Model.** A parse pass builds a small document model (paragraphs, runs, lists, tables, pictures, links) from fonts, colours,
   the stylesheet (names only, for headings), list tables and `\pn` lists, fields (HYPERLINK), shapes, `\object` results,
   `\objattph` positions, `\u`/`\uc` and code pages (RT19). Both writers read that model, so the text always matches the HTML.
+- **Link targets.** The document's author chooses the address of a HYPERLINK field, and this HTML can reach a browser without passing
+  through the display sanitiser, so a target becomes a link only if it is safe. It is read as a browser's URL parser reads it (WHATWG
+  URL): C0 controls and spaces are stripped from both ends, tab, LF and CR are removed everywhere, and any other control character (or
+  U+2028, U+2029, U+FFFE, U+FFFF) refuses it. If a `:` comes before any `/ \ ? #`, what precedes it must be `http`, `https`, `mailto`,
+  `tel` or `ftp` in ASCII letters of either case; a list of allowed schemes, not of forbidden ones, so `javascript:`, `vbscript:`,
+  `data:`, `file:`, `cid:`, drive letters, application schemes and misspellings are all refused. Without such a `:` the target is a
+  relative or `#fragment` reference and is kept, unless its first two characters are each `/` or `\` (`//host/path`,
+  `\\server\share`): that names another host without saying how it is reached, and is refused. The cleaned address is what is
+  written. `\uN` in the instruction is read before the check, so an address spelled that way is judged as what it says. A refused target leaves the field's text as ordinary text, in the HTML and in the plain text, with an
+  `UnsafeLinkTarget` defect. The display sanitiser applies its own URL rules on top ([display-html.md](display-html.md)).
+  HTML that is only de-encapsulated (MS-OXRTFEX) is the sender's own markup, returned as it was: like any HTML body it is untrusted
+  and must be sanitised before it is shown.
 - **HTML shape.** One `<div class="rtf-body">` fragment with the dominant font and size on the div; `p`, `h1`–`h6`, `ul`/`ol`/`li`,
   `table`, `a`, `img` and a few inline spans. Images are `data:` URIs by default, `cid:` with `RtfImageMode.ContentId`. EMF/WMF become
   an attachment-style placeholder. The output is well-formed and identical for identical input.
@@ -142,7 +154,8 @@ turns them into HTML and plain text; the MAPI view uses it whenever the item has
 - **Limits** (`RtfHtmlOptions`): group depth 1000, 4 M nodes, 64 Mi output characters, 16 MiB per picture, 64 MiB of pictures; a
   hit is a typed defect and the output so far is kept. No input throws.
 - **Defects added:** `InvalidPictureData`, `PictureLimitExceeded`, `UndefinedReference`, `NestedTableFlattened`,
-  `AmbiguousPictureFormat`, `AmbiguousListLevel`, `AmbiguousSymbolFont`, `ContentLimitExceeded`, `AmbiguousBareCell`.
+  `AmbiguousPictureFormat`, `AmbiguousListLevel`, `AmbiguousSymbolFont`, `ContentLimitExceeded`, `AmbiguousBareCell`,
+  `UnsafeLinkTarget`.
 - **Resolutions:** RT19–RT33 in [ambiguities.md](ambiguities.md). RT19 differs from RT9 on purpose: the de-encapsulator reads RTF that
   Outlook wrote around HTML (the specification's own example has `\fcharset0` text under `\ansicpg1251`, decoded as 1252), while the
   converter reads RTF authored by Word and others, where `\fcharset0` means "ANSI" and the document's `\ansicpg` is the code page

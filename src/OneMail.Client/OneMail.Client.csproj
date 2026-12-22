@@ -5,6 +5,7 @@
     <PackageTags>$(PackageTags);smtp;imap;pop3;sasl</PackageTags>
     <!-- This package's own readme replaces the shared one; it is stamped with the release tag like the shared one. -->
     <PackageReadmeSource>$(MSBuildProjectDirectory)/PACKAGE.md</PackageReadmeSource>
+    <PackageValidationBaselineVersion>$(OneMailPublishedVersion)</PackageValidationBaselineVersion>
   </PropertyGroup>
 
   <ItemGroup>

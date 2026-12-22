@@ -602,7 +602,15 @@ public sealed class SmtpClient : IAsyncDisposable, IDisposable
             if (bdat)
             {
                 await using var sink = new BdatSink(Raw, Math.Clamp(_options.ChunkSize, 1024, 16 * 1024 * 1024), _options.NormalizeLineEndings);
-                await WriteBody(sync, message, toWrite, sink, ct).ConfigureAwait(false);
+                if (body == SmtpBodyType.BinaryMime && _options.NormalizeLineEndings && toWrite is not null)
+                {
+                    await WriteBinaryMime(sync, toWrite, size, sink, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await WriteBody(sync, message, toWrite, sink, ct).ConfigureAwait(false);
+                }
+
                 final = sync ? sink.Complete() : await sink.CompleteAsync(ct).ConfigureAwait(false);
             }
             else
@@ -643,6 +651,37 @@ public sealed class SmtpClient : IAsyncDisposable, IDisposable
             _broken = true;
             throw;
         }
+    }
+
+    // RFC 3030 §3: binary content goes as it is, so line ends are normalised only around it. Which bytes are binary content is read from
+    // the written message, so it is held whole for this.
+    private static async ValueTask WriteBinaryMime(bool sync, MimeEntity entity, long? size, BdatSink sink, CancellationToken ct)
+    {
+        using var written = new MemoryStream(size is > 0 and <= int.MaxValue / 2 ? (int)size.Value : 0);
+        if (sync) { entity.WriteTo(written); } else { await entity.WriteToAsync(written, ct).ConfigureAwait(false); }
+        ReadOnlyMemory<byte> bytes = written.GetBuffer().AsMemory(0, (int)written.Length);
+        int done = 0;
+        foreach ((int start, int end) in BinaryContent.Find(bytes))
+        {
+            if (sync)
+            {
+                sink.Write(bytes.Span[done..start]);
+                sink.SetVerbatim(true);
+                sink.Write(bytes.Span[start..end]);
+                sink.SetVerbatim(false);
+            }
+            else
+            {
+                await sink.WriteAsync(bytes[done..start], ct).ConfigureAwait(false);
+                await sink.SetVerbatimAsync(true, ct).ConfigureAwait(false);
+                await sink.WriteAsync(bytes[start..end], ct).ConfigureAwait(false);
+                await sink.SetVerbatimAsync(false, ct).ConfigureAwait(false);
+            }
+
+            done = end;
+        }
+
+        if (sync) { sink.Write(bytes.Span[done..]); } else { await sink.WriteAsync(bytes[done..], ct).ConfigureAwait(false); }
     }
 
     private static async ValueTask WriteBody(bool sync, SmtpMessage message, MimeEntity? entity, Stream sink, CancellationToken ct)

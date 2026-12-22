@@ -87,6 +87,8 @@ public sealed partial class PstStore : IDisposable
 
     private readonly PstPropertySet _props = new();
 
+    internal MapiObject PropertyObject => _props;
+
     /// <summary>The store's display name (PidTagDisplayName), or null.</summary>
     public string? DisplayName => _props.GetString(MapiPid.DisplayName);
 
@@ -179,10 +181,12 @@ public sealed partial class PstStore : IDisposable
     }
 
     /// <summary>Opens the messaging layer over a node database that recovery has prepared (its index may be rebuilt).</summary>
+    // For recovery, which tags a node the tables do not list as such: a node must not take the place of a row there.
     internal static PstStore OpenPrepared(NdbFile file, PstReaderOptions? options = null)
     {
         Finish(true, file, [], options ?? new PstReaderOptions(), out PstStore? store, out _);
-        return store!;
+        store!._ctx.NodesDecide = false;
+        return store;
     }
 
     private static bool Finish(bool opened, NdbFile? file, IReadOnlyList<NdbDefect> why, PstReaderOptions options, out PstStore? store, out IReadOnlyList<MapiDefect> defects)
@@ -257,7 +261,7 @@ public sealed partial class PstStore : IDisposable
         return m.Loaded ? m : null;
     }
 
-    /// <summary>Walks every folder depth-first, the root first. Search folders are included.</summary>
+    /// <summary>Walks every folder depth-first, the root first. Search folders are included. A folder listed under several parents is returned once.</summary>
     /// <param name="cancellationToken">Cancels the walk.</param>
     /// <returns>The folders; each valid until the store is disposed.</returns>
     public IEnumerable<PstFolder> EnumerateFolders(CancellationToken cancellationToken = default)
@@ -268,6 +272,9 @@ public sealed partial class PstStore : IDisposable
         }
 
         yield return root;
+
+        // A folder is walked once. Hierarchy tables that list one folder under several parents would otherwise multiply at every level.
+        var walked = new HashSet<uint> { root.Nid.Value };
         var stack = new Stack<IEnumerator<PstFolder>>();
         try
         {
@@ -278,6 +285,12 @@ public sealed partial class PstStore : IDisposable
                 if (top.MoveNext())
                 {
                     PstFolder f = top.Current;
+                    if (!walked.Add(f.Nid.Value))
+                    {
+                        _ctx.Report(f.ParentFolder, MapiDefectKind.FolderLoop, "folder " + f.Nid, 0, $"{f.Nid} is listed by more than one hierarchy table; it is walked once");
+                        continue;
+                    }
+
                     yield return f;
                     stack.Push(f.EnumerateSubfolders(cancellationToken).GetEnumerator());
                 }
@@ -435,7 +448,7 @@ internal static class PstFolderLoader
     }
 
     /// <summary>Row IDs of a table, in matrix order. Missing table: no rows (the caller decides whether that is a defect).</summary>
-    public static IEnumerable<uint> RowIds(PstContext ctx, MapiObject? owner, Nid table, string location, CancellationToken cancellationToken)
+    public static IEnumerable<uint> RowIds(PstContext ctx, MapiObject? owner, Nid table, string location, CancellationToken cancellationToken, bool report = true)
     {
         if (!ctx.File.Nodes.TryGet(table, out _))
         {
@@ -444,8 +457,12 @@ internal static class PstFolderLoader
 
         if (!TableContext.TryOpen(ctx.File, table, out TableContext? tc, out IReadOnlyList<LtpDefect> why, ctx.Ltp) || tc is null)
         {
-            ctx.ReportLtp(owner, location, why);
-            ctx.Report(owner, MapiDefectKind.ContextUnreadable, location, 0, $"table {table} is not a readable table context");
+            if (report)
+            {
+                ctx.ReportLtp(owner, location, why);
+                ctx.Report(owner, MapiDefectKind.ContextUnreadable, location, 0, $"table {table} is not a readable table context");
+            }
+
             yield break;
         }
 
@@ -464,7 +481,10 @@ internal static class PstFolderLoader
                 yield return BinaryPrimitives.ReadUInt32LittleEndian(buffer);
             }
 
-            ctx.ReportHeap(owner, location, tc.Heap);
+            if (report)
+            {
+                ctx.ReportHeap(owner, location, tc.Heap);
+            }
         }
     }
 }

@@ -751,7 +751,9 @@ public static class PgpMimeProcessor
     {
         string type = html ? "text/html" : "text/plain";
         var part = new MimePart(type);
-        string charset = IsValidUtf8(text) ? "utf-8" : declaredCharset;
+        // The declared name comes from the received part and is written into a header: anything but a plain charset name is dropped.
+        string charset = IsValidUtf8(text) ? "utf-8"
+            : declaredCharset.Length > 0 && declaredCharset.All(static c => char.IsAsciiLetterOrDigit(c) || "-_.:+".Contains(c, StringComparison.Ordinal)) ? declaredCharset : "us-ascii";
         part.Headers.Set("Content-Type", type + "; charset=" + charset);
         part.SetDecodedContent(text, ContentTransferEncoding.QuotedPrintable);
         return part;
@@ -1355,7 +1357,7 @@ public static class PgpMimeProcessor
                 {
                     if (!IsContentHeader(h.Name) && !protectedHeaders.Contains(h.Name, StringComparer.OrdinalIgnoreCase))
                     {
-                        merged.Headers.Add(h.Name, h.Value);
+                        merged.Headers.Add(h.Name, CopiedHeader.Value(h));
                     }
                 }
 
@@ -1386,7 +1388,7 @@ public static class PgpMimeProcessor
             {
                 if (!IsContentHeader(h.Name))
                 {
-                    plain.Headers.Add(h.Name, h.Value);
+                    plain.Headers.Add(h.Name, CopiedHeader.Value(h));
                 }
             }
 

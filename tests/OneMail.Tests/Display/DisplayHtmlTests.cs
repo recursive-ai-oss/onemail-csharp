@@ -1,5 +1,8 @@
 using System.Text;
 using RecursiveAI.OneMail.Display;
+using RecursiveAI.OneMail.Mapi;
+using RecursiveAI.OneMail.Rtf;
+using RecursiveAI.OneMail.Rtf.Compression;
 
 namespace RecursiveAI.OneMail.Tests.Display;
 
@@ -149,5 +152,121 @@ public class DisplayHtmlTests
         Assert.DoesNotContain("javascript", r.Html);
         Assert.DoesNotContain("leak.invalid\"", r.Html);
         Assert.Contains("ok", r.Html);
+    }
+
+    // A multipart/related message with PNG-signature images of the given sizes, all referenced after the text.
+    private static IMailItem WithImages(params int[] sizes)
+    {
+        StringBuilder sb = new("MIME-Version: 1.0\nContent-Type: multipart/related; boundary=\"r\"\n\n--r\nContent-Type: text/html\n\n<p>TEXTWORD</p>");
+        for (int i = 0; i < sizes.Length; i++)
+        {
+            sb.Append("<img src=\"cid:i").Append(i).Append("\">");
+        }
+
+        sb.Append('\n');
+        for (int i = 0; i < sizes.Length; i++)
+        {
+            byte[] data = new byte[sizes[i]];
+            new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G' }.CopyTo(data, 0);
+            sb.Append("--r\nContent-Type: image/png\nContent-ID: <i").Append(i).Append(">\nContent-Transfer-Encoding: base64\n\n")
+                .Append(Convert.ToBase64String(data)).Append('\n');
+        }
+
+        return Msg(sb.Append("--r--\n").ToString());
+    }
+
+    private static int Count(string s, string part) => s.Split(part, StringSplitOptions.None).Length - 1;
+
+    [Fact]
+    public void ImagesThatMakeTheOutputFarLongerThanTheInputLimitKeepTheText()
+    {
+        // The input limit is for the sender's markup; the inlined images are many times longer than it.
+        DisplayResult r = WithImages(10_000, 10_000, 10_000).ToDisplayHtml(new DisplayOptions { Sanitizer = new SanitizerOptions { MaxInputLength = 2_000 } });
+        Assert.Contains("TEXTWORD", r.Html);
+        Assert.Equal(3, Count(r.Html, "data:image/png;base64,"));
+        Assert.False(r.Body!.Truncated);
+        Assert.Empty(r.UnresolvedReferences);
+    }
+
+    [Fact]
+    public void ImagesPastTheTotalLimitAreLeftOutAndReported()
+    {
+        DisplayResult r = WithImages(100_000, 100_000, 100_000).ToDisplayHtml(new DisplayOptions
+        {
+            Sanitizer = new SanitizerOptions { MaxInputLength = 2_000 },
+            MaxInlineTotalBytes = 250_000,
+        });
+        Assert.Contains("TEXTWORD", r.Html);
+        Assert.Equal(2, Count(r.Html, "data:image/png;base64,"));
+        Assert.Equal(["i2"], r.UnresolvedReferences);
+        Assert.Contains(r.Body!.Changes, c => c.Kind == SanitizerChangeKind.UrlRemoved);
+    }
+
+    [Fact]
+    public void AnImageAllowedByARaisedPerImageLimitIsInlinedHoweverLongItsUri()
+    {
+        DisplayResult r = WithImages(6_500_000).ToDisplayHtml(new DisplayOptions { MaxInlineImageBytes = 7_000_000 });
+        Assert.Equal(1, Count(r.Html, "data:image/png;base64,"));
+        Assert.Equal(["i0"], r.ResolvedAttachments);
+        Assert.False(r.Body!.Truncated);
+    }
+
+    [Theory]
+    [InlineData("<div style=\"background-image:url(cid:a)\">TEXTWORD</div>")]
+    [InlineData("<style>div{background-image:url(cid:a)}</style><div>TEXTWORD</div>")]
+    public void ALongUrlInStylesSurvivesTheCheckOfTheOutput(string html)
+    {
+        string uri = "data:image/png;base64," + new string('A', 8_000);
+        SanitizedHtml r = HtmlSanitizer.Sanitize(html, new SanitizerOptions { MaxInputLength = 1_000, MaxCssLength = 1_000, ResolveReference = _ => uri });
+        Assert.Contains(uri, r.Html);
+        Assert.Contains("TEXTWORD", r.Html);
+        Assert.False(r.Truncated);
+    }
+
+    [Fact]
+    public void ContentAtTheDepthAndNodeLimitsIsNotLostWhenTheOutputIsReadBack()
+    {
+        string deep = string.Concat(Enumerable.Repeat("<div>", 9)) + "TEXTWORD";
+        SanitizedHtml d = HtmlSanitizer.Sanitize(deep, new SanitizerOptions { MaxDepth = 10 });
+        Assert.Contains("TEXTWORD", d.Html);
+        Assert.False(d.Truncated);
+
+        string wide = string.Concat(Enumerable.Repeat("<br>", 9)) + "TEXTWORD";
+        SanitizedHtml n = HtmlSanitizer.Sanitize(wide, new SanitizerOptions { MaxNodes = 10 });
+        Assert.Contains("TEXTWORD", n.Html);
+        Assert.False(n.Truncated);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WithOnlyOneKindOfBodyThatBodyIsShownWhateverIsPreferred(bool preferText)
+    {
+        DisplayOptions o = new() { PreferText = preferText };
+        DisplayResult html = Msg("MIME-Version: 1.0\nContent-Type: text/html\n\n<p>RICHWORD</p><script>x()</script>\n").ToDisplayHtml(o);
+        Assert.Contains("<p>RICHWORD</p>", html.Html);
+        Assert.DoesNotContain("x()", html.Html);
+        Assert.False(html.UsedTextBody);
+
+        DisplayResult text = Msg("MIME-Version: 1.0\nContent-Type: text/plain\n\nPLAINWORD\n").ToDisplayHtml(o);
+        Assert.Contains("PLAINWORD", text.Html);
+        Assert.True(text.UsedTextBody);
+    }
+
+    // A message whose only body is RTF: HTML or plain text encapsulated in it (MS-OXRTFEX).
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnRtfOnlyMessageIsShownWhateverIsPreferred(bool encapsulatesText)
+    {
+        byte[] rtf = encapsulatesText ? RtfEncapsulator.EncapsulateText("RICHWORD") : RtfEncapsulator.EncapsulateHtml("<p>RICHWORD</p>");
+        MapiMessage m = new();
+        m.Properties.Add(MapiProperty.CreateOwned(new MapiTag(MapiPid.RtfCompressed, MapiType.Binary), RtfCompressor.Compress(rtf)));
+        foreach (bool preferText in new[] { false, true })
+        {
+            DisplayResult r = new MapiMailItem(m, default).ToDisplayHtml(new DisplayOptions { PreferText = preferText });
+            Assert.Contains("RICHWORD", r.Html);
+            Assert.Equal(encapsulatesText, r.UsedTextBody);
+        }
     }
 }

@@ -45,6 +45,18 @@ public class SmimeDisplayTests
         Assert.DoesNotContain("color:#a30", SmimeDisplay.StatusHtml(r).Split("not covered")[0], StringComparison.Ordinal);
     }
 
+    // A header copied onto the shown item is written as 1.0.1 wrote it: an encoded word left in the value after decoding is kept.
+    [Fact]
+    public void ACopiedHeaderThatStillHoldsAnEncodedWordIsWrittenAsItIs()
+    {
+        MimeEntity signed = SmimeSigner.SignDetached(SmimeIdentity.TextBody("signed words\r\n"), Sign());
+        signed.Headers.Add("From", "alice@example.test");
+        signed.Headers.Add("Subject", "=?utf-8?B?" + Convert.ToBase64String("=?utf-8?q?inner_words?="u8) + "?=");
+        string html = SmimeProcessor.Open(MimeEntity.Parse(signed.ToArray()), Anchored()).ToDisplayHtml().Html;
+        Assert.Contains("inner words", html, StringComparison.Ordinal);
+        Assert.DoesNotContain("inner_words", html, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AnUnsignedPartBesideTheSignedOneIsNeitherShownNorCalledSigned()
     {

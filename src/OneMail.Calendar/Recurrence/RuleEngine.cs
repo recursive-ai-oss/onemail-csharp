@@ -31,11 +31,10 @@ internal sealed class RuleEngine
     private readonly int[] _yearDays;
     private readonly int[] _weekNos;
     private readonly bool[] _plainDays = new bool[7];
-    private readonly (int Ordinal, int Day)[] _ordinalDays;
+    private readonly bool[]? _ordinalDays; // indexed by OrdinalIndex
     private readonly bool _hasWeekdays;
     private readonly bool _ordinalInMonth;
     private readonly int[] _setPos;
-    private readonly long[] _timesOfDay = [];
     private readonly int[] _hours;
     private readonly int[] _minutes;
     private readonly int[] _seconds;
@@ -44,11 +43,18 @@ internal sealed class RuleEngine
     private readonly bool _limitSecond;
     private readonly bool _isDate;
 
-    private readonly List<long> _buf = new(64);
-    private readonly List<long> _tmp = new(64);
+    // A period's instants are every base (the matching days, or the one hour, minute or second) plus every combination of the time
+    // offsets, so they are worked out by position and never listed: a year of seconds is 31 million of them.
     private readonly List<long> _days = new(64);
+    private readonly long[] _hourOffsets;
+    private readonly long[] _minuteOffsets;
+    private readonly long[] _secondOffsets;
+    private readonly int _perBase;
+    private readonly List<long> _picked = []; // what BYSETPOS chose from the period
+    private long _floor; // instants before this are not produced
     private long _n;
     private int _pos;
+    private int _count;
     private long _emptyRun;
 
     // Week-numbering cache (BYWEEKNO): the day number on which week 1 starts, for the year before, of and after _wkYear.
@@ -64,6 +70,7 @@ internal sealed class RuleEngine
         _wkst = (int)(rule.WeekStart ?? DayOfWeek.Monday);
         _dt = dtstart;
         _dtTicks = dtstart.Ticks;
+        _floor = _dtTicks;
         _isDate = isDate;
         _maxEmptyPeriods = maxEmptyPeriods;
 
@@ -80,7 +87,7 @@ internal sealed class RuleEngine
 
         bool ordinalsAllowed = _freq == RecurrenceFrequency.Monthly || (_freq == RecurrenceFrequency.Yearly && rule.ByWeekNo.Count == 0);
         _ordinalInMonth = _freq == RecurrenceFrequency.Monthly || (_freq == RecurrenceFrequency.Yearly && _hasMonths);
-        List<(int, int)> ordinals = [];
+        bool[]? ordinals = null;
         bool ignored = false;
         foreach (WeekdayNumber wd in rule.ByDay)
         {
@@ -88,7 +95,8 @@ internal sealed class RuleEngine
             {
                 if (ordinalsAllowed)
                 {
-                    ordinals.Add((o, (int)wd.Day));
+                    ordinals ??= new bool[7 * OrdinalSpan];
+                    ordinals[OrdinalIndex(o, (int)wd.Day)] = true;
                     continue;
                 }
 
@@ -103,7 +111,7 @@ internal sealed class RuleEngine
             report.Add(RecurrenceDefectKind.OrdinalIgnored, ruleText);
         }
 
-        _ordinalDays = [.. ordinals];
+        _ordinalDays = ordinals;
         _hasWeekdays = rule.ByDay.Count > 0;
 
         // RFC 5545 §3.3.10: what the rule leaves out is taken from DTSTART.
@@ -151,24 +159,20 @@ internal sealed class RuleEngine
         _limitMinute = !isDate && rule.ByMinute.Count > 0 && _freq <= RecurrenceFrequency.Minutely;
         _limitSecond = !isDate && rule.BySecond.Count > 0 && _freq <= RecurrenceFrequency.Secondly;
 
-        if (_freq >= RecurrenceFrequency.Daily)
-        {
-            List<long> times = [];
-            foreach (int h in _hours)
-            {
-                foreach (int mi in _minutes)
-                {
-                    foreach (int s in _seconds)
-                    {
-                        times.Add((h * TicksPerHour) + (mi * TicksPerMinute) + (s * TicksPerSecond));
-                    }
-                }
-            }
-
-            times.Sort();
-            _timesOfDay = [.. times];
-        }
+        // The parts coarser than the period are already in its base; the finer ones are offsets from it. The lists are sorted and a
+        // step of one part is at least as long as all of the next (second 60 ties with the next minute), so positions run in time order.
+        _hourOffsets = _freq >= RecurrenceFrequency.Daily ? Offsets(_hours, TicksPerHour) : [0];
+        _minuteOffsets = _freq >= RecurrenceFrequency.Hourly ? Offsets(_minutes, TicksPerMinute) : [0];
+        _secondOffsets = _freq >= RecurrenceFrequency.Minutely ? Offsets(_seconds, TicksPerSecond) : [0];
+        _perBase = _hourOffsets.Length * _minuteOffsets.Length * _secondOffsets.Length;
     }
+
+    // RFC 5545 §3.3.10: an ordinal weekday runs from -53 to 53.
+    private const int OrdinalSpan = 107;
+
+    private static int OrdinalIndex(int ordinal, int day) => (day * OrdinalSpan) + ordinal + 53;
+
+    private static long[] Offsets(int[] values, long ticks) => Array.ConvertAll(values, v => v * ticks);
 
     /// <summary>Set when the rule stopped because it went too many periods without producing an instance.</summary>
     internal bool HitIterationLimit { get; private set; }
@@ -252,6 +256,7 @@ internal sealed class RuleEngine
         }
 
         _n = Math.Max(_n, idx - 1);
+        _floor = wall.Ticks;
     }
 
     /// <summary>Produces the next instant, or false when the rule is exhausted (range or iteration limit).</summary>
@@ -261,10 +266,10 @@ internal sealed class RuleEngine
     {
         while (true)
         {
-            while (_pos < _buf.Count)
+            while (_pos < _count)
             {
-                long t = _buf[_pos++];
-                if (t >= _dtTicks)
+                long t = At(_pos++);
+                if (t >= _floor)
                 {
                     _emptyRun = 0;
                     wall = new DateTime(t, DateTimeKind.Unspecified);
@@ -282,7 +287,9 @@ internal sealed class RuleEngine
 
     private bool FillNext()
     {
-        _buf.Clear();
+        _days.Clear();
+        _picked.Clear();
+        _count = 0;
         _pos = 0;
         if (_emptyRun++ >= _maxEmptyPeriods)
         {
@@ -309,12 +316,70 @@ internal sealed class RuleEngine
             _n = n + 1;
         }
 
-        if (_setPos.Length > 0 && _buf.Count > 0)
+        // BYMONTHDAY=31,-1 names the same day twice; an instance counts once.
+        int kept = 0;
+        for (int i = 0; i < _days.Count; i++)
+        {
+            if (kept == 0 || _days[i] != _days[kept - 1])
+            {
+                _days[kept++] = _days[i];
+            }
+        }
+
+        _days.RemoveRange(kept, _days.Count - kept);
+        _count = _days.Count * _perBase;
+        if (_setPos.Length > 0 && _count > 0)
         {
             ApplySetPos();
         }
 
+        SkipToFloor();
         return true;
+    }
+
+    // The instant at a position of the period, in time order.
+    private long At(int i)
+    {
+        if (_picked.Count > 0)
+        {
+            return _picked[i];
+        }
+
+        int k = i % _perBase;
+        int s = _secondOffsets.Length;
+        int ms = _minuteOffsets.Length * s;
+        return _days[i / _perBase] + _hourOffsets[k / ms] + _minuteOffsets[k % ms / s] + _secondOffsets[k % s];
+    }
+
+    // Goes straight to the first instant at or after the floor: the part of a period before it can be millions of instants.
+    private void SkipToFloor()
+    {
+        if (_count == 0 || At(0) >= _floor)
+        {
+            return;
+        }
+
+        if (At(_count - 1) >= _dtTicks)
+        {
+            _emptyRun = 0; // the period does hold instances of the series, even if all come before the floor
+        }
+
+        int lo = 0;
+        int hi = _count;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) >>> 1;
+            if (At(mid) < _floor)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+
+        _pos = lo;
     }
 
     // ---- Periods that hold whole days ----
@@ -329,7 +394,6 @@ internal sealed class RuleEngine
 
         int y = (int)year;
         bool simple = _weekNos.Length == 0 && _yearDays.Length == 0 && !_hasWeekdays;
-        _days.Clear();
         if (simple)
         {
             for (int m = 1; m <= 12; m++)
@@ -356,7 +420,6 @@ internal sealed class RuleEngine
             ScanDays(new DateTime(y, 1, 1).Ticks / TicksPerDay, DateTime.IsLeapYear(y) ? 366 : 365);
         }
 
-        CrossTimes();
         return true;
     }
 
@@ -371,7 +434,6 @@ internal sealed class RuleEngine
 
         int y = (int)year;
         int m = (int)(mi % 12) + 1;
-        _days.Clear();
         if (_hasMonths && !_months[m])
         {
             return true;
@@ -386,7 +448,6 @@ internal sealed class RuleEngine
             ScanDays(new DateTime(y, m, 1).Ticks / TicksPerDay, DateTime.DaysInMonth(y, m));
         }
 
-        CrossTimes();
         return true;
     }
 
@@ -398,9 +459,7 @@ internal sealed class RuleEngine
             return false;
         }
 
-        _days.Clear();
         ScanDays(start, 7);
-        CrossTimes();
         return true;
     }
 
@@ -412,9 +471,7 @@ internal sealed class RuleEngine
             return false;
         }
 
-        _days.Clear();
         ScanDays(day, 1);
-        CrossTimes();
         return true;
     }
 
@@ -520,13 +577,8 @@ internal sealed class RuleEngine
                 return true;
             }
 
-            foreach ((int ordinal, int ordDay) in _ordinalDays)
+            if (_ordinalDays is not null)
             {
-                if (ordDay != dow)
-                {
-                    continue;
-                }
-
                 // RFC 5545 §3.3.10: within MONTHLY, or YEARLY with BYMONTH, the ordinal counts in the month; otherwise in the year.
                 int from;
                 int to;
@@ -543,7 +595,7 @@ internal sealed class RuleEngine
                     to = -(((diy - doy) / 7) + 1);
                 }
 
-                if (ordinal == from || ordinal == to)
+                if ((from <= 53 && _ordinalDays[OrdinalIndex(from, dow)]) || (to >= -53 && _ordinalDays[OrdinalIndex(to, dow)]))
                 {
                     return true;
                 }
@@ -556,18 +608,8 @@ internal sealed class RuleEngine
     }
 
     // True when the sorted list holds the value or its negative-form twin.
-    private static bool Contains(int[] sorted, int positive, int negative)
-    {
-        foreach (int v in sorted)
-        {
-            if (v == positive || v == negative)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+    private static bool Contains(int[] sorted, int positive, int negative) =>
+        Array.BinarySearch(sorted, positive) >= 0 || Array.BinarySearch(sorted, negative) >= 0;
 
     // ISO 8601 style week numbering with the rule's WKST (RFC 5545 §3.3.10, BYWEEKNO): week 1 is the first week with at least four days in the year.
     private (int Week, int Weeks) WeekOf(int year, long dayNumber)
@@ -605,36 +647,6 @@ internal sealed class RuleEngine
     {
         long day = d.Ticks / TicksPerDay;
         return day - ((((int)((day + 1) % 7)) - _wkst + 7) % 7);
-    }
-
-    private void CrossTimes()
-    {
-        long previous = -1;
-        foreach (long day in _days)
-        {
-            if (day == previous)
-            {
-                continue; // BYMONTHDAY=31,-1 names the same day twice; an instance counts once
-            }
-
-            previous = day;
-            foreach (long t in _timesOfDay)
-            {
-                _buf.Add(day + t);
-            }
-        }
-
-        if (_isDate)
-        {
-            // A DATE start has one instant per day, whatever the time parts said.
-            for (int i = _buf.Count - 1; i > 0; i--)
-            {
-                if (_buf[i] / TicksPerDay == _buf[i - 1] / TicksPerDay)
-                {
-                    _buf.RemoveAt(i);
-                }
-            }
-        }
     }
 
     // ---- Periods shorter than a day ----
@@ -681,69 +693,33 @@ internal sealed class RuleEngine
             return true;
         }
 
-        switch (_freq)
-        {
-            case RecurrenceFrequency.Hourly:
-                foreach (int mi in _minutes)
-                {
-                    foreach (int s in _seconds)
-                    {
-                        _buf.Add(start + (mi * TicksPerMinute) + (s * TicksPerSecond));
-                    }
-                }
-
-                break;
-            case RecurrenceFrequency.Minutely:
-                foreach (int s in _seconds)
-                {
-                    _buf.Add(start + (s * TicksPerSecond));
-                }
-
-                break;
-            default:
-                _buf.Add(start);
-                break;
-        }
-
-        _buf.Sort();
-        if (_isDate)
-        {
-            for (int i = _buf.Count - 1; i > 0; i--)
-            {
-                if (_buf[i] / TicksPerDay == _buf[i - 1] / TicksPerDay)
-                {
-                    _buf.RemoveAt(i);
-                }
-            }
-        }
-
+        _days.Add(start);
         return true;
     }
 
     // RFC 5545 §3.3.10, BYSETPOS: 1 is the first instant of the period's sorted set, -1 the last.
     private void ApplySetPos()
     {
-        _tmp.Clear();
-        int count = _buf.Count;
+        int count = _count;
+        List<long> chosen = new(Math.Min(_setPos.Length, count));
         foreach (int p in _setPos)
         {
             int i = p > 0 ? p - 1 : count + p;
             if (i >= 0 && i < count)
             {
-                _tmp.Add(_buf[i]);
+                chosen.Add(At(i));
             }
         }
 
-        _tmp.Sort();
-        _buf.Clear();
-        long last = -1;
-        foreach (long t in _tmp)
+        chosen.Sort();
+        foreach (long t in chosen)
         {
-            if (t != last)
+            if (_picked.Count == 0 || t != _picked[^1])
             {
-                _buf.Add(t);
-                last = t;
+                _picked.Add(t);
             }
         }
+
+        _count = _picked.Count;
     }
 }

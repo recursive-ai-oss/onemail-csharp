@@ -75,6 +75,11 @@ public static class MessageComposer
         {
             ArgumentNullException.ThrowIfNull(parent);
             bool reply = intent != Intent.Forward;
+            if ((reply ? options.ReplyPrefix : options.ForwardPrefix).Contains('\0', StringComparison.Ordinal))
+            {
+                throw new ArgumentException("A header value cannot contain a NUL character.", nameof(options));
+            }
+
             string subject = SubjectPrefixes.WithPrefix(Clean(parent.Subject ?? string.Empty).TrimEnd(), reply ? options.ReplyPrefix : options.ForwardPrefix);
 
             var to = new List<MailAddress>();
@@ -120,7 +125,8 @@ public static class MessageComposer
             int at = 0;
             foreach ((string n, string v) in headers)
             {
-                root.Headers.Insert(at++, HeaderText.Header(n, v, options.Utf8Headers));
+                // Every value here is in wire form already (names and free text are encoded above).
+                root.Headers.Insert(at++, HeaderText.Header(n, v, options.Utf8Headers, wire: true));
             }
 
             MapiMessage? mapi = null;
@@ -317,7 +323,8 @@ public static class MessageComposer
             {
                 Span<byte> r = new byte[16];
                 Random(r);
-                return Convert.ToHexStringLower(r) + "@" + d;
+                string generated = Convert.ToHexStringLower(r) + "@" + d;
+                return IdUsable(generated) ? generated : null;
             }
 
             return null;
@@ -566,7 +573,7 @@ public static class MessageComposer
             MimeEntity body;
             if (htmlPart is not null && related.Count > 0)
             {
-                var rel = new MimeMultipart("related", Boundary());
+                var rel = MimeMultipart.WithOwnBoundary("related", Boundary());
                 rel.Add(htmlPart);
                 foreach (MimeEntity r in related)
                 {
@@ -578,7 +585,7 @@ public static class MessageComposer
 
             if (textPart is not null && htmlPart is not null)
             {
-                var alt = new MimeMultipart("alternative", Boundary());
+                var alt = MimeMultipart.WithOwnBoundary("alternative", Boundary());
                 alt.Add(textPart);
                 alt.Add(htmlPart);
                 body = alt;
@@ -593,7 +600,7 @@ public static class MessageComposer
                 return body;
             }
 
-            var top = new MimeMultipart("mixed", Boundary());
+            var top = MimeMultipart.WithOwnBoundary("mixed", Boundary());
             top.Add(body);
             foreach (MimeEntity m in mixed)
             {
@@ -849,7 +856,7 @@ public static class MessageComposer
                 return null;
             }
 
-            string type = a.ContentType.Contains('/', StringComparison.Ordinal) && Ascii.IsValid(a.ContentType) && a.ContentType.AsSpan().IndexOfAny(" \t\r\n;,\"()<>@[]\\=?".AsSpan()) < 0
+            string type = a.ContentType.Contains('/', StringComparison.Ordinal) && Ascii.IsValid(a.ContentType) && !a.ContentType.Contains('\0', StringComparison.Ordinal) && a.ContentType.AsSpan().IndexOfAny(" \t\r\n;,\"()<>@[]\\=?".AsSpan()) < 0
                 ? a.ContentType : "application/octet-stream";
             string? name = a.FileName is { } fn ? Clean(fn) : null;
             string disposition = (inline ? "inline" : "attachment") + (name is { Length: > 0 } ? HeaderText.Parameter("filename", name, options.Utf8Headers) : string.Empty);

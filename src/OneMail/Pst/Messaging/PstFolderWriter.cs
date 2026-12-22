@@ -15,6 +15,9 @@ public sealed class PstFolderWriter
 {
     private readonly PstBuilder _builder;
     private readonly List<PstFolderWriter> _children = [];
+
+    // The first subfolder of each name, search folders left out.
+    private readonly Dictionary<string, PstFolderWriter> _byName = new(StringComparer.Ordinal);
     private readonly PstRowSpool.Channel _contents;
     private readonly PstRowSpool.Channel _assoc;
     private int _unread;
@@ -56,7 +59,14 @@ public sealed class PstFolderWriter
     /// <summary>The folder-associated messages added.</summary>
     public long AssociatedCount => _assoc.Count;
 
-    internal void AddChild(PstFolderWriter child) => _children.Add(child);
+    internal void AddChild(PstFolderWriter child)
+    {
+        _children.Add(child);
+        if (!child.IsSearchFolder)
+        {
+            _byName.TryAdd(child.Name, child);
+        }
+    }
 
     /// <summary>Creates a subfolder.</summary>
     /// <param name="name">The display name; any text, including <c>/</c>.</param>
@@ -73,7 +83,7 @@ public sealed class PstFolderWriter
         }
 
         PstFolderWriter f = _builder.NewFolder(this, name, containerClass);
-        _children.Add(f);
+        AddChild(f);
         return f;
     }
 
@@ -83,15 +93,8 @@ public sealed class PstFolderWriter
     /// <returns>The folder.</returns>
     public PstFolderWriter GetOrCreateFolder(string name, string? containerClass = "IPF.Note")
     {
-        foreach (PstFolderWriter c in _children)
-        {
-            if (c.Name == name && !c.IsSearchFolder)
-            {
-                return c;
-            }
-        }
-
-        return CreateFolder(name, containerClass);
+        ArgumentNullException.ThrowIfNull(name);
+        return _byName.TryGetValue(name, out PstFolderWriter? c) ? c : CreateFolder(name, containerClass);
     }
 
     /// <summary>Finds or creates the folder at a <c>/</c>-separated path below this one.</summary>
@@ -152,7 +155,20 @@ public sealed class PstFolderWriter
     }
 
     /// <summary>The names from below the root down to this folder, joined by <c>/</c>; "Top of Personal Folders" is part of the path.</summary>
-    public string Path => Parent is null ? string.Empty : Parent.Path.Length == 0 ? Name : Parent.Path + "/" + Name;
+    public string Path
+    {
+        get
+        {
+            var names = new List<string>();
+            for (PstFolderWriter f = this; f.Parent is not null; f = f.Parent)
+            {
+                names.Add(f.Name);
+            }
+
+            names.Reverse();
+            return PstFolderPath.Join(names);
+        }
+    }
 
     // ---- closing: the property context and the three tables ----------------------------------------------------------------------------
 

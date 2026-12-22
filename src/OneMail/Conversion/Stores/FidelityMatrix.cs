@@ -50,7 +50,7 @@ public static class FidelityMatrix
         "CompositeTypeOnFlatData", "DateBeforeFileTimeEpoch", "DateFromDeliveryTime", "DateSubSecondDropped", "DefaultValueNotWritten", "EmbeddedMessageTooDeep",
         "EmptyValueNotWritten", "ExchangeAddressWrittenAsSmtp", "HtmlFromRtf", "InvalidMediaType", "MessageClassNotCarried", "NamedPropertyValueSetAside",
         "NoInternetMapping", "ReplyToUnresolved", "RtfCarriedAsTextRtf", "RtfRedundant", "RtfUndecodable", "StoreBookkeeping", "SubjectPrefixMarkerRemoved",
-        "SubjectWhitespaceTrimmed", "TextFromRtf", "TransportHeaderLineSkipped", "TransportHeaderOverridden", "TransportHeadersRewritten", "ValueOutOfRange",
+        "SubjectWhitespaceTrimmed", "TextFromRtf", "TransportHeaderLineSkipped", "TransportHeaderOverridden", "TransportHeadersNotUsed", "TransportHeadersRewritten", "ValueOutOfRange",
     ];
 
     private static readonly string[] MimeToOutlook =

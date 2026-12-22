@@ -5,7 +5,7 @@ using RecursiveAI.OneMail.Sources;
 namespace RecursiveAI.OneMail.Stores.Emlx;
 
 /// <summary>
-/// One <c>.emlx</c> file taken apart: the decimal byte-count line, that many bytes of message, then (usually) an XML
+/// One <c>.emlx</c> file taken apart: the decimal byte-count line (which may be padded with spaces), that many bytes of message, then (usually) an XML
 /// property list. The three ranges tile the file.
 /// </summary>
 /// <param name="ByteCount">The count the first line states.</param>
@@ -169,6 +169,15 @@ public static class EmlxReader
         int nl = -1;
         if (i > 0 && i <= MaxCountDigits)
         {
+            int digits = i;
+            int end = i;
+            while (end < head.Length && head[end] == (byte)' ')
+            {
+                // Apple Mail pads the count with spaces.
+                end++;
+            }
+
+            i = end;
             if (i < head.Length && head[i] == (byte)'\n')
             {
                 nl = i + 1;
@@ -177,6 +186,8 @@ public static class EmlxReader
             {
                 nl = i + 2;
             }
+
+            i = digits;
         }
 
         if (nl < 0)

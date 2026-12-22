@@ -332,7 +332,7 @@ public sealed class Pop3RawConnection : IAsyncDisposable, IDisposable
         }
 
         ProtocolWriter w = Connection.Writer;
-        w.WriteAscii("AUTH " + mechanism.Name);
+        w.WriteAscii("AUTH " + mechanism.CheckedName);
         bool initialSent = false;
         if (mechanism.ClientFirst)
         {

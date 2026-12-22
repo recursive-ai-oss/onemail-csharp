@@ -19,6 +19,8 @@ the oracles' split), Apache James Mime4j test messages (80), our generated probe
 - **Outlook's verdict on a signature cannot be read unattended**, so S/MIME signature validity in Outlook's reading window is not checked (the window says "problems with the signature" for valid and tampered messages alike).
 - **The repair tool's 65,535-row limit.** `scanpst.exe` miscounts a table of more than 65,535 rows, on stores Outlook wrote as well as OneMail's, so a folder of 66,000 or more items could not be checked with it. Outlook itself opens those stores.
 - **The protocol rows are x64 only.** The container protocol suites have not been run on arm64.
+- **Recovering a damaged PST or OST: check the result against the source.** Three known faults, which leave the source file untouched ([recovery.md](recovery.md#known-faults-pst-and-ost)): a `Partial` item can hold bytes that newer data wrote over its own; an item can lose content and still be tagged `Live`; the last blocks of a truncated file can be missed.
+- **`onemail recover` replaces files of the same name in the output directory** without asking. Use an empty directory.
 - **`LastVerbExecuted` after a real send** (the reply and forward marks Outlook keeps on the original) needs a message that was actually sent, and has not been checked against Outlook.
 
 ## Correctness sweep, 2026-11-04

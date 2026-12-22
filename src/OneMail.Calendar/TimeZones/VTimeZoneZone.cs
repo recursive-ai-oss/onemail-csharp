@@ -13,8 +13,16 @@ internal sealed class VTimeZoneZone : IcsTimeZone
     private const int InitialHorizonYear = 2100;
     private const int MaxOnsetsPerObservance = 20000;
 
+    // Far beyond any real zone (two changes a year for ten thousand years is 20,000), and it bounds the zone as a whole.
+    private const int MaxTransitionsPerZone = 100_000;
+
+    // Above this many transitions around one local time, the zone's offsets are tried instead of the neighbourhood's.
+    private const int DenseNeighbourhood = 32;
+
     private readonly string _id;
     private readonly Observance[] _observances;
+    private readonly long[] _offsets; // every distinct offset the observances name, capped
+    private readonly long _maxOffset;
     private readonly object _gate = new();
     private Transition[] _transitions = [];
     private int _horizon;
@@ -23,6 +31,8 @@ internal sealed class VTimeZoneZone : IcsTimeZone
     {
         _id = id;
         _observances = observances;
+        _offsets = observances.SelectMany(o => new[] { o.From.Ticks, o.To.Ticks }).Distinct().Take(64).ToArray();
+        _maxOffset = observances.Max(o => Math.Max(o.From.Ticks, o.To.Ticks));
         Build(InitialHorizonYear);
     }
 
@@ -57,7 +67,7 @@ internal sealed class VTimeZoneZone : IcsTimeZone
             void Add(DateTime wall)
             {
                 long utc = wall.Ticks - o.From.Ticks;
-                if (seen.Add(utc))
+                if (all.Count < MaxTransitionsPerZone && seen.Add(utc))
                 {
                     all.Add(new Transition(utc, o.From, o.To));
                 }
@@ -84,7 +94,7 @@ internal sealed class VTimeZoneZone : IcsTimeZone
                 }
 
                 int emitted = 0;
-                while (emitted < MaxOnsetsPerObservance && engine.TryNext(out DateTime wall) && wall.Year <= horizonYear)
+                while (emitted < MaxOnsetsPerObservance && all.Count < MaxTransitionsPerZone && engine.TryNext(out DateTime wall) && wall.Year <= horizonYear)
                 {
                     if (rule.Until is { } until && (until.Kind == IcsTimeKind.Utc ? wall.Ticks - o.From.Ticks > until.Value.Ticks : wall > until.Value))
                     {
@@ -164,27 +174,32 @@ internal sealed class VTimeZoneZone : IcsTimeZone
         int start = Math.Max(0, FirstAfter(tr, l - window) - 1);
 
         // Candidate offsets are the ones in force around l. An offset is right when it is still in force at the UTC instant it implies.
-        Span<long> offsets = stackalloc long[8];
+        Span<long> near = stackalloc long[8];
         int n = 0;
-        if (start == 0)
+        bool dense = tr.Length - start > DenseNeighbourhood && tr[start + DenseNeighbourhood].Utc <= l + window;
+        if (!dense)
         {
-            n = Offer(offsets, n, tr[0].From);
+            if (start == 0)
+            {
+                n = Offer(near, n, tr[0].From);
+            }
+
+            for (int j = start; j < tr.Length && tr[j].Utc <= l + window; j++)
+            {
+                n = Offer(near, n, tr[j].From);
+                n = Offer(near, n, tr[j].To);
+            }
+
+            if (n == 0)
+            {
+                n = Offer(near, n, OffsetAt(tr, l));
+            }
         }
 
-        for (int j = start; j < tr.Length && tr[j].Utc <= l + window; j++)
-        {
-            n = Offer(offsets, n, tr[j].From);
-            n = Offer(offsets, n, tr[j].To);
-        }
-
-        if (n == 0)
-        {
-            n = Offer(offsets, n, OffsetAt(tr, l));
-        }
-
+        ReadOnlySpan<long> offsets = dense ? _offsets : near[..n];
         int valid = 0;
         long best = long.MaxValue;
-        for (int k = 0; k < n; k++)
+        for (int k = 0; k < offsets.Length; k++)
         {
             long u = l - offsets[k];
             if (OffsetAt(tr, u).Ticks == offsets[k])
@@ -202,7 +217,8 @@ internal sealed class VTimeZoneZone : IcsTimeZone
 
         // RFC 5545 §3.3.5: a local time inside the gap is read with the offset before the gap.
         state = LocalTimeState.Skipped;
-        for (int j = start; j < tr.Length && tr[j].Utc <= l + window; j++)
+        // A gap holding l starts less than the largest offset before it.
+        for (int j = Math.Max(start, FirstAfter(tr, l - _maxOffset - 1)); j < tr.Length && tr[j].Utc <= l + window; j++)
         {
             if (tr[j].Utc + tr[j].From.Ticks <= l && l < tr[j].Utc + tr[j].To.Ticks)
             {

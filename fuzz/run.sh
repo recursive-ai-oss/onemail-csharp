@@ -4,7 +4,7 @@
 #   fuzz/run.sh <target> <seconds> [corpus dir] [extra libFuzzer flags...]
 #   fuzz/run.sh replay <target> <file>...      # run saved inputs once, without libFuzzer (reproduce a finding)
 #
-# Targets: imap-response, imap-fetch, smtp-reply, sasl-challenge, pop3-response, pop3-listings (protocol response readers), dkim-tags, dkim-key, dns-reply (DKIM/ARC headers, key records, DNS replies), text (encoded words, RFC 2231 parameters, UTF-7, charset decoders), mime-reader, mime-tree (each parser adds its own; see fuzz/README.md)
+# Targets: imap-response, imap-fetch, smtp-reply, sasl-challenge, pop3-response, pop3-listings (protocol response readers), dkim-tags, dkim-key, dns-reply (DKIM/ARC headers, key records, DNS replies), text (encoded words, RFC 2231 parameters, UTF-7, charset decoders), mime-reader, mime-tree, mime-edit (each parser adds its own; see fuzz/README.md)
 #
 # Environment (nothing is baked into the script):
 #   ONEMAIL_FUZZ_WORK    required: where builds, corpora and findings go. Keep it outside the checkout.
@@ -40,7 +40,7 @@ shift
 case "$target" in
   # <target>) maxlen=<bytes> ;;   one line per target in the harness
   text) maxlen=4096 ;;
-  mime-reader|mime-tree) maxlen=65536 ;;
+  mime-reader|mime-tree|mime-edit) maxlen=65536 ;;
   contentlines) maxlen=65536 ;;
   calendar) maxlen=65536 ;;
   recurrence) maxlen=16384 ;;
