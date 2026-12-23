@@ -66,6 +66,9 @@ public sealed class TableContext : IDisposable
         _rowsPerBlock = rowsTree is null || RowSize == 0 ? 0 : rowsTree.LeafCount <= 1 ? int.MaxValue : Math.Max(1, rowsTree.GetLeafSize(0) / RowSize);
     }
 
+    // The bytes of the heap and of the row matrix outside it.
+    internal long StoredBytes => Heap.Length + (_rowsTree?.Length ?? 0);
+
     /// <summary>The heap-on-node the context lives in.</summary>
     public HeapNode Heap { get; }
 

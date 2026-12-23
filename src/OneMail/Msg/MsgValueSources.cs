@@ -6,6 +6,9 @@ namespace RecursiveAI.OneMail.Msg;
 /// <summary>A single value held in one stream; read when asked for.</summary>
 internal sealed class MsgStreamValue(MsgContainer container, CfbEntry stream, string location) : MapiValueSource
 {
+    /// <summary>True when the property stream states more bytes than the value's stream holds.</summary>
+    public bool IsCut { get; init; }
+
     public override int Count => 1;
 
     public override long GetLength(int index) => stream.Size;
@@ -13,6 +16,16 @@ internal sealed class MsgStreamValue(MsgContainer container, CfbEntry stream, st
     public override byte[] Read(int index) => container.ReadAll(stream, location, container.Options.MaxValueBytes) ?? [];
 
     public override Stream OpenRead(int index) => container.OpenLocked(stream, location);
+}
+
+/// <summary>A value the property stream gives a size for and has no stream of: it reads as empty.</summary>
+internal sealed class MsgMissingValue : MapiValueSource
+{
+    public override int Count => 1;
+
+    public override long GetLength(int index) => 0;
+
+    public override byte[] Read(int index) => [];
 }
 
 /// <summary>

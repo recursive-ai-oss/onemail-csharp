@@ -9,10 +9,20 @@ namespace RecursiveAI.OneMail.Pst.Recovery;
 /// Walks the blocks a node is made of: its data tree (MS-PST 2.2.2.8.3.2, XBLOCK and XXBLOCK) and its subnode tree (2.2.2.8.3.3, SLBLOCK and
 /// SIBLOCK), with every data block of both read and checked. Records where each block lies and which ones are not there.
 /// </summary>
-internal sealed class PstNodeWalker(NdbFile file, int maxBlocks, bool readLeaves = true)
+internal sealed class PstNodeWalker(NdbFile file, int maxBlocks, bool readLeaves = true, Dictionary<(ulong, bool), PstNodeWalker.Tree>? shared = null)
 {
+    /// <summary>What walking an XBLOCK, XXBLOCK, SIBLOCK or SLBLOCK and all below it found; kept so that a tree many nodes use is walked once.</summary>
+    internal sealed record Tree(IReadOnlyList<ByteRange> Ranges, IReadOnlyList<ByteRange> Lost, IReadOnlyList<Bid> Missing, IReadOnlyList<Bid> Damaged, bool Truncated);
+
+    private static readonly Tree NoTree = new([], [], [], [], false);
+
     private readonly HashSet<ulong> _seen = [];
     private int _count;
+
+    private const int MergeFrom = 1 << 16;
+    private const long MaxAdded = 1 << 22;
+    private int _mergeAt = MergeFrom;
+    private long _added;
 
     /// <summary>Where the blocks that were read lie in the file.</summary>
     public List<ByteRange> Ranges { get; } = [];
@@ -26,8 +36,11 @@ internal sealed class PstNodeWalker(NdbFile file, int maxBlocks, bool readLeaves
     /// <summary>BIDs whose block is in the index but failed a check when read.</summary>
     public List<Bid> Damaged { get; } = [];
 
-    /// <summary>Every BID visited, found or not.</summary>
+    /// <summary>Every BID visited, found or not. A shared tree counts by its root and the blocks found wanting.</summary>
     public IReadOnlyCollection<ulong> Visited => _seen;
+
+    /// <summary>True when the block was visited, found or not.</summary>
+    public bool HasVisited(Bid bid) => _seen.Contains(bid.Normalized.Value);
 
     /// <summary>True when the walk stopped at the block limit.</summary>
     public bool Truncated { get; private set; }
@@ -37,12 +50,89 @@ internal sealed class PstNodeWalker(NdbFile file, int maxBlocks, bool readLeaves
         byte[] buf = ArrayPool<byte>.Shared.Rent(file.MaxBlockDataSize);
         try
         {
-            Data(node.Data, buf, 0);
-            Sub(node.Sub, buf, 0);
+            Child(node.Data, sub: false, buf, 0);
+            Child(node.Sub, sub: true, buf, 0);
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(buf);
+        }
+    }
+
+    // An internal block is the root of a tree. With a shared table, the tree is walked the first time it is met and its result added after that.
+    private void Child(Bid bid, bool sub, byte[] buf, int depth)
+    {
+        if (shared is null || !bid.IsInternal)
+        {
+            Descend(this, bid, sub, buf, depth);
+            return;
+        }
+
+        if (!_seen.Add(bid.Normalized.Value))
+        {
+            return;
+        }
+
+        var key = (bid.Normalized.Value, sub);
+        if (!shared.TryGetValue(key, out Tree? tree))
+        {
+            shared[key] = NoTree;   // a tree that contains itself adds nothing the second time round
+            var walker = new PstNodeWalker(file, maxBlocks, readLeaves, shared);
+            Descend(walker, bid, sub, buf, depth);
+            shared[key] = tree = new Tree(RecoveryProvenance.Merge(walker.Ranges), RecoveryProvenance.Merge(walker.Lost), walker.Missing, walker.Damaged, walker.Truncated);
+        }
+
+        Truncated |= tree.Truncated;
+        Add(Ranges, tree.Ranges);
+        Add(Lost, tree.Lost);
+        foreach (Bid b in tree.Missing)
+        {
+            // The tree's own root was marked above, before it was known to be wanting.
+            if (_seen.Add(b.Normalized.Value) || b.Normalized == bid.Normalized)
+            {
+                Missing.Add(b);
+            }
+        }
+
+        foreach (Bid b in tree.Damaged)
+        {
+            // The tree's own root was marked above, before it was known to be wanting.
+            if (_seen.Add(b.Normalized.Value) || b.Normalized == bid.Normalized)
+            {
+                Damaged.Add(b);
+            }
+        }
+    }
+
+    private static void Descend(PstNodeWalker walker, Bid bid, bool sub, byte[] buf, int depth)
+    {
+        if (sub)
+        {
+            walker.Sub(bid, buf, depth);
+        }
+        else
+        {
+            walker.Data(bid, buf, depth);
+        }
+    }
+
+    // Trees built from the same blocks repeat their ranges, so a long list is merged as it grows, and a walk takes only so many.
+    private void Add(List<ByteRange> into, IReadOnlyList<ByteRange> more)
+    {
+        if (_added > MaxAdded)
+        {
+            Truncated = true;
+            return;
+        }
+
+        _added += more.Count;
+        into.AddRange(more);
+        if (into.Count > _mergeAt)
+        {
+            IReadOnlyList<ByteRange> merged = [.. RecoveryProvenance.Merge(into)];
+            into.Clear();
+            into.AddRange(merged);
+            _mergeAt = Math.Max(MergeFrom, 2 * into.Count);
         }
     }
 
@@ -115,7 +205,7 @@ internal sealed class PstNodeWalker(NdbFile file, int maxBlocks, bool readLeaves
 
         foreach (Bid c in children)
         {
-            Data(c, buf, depth + 1);
+            Child(c, sub: false, buf, depth + 1);
         }
     }
 
@@ -155,12 +245,12 @@ internal sealed class PstNodeWalker(NdbFile file, int maxBlocks, bool readLeaves
 
         foreach (Bid d in data)
         {
-            Data(d, buf, 0);
+            Child(d, sub: false, buf, 0);
         }
 
         foreach (Bid s in sub)
         {
-            Sub(s, buf, depth + 1);
+            Child(s, sub: true, buf, depth + 1);
         }
     }
 }

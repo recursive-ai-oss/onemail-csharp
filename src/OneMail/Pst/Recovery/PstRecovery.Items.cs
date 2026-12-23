@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Buffers.Binary;
+using System.Linq;
 using RecursiveAI.OneMail.Mapi;
 using RecursiveAI.OneMail.Pst.Messaging;
 using RecursiveAI.OneMail.Pst.Ndb;
@@ -12,6 +13,16 @@ public sealed partial class PstRecovery
     private const uint NidRootFolder = 0x122;
 
     private readonly Dictionary<uint, FolderFact> _unreachedFolders = [];
+    private readonly Dictionary<(ulong, bool), PstNodeWalker.Tree> _trees = [];
+    private readonly Dictionary<string, string?> _classByPath = new(StringComparer.Ordinal);
+
+    // The longest folder path kept, and the most folders one path names. Every folder keeps its own path, so long names down a deep tree
+    // would otherwise take memory in proportion to the depth squared.
+    private const int MaxPathChars = 32 * 1024;
+    private const int MaxPathParts = 512;
+
+    // A folder name or container class is a few characters; a much larger value is damage, and every path below the folder would repeat it.
+    private const long MaxFolderTextBytes = 64 * 1024;
 
     private long Marker() => _file.Defects.Count + _file.DroppedDefects + (_store?.Defects.Count ?? 0) + (_store?.DroppedDefects ?? 0);
 
@@ -29,26 +40,62 @@ public sealed partial class PstRecovery
 
         long start = Marker();
         long tables = 0;
+        var walk = new PstWalkState();
         foreach (PstFolder f in _store.EnumerateFolders(ct))
         {
+            DropOversized(f, MapiPid.DisplayName, f.Nid);
+            DropOversized(f, 0x3613, f.Nid);
+            string path = f.ParentFolder is { } up ? ChildPath(_folders[up.Nid.Value].Path, f.Name ?? string.Empty, f.Nid) : string.Empty;
             if (f.IsSearchFolder)
             {
-                _folders[f.Nid.Value] = new FolderFact(f.Path, f.ContainerClass, true);
+                Remember(f.Nid.Value, new FolderFact(path, f.ContainerClass, true));
                 continue;
             }
 
             long t0 = Marker();
-            foreach (Nid id in f.EnumerateMessageIds(PstMessageSet.All, ct))
+            foreach (Nid id in f.MessageIds(PstMessageSet.All, walk, ct))
             {
                 _listed.Add(id.Value);
             }
 
             long delta = Marker() - t0;
             tables += delta;
-            _folders[f.Nid.Value] = new FolderFact(f.Path, f.ContainerClass, delta == 0);
+            Remember(f.Nid.Value, new FolderFact(path, f.ContainerClass, delta == 0));
         }
 
         _hierarchyClean = Marker() - start - tables == 0;
+    }
+
+    // The parent's path and the name, or the parent's path alone when the two would be too long: the folder's items are then filed there.
+    private string ChildPath(string parent, string name, Nid nid)
+    {
+        int parts = 1 + parent.AsSpan().Count('/') + name.AsSpan().Count('/');
+        if (parent.Length + 1L + name.Length > MaxPathChars || parts > MaxPathParts)
+        {
+            Defect(PstRecoveryDefectKind.LimitReached, 0, $"folder {nid}: its path would be longer than {MaxPathChars} characters or {MaxPathParts} folders; the folder's own name is left out of it");
+            return parent;
+        }
+
+        return parent.Length == 0 ? name : parent + "/" + name;
+    }
+
+    private void Remember(uint nid, FolderFact fact)
+    {
+        _folders[nid] = fact;
+        _classByPath.TryAdd(fact.Path, fact.ContainerClass);
+    }
+
+    private void DropOversized(MapiObject o, ushort id, Nid nid)
+    {
+        foreach (MapiProperty p in o.Properties)
+        {
+            if (p.Tag.Id == id && p.Source is PstLazyValue lazy && lazy.EncodedLength() > MaxFolderTextBytes)
+            {
+                o.Properties.Remove(p.Tag);
+                Defect(PstRecoveryDefectKind.LimitReached, 0, $"folder {nid}: property {p.Tag} is larger than {MaxFolderTextBytes} bytes and is left out");
+                return;
+            }
+        }
     }
 
     // The folder path of a node the hierarchy did not reach, from the parent links in the node tree.
@@ -70,6 +117,11 @@ public sealed partial class PstRecovery
         }
 
         FolderFact result;
+        if (depth > 32)
+        {
+            Defect(PstRecoveryDefectKind.LimitReached, 0, $"the chain of parent folders above node {new Nid(nid)} is longer than 32 or loops; the folders further up are left out of the path");
+        }
+
         if (depth > 32 || !_entries.TryGetValue(nid, out NodeEntry e) || new Nid(nid).Type != NidType.NormalFolder)
         {
             result = new FolderFact(string.Empty, null, false);
@@ -80,16 +132,19 @@ public sealed partial class PstRecovery
             string? cls = null;
             if (_store!.TryGetFolder(new Nid(nid), out PstFolder? pf) && pf is not null)
             {
+                DropOversized(pf, MapiPid.DisplayName, pf.Nid);
+                DropOversized(pf, 0x3613, pf.Nid);
                 name = pf.Name;
                 cls = pf.ContainerClass;
             }
 
             string parent = FolderOf(e.Parent.Value, depth + 1).Path;
             string leaf = string.IsNullOrEmpty(name) ? "Folder " + nid.ToString("x", System.Globalization.CultureInfo.InvariantCulture) : name.Replace('/', '_');
-            result = new FolderFact(parent.Length == 0 ? leaf : parent + "/" + leaf, cls, false);
+            result = new FolderFact(ChildPath(parent, leaf, new Nid(nid)), cls, false);
         }
 
         _unreachedFolders[nid] = result;
+        _classByPath.TryAdd(result.Path, result.ContainerClass);
         return result;
     }
 
@@ -99,16 +154,9 @@ public sealed partial class PstRecovery
     // the node's data and subnode trees; what is left over and starts like a property context is a candidate.
     private void FindNodelessMessages(NdbRecoveredIndex index, IEnumerable<NodeEntry> reached, IEnumerable<NodeEntry> best, IEnumerable<NodeEntry> old, CancellationToken ct)
     {
-        var referenced = new HashSet<ulong>();
-        void Account(NodeEntry e)
-        {
-            var w = new PstNodeWalker(_file, _options.MaxBlocksPerItem, readLeaves: false);
-            w.Walk(e);
-            foreach (ulong b in w.Visited)
-            {
-                referenced.Add(b);
-            }
-        }
+        // One walker for every node: a block already met, and so everything below it, is not walked again.
+        var referenced = new PstNodeWalker(_file, int.MaxValue, readLeaves: false);
+        void Account(NodeEntry e) => referenced.Walk(e);
 
         foreach (NodeEntry e in reached)
         {
@@ -132,7 +180,7 @@ public sealed partial class PstRecovery
         foreach (BlockEntry b in index.Blocks.Values)
         {
             ct.ThrowIfCancellationRequested();
-            if (b.Bid.IsInternal || referenced.Contains(b.Bid.Normalized.Value))
+            if (b.Bid.IsInternal || referenced.HasVisited(b.Bid))
             {
                 continue;
             }
@@ -209,6 +257,10 @@ public sealed partial class PstRecovery
 
         ids.Sort();
         int emitted = 0;
+
+        // Items may share blocks, and each lists where its blocks lie: the ranges listed over all items are bounded by what the file holds.
+        long rangesLeft = (_file.Length / 16) + 65536;
+        var walk = new PstWalkState();
         foreach (uint nid in ids)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -217,7 +269,7 @@ public sealed partial class PstRecovery
                 yield break;
             }
 
-            PstRecoveredItem? item = Classify(nid);
+            PstRecoveredItem? item = Classify(nid, walk, ref rangesLeft);
             if (item is not null)
             {
                 emitted++;
@@ -226,7 +278,7 @@ public sealed partial class PstRecovery
         }
     }
 
-    private PstRecoveredItem? Classify(uint nid)
+    private PstRecoveredItem? Classify(uint nid, PstWalkState walk, ref long rangesLeft)
     {
         NodeEntry entry = _entries[nid];
         bool forensic = _options.Forensic;
@@ -318,7 +370,8 @@ public sealed partial class PstRecovery
             return null;
         }
 
-        if (!_store!.TryOpenMessage(new Nid(nid), out PstMessage? message) || message is null || message.MessageClass is null)
+        PstMessage? message = _store!.OpenMessage(new Nid(nid), null, "nid " + new Nid(nid), walk);
+        if (message?.MessageClass is null)
         {
             // A block that only looks like a property context is often a folder's or the store's, not a message: not worth a defect.
             if (!_nodeless.ContainsKey(nid))
@@ -334,8 +387,14 @@ public sealed partial class PstRecovery
         _ = message.Attachments;
         bool damaged = HasDamageDefects(message);
 
-        var walker = new PstNodeWalker(_file, _options.MaxBlocksPerItem);
+        var walker = new PstNodeWalker(_file, _options.MaxBlocksPerItem, shared: _trees);
         walker.Walk(entry);
+        if (walker.Truncated)
+        {
+            kinds.Add(PstRecoveryDefectKind.LimitReached);
+            _defects.Add(new PstRecoveryDefect(PstRecoveryDefectKind.LimitReached, BlockOffset(entry.Data), $"node {new Nid(nid)} uses more than {_options.MaxBlocksPerItem} blocks; the byte ranges of the rest are not listed"));
+        }
+
         var lost = new List<ByteRange>(walker.Lost);
         foreach (Bid b in walker.Missing)
         {
@@ -375,8 +434,18 @@ public sealed partial class PstRecovery
             }
         }
 
-        lost = clipped;
+        lost = [.. RecoveryProvenance.Merge(clipped)];
         IReadOnlyList<ByteRange> ranges = RecoveryProvenance.Merge(walker.Ranges);
+        long most = Math.Max(16, rangesLeft);
+        if (ranges.Count + (long)lost.Count > most)
+        {
+            ranges = [.. ranges.Take((int)most)];
+            lost = [.. lost.Take((int)(most - ranges.Count))];
+            kinds.Add(PstRecoveryDefectKind.LimitReached);
+            _defects.Add(new PstRecoveryDefect(PstRecoveryDefectKind.LimitReached, BlockOffset(entry.Data), $"not every byte range of node {new Nid(nid)} is listed: together the items name more ranges than the file holds blocks, which only items sharing blocks do"));
+        }
+
+        rangesLeft -= ranges.Count + lost.Count;
         long at = ranges.Count > 0 ? ranges[0].Offset : 0;
         var mail = new List<MailDefect>(kinds.Count);
         foreach (PstRecoveryDefectKind k in kinds)
@@ -389,7 +458,7 @@ public sealed partial class PstRecovery
         {
             Format = MailFormat.Pst,
             Ranges = ranges,
-            Lost = RecoveryProvenance.Merge(lost),
+            Lost = lost,
             Defects = mail,
             Nid = real ? nid : null,
             Bid = entry.Data.Value,

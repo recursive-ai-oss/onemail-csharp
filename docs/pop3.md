@@ -28,7 +28,7 @@ await pop.QuitAsync();
 
 | Call | Command |
 |---|---|
-| `LoginAsync(user, password)` | SASL `PLAIN` when `CAPA` lists it under `SASL`, else `USER`/`PASS` |
+| `LoginAsync(user, password)` | SASL `PLAIN` when `CAPA` lists it under `SASL`, else `USER`/`PASS`. Signs in as `user`; to act as another identity use `AuthenticateAsync` with a mechanism from `SaslMechanisms.Select` (`sasl.md`) |
 | `AuthenticateAsync(SaslMechanism)` | `AUTH` (initial response in the command, `=` for empty, `*` cancels) |
 | `ApopAsync(user, password)` | `APOP`: MD5 of the greeting's timestamp and the password (RFC 1939 §7). MD5 is what the protocol defines; use it only where TLS is impossible |
 | `StatAsync()`, `ListAsync()`, `UidlAsync()` | `STAT`, `LIST`, `UIDL` |

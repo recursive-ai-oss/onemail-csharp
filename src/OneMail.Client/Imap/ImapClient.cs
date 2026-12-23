@@ -296,17 +296,25 @@ public sealed partial class ImapClient : IAsyncDisposable, IDisposable
     /// <param name="preferences">Candidate mechanisms in order of preference.</param>
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>The name of the mechanism used.</returns>
-    /// <exception cref="NotSupportedException">None of them is offered.</exception>
+    /// <exception cref="NotSupportedException">None of them is offered, or the list is empty.</exception>
     public async ValueTask<string> AuthenticateAsync(IEnumerable<Sasl.SaslMechanism> preferences, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(preferences);
+        bool any = false;
         foreach (Sasl.SaslMechanism m in preferences)
         {
+            any = true;
             if (HasCapability("AUTH=" + m.Name))
             {
                 await AuthenticateAsync(m, cancellationToken).ConfigureAwait(false);
                 return m.Name;
             }
+        }
+
+        if (!any)
+        {
+            throw new NotSupportedException("No SASL mechanism was given. SaslMechanisms.Select returns none when nothing the server offers fits the credentials, "
+                + "for example when no offered mechanism can send SaslCredentials.AuthorizationId.");
         }
 
         throw new NotSupportedException("The server offers none of the requested SASL mechanisms: " + string.Join(' ', Capabilities.Where(c => c.StartsWith("AUTH=", StringComparison.OrdinalIgnoreCase))));

@@ -189,12 +189,15 @@ internal static class MsgObjectReader
                             c.Report(target, MapiDefectKind.OddStringLength, sp, s.Size - 1, $"{tag}: a Unicode string stream of {s.Size} bytes has an odd length");
                         }
 
-                        prop = MapiProperty.CreateLazy(tag, new MsgStreamValue(c, s, sp), name);
+                        bool cut = elem == (ushort)MapiType.Binary && size != 0xFFFFFFFF && size > s.Size;
+                        prop = MapiProperty.CreateLazy(tag, new MsgStreamValue(c, s, sp) { IsCut = cut }, name);
                     }
                     else
                     {
                         c.Report(target, MapiDefectKind.ValueStreamMissing, Where(ValuePrefix + tag.ToHex()), 0, $"property {tag} has an entry but no value stream; its value is empty");
-                        prop = MapiProperty.CreateOwned(tag, [], name);
+                        prop = elem == (ushort)MapiType.Binary && size is not (0 or 0xFFFFFFFF)
+                            ? MapiProperty.CreateLazy(tag, new MsgMissingValue(), name)
+                            : MapiProperty.CreateOwned(tag, [], name);
                         st = MsgValueStorage.Missing;
                     }
                 }

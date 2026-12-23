@@ -407,7 +407,7 @@ public class MimeMailItem : IMailItem
         }
     }
 
-    private sealed class MimeAttachment(MimeEntity entity) : IMailAttachment
+    private sealed class MimeAttachment(MimeEntity entity) : IMailAttachment, ICarriedAttachment
     {
         private long _size = -1;
 
@@ -442,6 +442,24 @@ public class MimeMailItem : IMailItem
             MimeMessagePart { Message: { } m } => new MemoryStream(m.ToArray(), writable: false),
             _ => new MemoryStream([], writable: false),
         };
+
+        public Stream? TryOpen(out long length)
+        {
+            length = -1;
+
+            // Apple Mail keeps a message's attachments beside it (.partial.emlx): the part stays, with no body, and this field gives the
+            // length of the content that was taken out.
+            if (entity is MimePart part && long.TryParse(part.Headers.GetFirst("X-Apple-Content-Length")?.Value.Trim(), out long removed) && removed > 0)
+            {
+                using Stream content = part.OpenDecodedContent();
+                if (content.ReadByte() < 0)
+                {
+                    return null;
+                }
+            }
+
+            return Open();
+        }
 
         public IMailItem? Embedded => entity is MimeMessagePart { Message: { } m }
             ? new MimeMailItem(m, new MailProvenance(MailFormat.Eml, null, null, m.SourceStart, m.SourceLength, -1))

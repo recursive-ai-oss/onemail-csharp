@@ -112,6 +112,8 @@ internal readonly record struct Inst(DateTime Wall, DateTime Utc, bool HasUtc)
 internal sealed class SeriesFrame
 {
     private readonly TimeZoneResolver _zones;
+    private string? _lastId;
+    private IcsTimeZone? _lastOther;
 
     internal SeriesFrame(IcsTime start, TimeZoneResolver zones)
     {
@@ -158,9 +160,8 @@ internal sealed class SeriesFrame
                 }
 
                 return new Inst(wall, default, false);
-            case IcsTimeKind.Zoned when Zone is not null && !string.Equals(t.TzId, TzId, StringComparison.Ordinal):
-                IcsTimeZone? other = _zones.Resolve(t.TzId);
-                if (other is not null)
+            case IcsTimeKind.Zoned when Zone is not null:
+                if (OtherZone(t.TzId) is { } other)
                 {
                     DateTime utc = other.ToUtc(t.Value, out _);
                     return new Inst(Zone.ToLocal(utc), utc, true);
@@ -177,6 +178,19 @@ internal sealed class SeriesFrame
         }
 
         return new Inst(wall, default, false);
+    }
+
+    // The zone of a value written in another zone than the series; null otherwise. The dates of a list share one TZID string,
+    // which is compared and looked up once, however long it is.
+    private IcsTimeZone? OtherZone(string? tzid)
+    {
+        if (!ReferenceEquals(tzid, _lastId))
+        {
+            _lastId = tzid;
+            _lastOther = string.Equals(tzid, TzId, StringComparison.Ordinal) ? null : _zones.Resolve(tzid);
+        }
+
+        return _lastOther;
     }
 
     internal IcsTime ToIcs(Inst i) => Kind switch
@@ -203,14 +217,16 @@ internal sealed class RuleStream
     private readonly IcsTimeZone? _zone;
     private readonly RecurrenceRule _rule;
     private readonly string _text;
+    private readonly string? _uid;
     private readonly SkippedTimePolicy _policy;
     private readonly ExpansionReport _report;
     private readonly long _maxSkipped;
     private long _emitted;
     private bool _done;
 
-    internal RuleStream(RuleEngine engine, RecurrenceRule rule, string text, SeriesFrame frame, ExpansionOptions options, ExpansionReport report)
+    internal RuleStream(RuleEngine engine, RecurrenceRule rule, string text, SeriesFrame frame, ExpansionOptions options, ExpansionReport report, string? uid)
     {
+        _uid = uid;
         _engine = engine;
         _rule = rule;
         _text = text;
@@ -221,6 +237,9 @@ internal sealed class RuleStream
     }
 
     /// <summary>Jumps near a wall-clock time. Only for rules without COUNT, whose instants carry no running total.</summary>
+    /// <summary>Set when the rule was cut off by the shared budget rather than ending by itself or by its own limit.</summary>
+    internal bool Cut => _done && _engine.OutOfBudget;
+
     internal void SeekNear(DateTime wall)
     {
         if (_rule.Count is null)
@@ -285,7 +304,8 @@ internal sealed class RuleStream
 
         if (!_done && _engine.HitIterationLimit)
         {
-            _report.Add(RecurrenceDefectKind.IterationLimit, _text);
+            // A rule that reached its own limit is named by its text; one the expansion had no more work for, by its event.
+            _report.Add(RecurrenceDefectKind.IterationLimit, _engine.OutOfBudget ? _uid ?? _text : _text);
         }
 
         _done = true;

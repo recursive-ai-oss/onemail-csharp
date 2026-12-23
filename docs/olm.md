@@ -50,7 +50,7 @@ An item and its attachment streams are valid until the archive is disposed. One 
 | `MessageId`, `InReplyTo`, `References` | `OPFMessageCopyMessageID`, `…InReplyTo`, `…References`, without angle brackets |
 | `ConversationIndex`, `ConversationTopic` | `OPFMessageCopyThreadIndex` (base64), `…ThreadTopic` |
 | `TextBody`, `HtmlBody` | email: the body element, as HTML when `OPFMessageGetHasHTML` is set, else as plain text (O2); appointment, contact and task: the `…Plain` element and the HTML element; note: its text is HTML. Bodies are the XML's Unicode text presented as UTF-8; the original character set is not in the file. |
-| `Attachments` | the `messageAttachment` elements: `OPFAttachmentName`, `…ContentType`, `…ContentID`; the stream is the zip entry named by `OPFAttachmentURL`; size is the entry's size (O4); an attachment whose entry is missing is listed with no content (O9) |
+| `Attachments` | the `messageAttachment` elements: `OPFAttachmentName`, `…ContentType`, `…ContentID`; the stream is the zip entry named by `OPFAttachmentURL`; size is the entry's size (O4); an attachment whose entry is missing is listed with no content (O9). Converting to a message file or store leaves it out with the loss `AttachmentWithoutData`; an attachment whose entry is empty is written as an empty file |
 | `Provenance` | format Olm, the file, the folder, the zip entry's local header offset and size, the item's index |
 | `MimeSource` | `OPFMessageCopySource` when the record has one, as the XML text decodes. Neither sample archive has one; the element is in the published schema. |
 

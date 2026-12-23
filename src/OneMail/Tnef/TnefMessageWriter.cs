@@ -34,13 +34,13 @@ public static class TnefMessageWriter
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(output);
         var warnings = new List<string>();
-        WriteMessage(message, output, options ?? new TnefWriterOptions(), warnings, 0, "");
+        WriteMessage(message, output, options ?? new TnefWriterOptions(), warnings, new EmbeddedExpansion(message), 0, "");
         return warnings;
     }
 
     private readonly record struct WireProp(MapiTag Tag, MapiNamedProperty? Name, MapiProperty? Prop, byte[]? ObjectBytes);
 
-    private static void WriteMessage(MapiMessage m, Stream output, TnefWriterOptions o, List<string> warnings, int depth, string where)
+    private static void WriteMessage(MapiMessage m, Stream output, TnefWriterOptions o, List<string> warnings, EmbeddedExpansion expansion, int depth, string where)
     {
         var w = new TnefWriter(output, o.LegacyKey);
         MailEncoding enc = m.String8Encoding;
@@ -113,11 +113,11 @@ public static class TnefMessageWriter
 
         for (int i = 0; i < m.Attachments.Count; i++)
         {
-            WriteAttachment(w, m.Attachments[i], enc, o, warnings, depth, where + "attachment " + i);
+            WriteAttachment(w, m.Attachments[i], enc, o, warnings, expansion, depth, where + "attachment " + i);
         }
     }
 
-    private static void WriteAttachment(TnefWriter w, MapiAttachment a, MailEncoding enc, TnefWriterOptions o, List<string> warnings, int depth, string where)
+    private static void WriteAttachment(TnefWriter w, MapiAttachment a, MailEncoding enc, TnefWriterOptions o, List<string> warnings, EmbeddedExpansion expansion, int depth, string where)
     {
         int method = a.AttachMethodValue ?? 0;
         bool macBinary = a.Properties.Get(MapiPid.AttachEncoding, MapiType.Binary) is { } e && e.GetBytes().Span.SequenceEqual(new byte[] { 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x14, 0x03, 0x0B, 0x01 });
@@ -149,11 +149,16 @@ public static class TnefMessageWriter
             {
                 warnings.Add(where + ": embedded message nested deeper than " + o.MaxEmbeddingDepth + " was not written");
             }
+            else if (expansion.Enter(inner) is var refusal && refusal != EmbeddedRefusal.None)
+            {
+                warnings.Add(where + ": embedded message was not written. " + EmbeddedExpansion.Describe(refusal));
+            }
             else
             {
                 using var nested = new MemoryStream();
                 nested.Write(TnefMessageBuilder.MessageIid);
-                WriteMessage(inner, nested, o, warnings, depth + 1, where + " > ");
+                WriteMessage(inner, nested, o, warnings, expansion, depth + 1, where + " > ");
+                expansion.Leave(inner);
                 props.RemoveAll(p => p.Tag.Id == MapiPid.AttachDataBinary && p.Tag.PropertyType == MapiType.EmbeddedObject);
                 props.Add(new WireProp(new MapiTag(MapiPid.AttachDataBinary, MapiType.EmbeddedObject), null, null, nested.ToArray()));
             }

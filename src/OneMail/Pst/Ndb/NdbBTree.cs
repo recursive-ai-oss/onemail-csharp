@@ -162,12 +162,13 @@ internal sealed class BTreeWalker : IDisposable
     private ReadOnlySpan<byte> Entry(int depth, int i) => _pages[depth].AsSpan((i * _entrySize[depth]), _entrySize[depth]);
 
     /// <summary>Positions so that the next <see cref="MoveNext"/> returns the first leaf entry with key greater than or equal to <paramref name="key"/>.</summary>
-    public void Seek(ulong key)
+    /// <remarks>False when a page on the way to the key cannot be used.</remarks>
+    public bool Seek(ulong key)
     {
         Reset();
         if (!LoadRoot())
         {
-            return;
+            return false;
         }
 
         while (_level[_depth] > 0)
@@ -197,7 +198,7 @@ internal sealed class BTreeWalker : IDisposable
             if (!Load(d + 1, child, _level[d] - 1))
             {
                 // The child is unusable: carry on with the next sibling from here.
-                return;
+                return false;
             }
 
             _depth = d + 1;
@@ -212,6 +213,7 @@ internal sealed class BTreeWalker : IDisposable
 
         _index[leaf] = j;
         _haveLast = false;
+        return true;
     }
 
     /// <summary>Advances to the next leaf entry in key order. The entry span is valid until the next call.</summary>
@@ -311,8 +313,8 @@ public abstract class NdbBTree<TEntry> : IEnumerable<TEntry>
     private protected bool TryGetByKey(ulong key, out TEntry entry)
     {
         _lookup ??= new BTreeWalker(File, IsNbt);
-        _lookup.Seek(key);
-        if (_lookup.MoveNext(out ReadOnlySpan<byte> raw, out ulong found) && found == key)
+        // A key below a page that cannot be used cannot be found, so the siblings after it are not searched.
+        if (_lookup.Seek(key) && _lookup.MoveNext(out ReadOnlySpan<byte> raw, out ulong found) && found == key)
         {
             entry = Decode(raw);
             return true;

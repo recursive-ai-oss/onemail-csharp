@@ -100,6 +100,7 @@ internal sealed class PstItemWriter
     {
         public uint Ltp;
         public uint Attach = 0x400;
+        public EmbeddedExpansion? Expansion;
         public Nid NextLtp() => new((++Ltp << 5) | (uint)NidType.Ltp);
         public Nid NextAttachment() => new((Attach++ << 5) | (uint)NidType.Attachment);
     }
@@ -679,7 +680,7 @@ internal sealed class PstItemWriter
 
         if (attachments.Count > 0)
         {
-            extra.AddRange(WriteAttachments(attachments, ctx, depth, location, ref size));
+            extra.AddRange(WriteAttachments(m, attachments, ctx, depth, location, ref size));
         }
 
         int flags = 0;
@@ -884,7 +885,7 @@ internal sealed class PstItemWriter
         return new SubnodeEntry(new Nid(PstBuilder.NidRecipientTable), t.Data, t.WriteSubnodes(blocks));
     }
 
-    private List<SubnodeEntry> WriteAttachments(IReadOnlyList<MapiAttachment> attachments, Ctx ctx, int depth, string location, ref long size)
+    private List<SubnodeEntry> WriteAttachments(MapiMessage m, IReadOnlyList<MapiAttachment> attachments, Ctx ctx, int depth, string location, ref long size)
     {
         NdbBlockBuilder blocks = _file.Blocks;
         var entries = new List<SubnodeEntry>();
@@ -907,10 +908,17 @@ internal sealed class PstItemWriter
                     Report(PstWriteDefectKind.EmbeddingTooDeep, loc, $"embedded messages are nested deeper than {_options.MaxEmbeddingDepth}; the embedded message was left out");
                     embedded = null;
                 }
+                else if ((ctx.Expansion ??= new EmbeddedExpansion(m)).Enter(embedded) is var refusal && refusal != EmbeddedRefusal.None)
+                {
+                    // The first embedded message met is the top-level one's, so the record starts with the item being written.
+                    Report(PstWriteDefectKind.EmbeddingTooDeep, loc, EmbeddedExpansion.Describe(refusal) + " It was left out.");
+                    embedded = null;
+                }
                 else
                 {
                     Nid embNid = _nextEmbeddedMessage?.Invoke() ?? ctx.NextLtp();
                     WrittenObject eo = WriteMessageObject(embedded, embNid.Value, ctx, depth + 1, loc + " embedded");
+                    ctx.Expansion.Leave(embedded);
                     extra.Add(new SubnodeEntry(embNid, eo.Data, eo.Sub));
                     embeddedSize = eo.Size;
                     // MS-PST 2.3.3.5 and 2.4.6.2.2: the object property holds the embedded message's subnode NID and its size.

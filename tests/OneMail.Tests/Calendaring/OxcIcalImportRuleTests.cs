@@ -191,6 +191,25 @@ public sealed class OxcIcalImportRuleTests
     }
 
     [Fact]
+    public void ManyMovedInstancesArePairedInOnePass()
+    {
+        DateTime first = new(2026, 1, 5, 9, 0, 0);
+        static string Stamp(DateTime d) => d.ToString("yyyyMMdd'T'HHmmss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+        string Dates(int hours) => string.Join(',', Enumerable.Range(1, 1000).Select(i => Stamp(first.AddDays(i).AddHours(hours))));
+        string text = string.Concat(Enumerable.Range(0, 5).Select(n =>
+            $"BEGIN:VEVENT\nUID:{n}\nDTSTART:{Stamp(first)}\nDTEND:{Stamp(first.AddHours(1))}\nRRULE:FREQ=DAILY\nEXDATE:{Dates(0)}\nRDATE:{Dates(5)}\nEND:VEVENT\n"));
+        IcsComponent cal = Cal(text.TrimEnd());
+        System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+        var results = IcsToMapiConverter.ConvertAll(cal);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), watch.Elapsed.ToString());
+        Assert.Equal(5, results.Count);
+        OutlookAppointment a = OutlookAppointment.TryCreate(results[4].Value)!;
+        Assert.Equal(1000, a.Exceptions.Count);
+        Assert.Equal(first.AddDays(1000).AddHours(5), a.Exceptions[999].Start);
+        Assert.Equal(first.AddDays(1000), a.Exceptions[999].OriginalStart);
+    }
+
+    [Fact]
     public void ASeriesAcrossAChangeOfTheZonesRulesKeepsItsInstants()
     {
         // The United States moved daylight saving time in 2007; one rule for the whole series would be an hour out in some weeks.

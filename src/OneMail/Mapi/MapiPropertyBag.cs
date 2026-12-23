@@ -74,6 +74,13 @@ public sealed class MapiPropertyBag : IReadOnlyList<MapiProperty>
         return _items.RemoveAll(p => p.Tag == tag) > 0;
     }
 
+    // Removes every property with any of the tags, in one pass.
+    internal void RemoveAll(HashSet<MapiTag> tags)
+    {
+        Version++;
+        _items.RemoveAll(p => tags.Contains(p.Tag));
+    }
+
     /// <summary>Finds a property by its exact tag (ID and type).</summary>
     /// <param name="tag">The tag.</param>
     /// <returns>The last property with that tag, or null.</returns>

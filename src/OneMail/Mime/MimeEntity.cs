@@ -332,6 +332,21 @@ public abstract partial class MimeEntity
 
     internal abstract IEnumerable<MimeEntity> ChildEntities();
 
+    // An entity with no parent can hold this one only as the root of its tree; taking it in would make the tree a loop.
+    private protected void RefuseHolder(MimeEntity child, string parameter)
+    {
+        MimeEntity root = this;
+        while (root.Parent is not null)
+        {
+            root = root.Parent;
+        }
+
+        if (ReferenceEquals(root, child))
+        {
+            throw new ArgumentException("An entity cannot be put inside itself.", parameter);
+        }
+    }
+
     internal void MarkModified()
     {
         for (MimeEntity? e = this; e is not null; e = e.Parent)
@@ -1002,6 +1017,7 @@ public sealed class MimeMessagePart : MimeEntity
     public override MimeEntityType EntityType => MimeEntityType.Message;
 
     /// <summary>The embedded message, or null when there is none.</summary>
+    /// <exception cref="ArgumentException">On setting: the entity already has a parent, or is this part or one that holds it.</exception>
     public MimeEntity? Message
     {
         get => _message;
@@ -1010,6 +1026,11 @@ public sealed class MimeMessagePart : MimeEntity
             if (value?.Parent is not null)
             {
                 throw new ArgumentException("The entity already has a parent.", nameof(value));
+            }
+
+            if (value is not null)
+            {
+                RefuseHolder(value, nameof(value));
             }
 
             if (_message is not null)
@@ -1137,13 +1158,13 @@ public sealed partial class MimeMultipart : MimeEntity
 
     /// <summary>Appends a child. Its delimiter is generated when the multipart is written.</summary>
     /// <param name="child">An entity with no parent.</param>
-    /// <exception cref="ArgumentException">The entity already has a parent.</exception>
+    /// <exception cref="ArgumentException">The entity already has a parent, or is this multipart or one that holds it.</exception>
     public void Add(MimeEntity child) => Insert(_children.Count, child);
 
     /// <summary>Inserts a child at <paramref name="index"/>.</summary>
     /// <param name="index">Position.</param>
     /// <param name="child">An entity with no parent.</param>
-    /// <exception cref="ArgumentException">The entity already has a parent.</exception>
+    /// <exception cref="ArgumentException">The entity already has a parent, or is this multipart or one that holds it.</exception>
     public void Insert(int index, MimeEntity child)
     {
         ArgumentNullException.ThrowIfNull(child);
@@ -1152,6 +1173,7 @@ public sealed partial class MimeMultipart : MimeEntity
             throw new ArgumentException("The entity already has a parent.", nameof(child));
         }
 
+        RefuseHolder(child, nameof(child));
         child.Parent = this;
         _children.Insert(index, child);
         _delimiters.Insert(index, null);

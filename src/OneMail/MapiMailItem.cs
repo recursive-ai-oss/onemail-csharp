@@ -344,15 +344,28 @@ public sealed class MapiMailItem : IMailItem
     {
         get
         {
-            foreach (MapiDefect d in AllDefects(_message))
+            foreach (MapiDefect d in AllDefects(_message, new HashSet<MapiMessage>(ReferenceEqualityComparer.Instance)))
             {
                 yield return new MailDefect("mapi", d.Kind.ToString(), d.Offset, d.IsAmbiguity);
             }
         }
     }
 
-    private static IEnumerable<MapiDefect> AllDefects(MapiMessage m)
+    // A message attached in more than one place gives its defects once; one that contains itself ends there.
+    private static IEnumerable<MapiDefect> AllDefects(MapiMessage m, HashSet<MapiMessage> visited)
     {
+        if (!visited.Add(m))
+        {
+            yield break;
+        }
+
+        // Loading the lists and the embedded messages adds defects to the message and its attachments, so it comes first.
+        _ = m.Recipients;
+        foreach (MapiAttachment a in m.Attachments)
+        {
+            _ = a.EmbeddedMessage;
+        }
+
         foreach (MapiDefect d in m.Defects)
         {
             yield return d;
@@ -380,7 +393,7 @@ public sealed class MapiMailItem : IMailItem
 
             if (a.EmbeddedMessage is { } e)
             {
-                foreach (MapiDefect d in AllDefects(e))
+                foreach (MapiDefect d in AllDefects(e, visited))
                 {
                     yield return d;
                 }
@@ -463,7 +476,7 @@ internal sealed class MapiMailBody(MapiMessage owner, MapiProperty property, str
 }
 
 /// <summary>An attachment of a MAPI message as <see cref="IMailAttachment"/>.</summary>
-internal sealed class MapiMailAttachment(MapiAttachment attachment, MailProvenance parent) : IMailAttachment
+internal sealed class MapiMailAttachment(MapiAttachment attachment, MailProvenance parent) : IMailAttachment, ICarriedAttachment
 {
     private MapiMailItem? _embedded;
     private bool _embeddedTried;
@@ -529,6 +542,24 @@ internal sealed class MapiMailAttachment(MapiAttachment attachment, MailProvenan
     // An embedded message has no flat bytes to give: it is read through Embedded.
     public Stream Open() =>
         attachment.EmbeddedMessage is null ? attachment.Properties.Get(MapiPid.AttachDataBinary, MapiType.Binary)?.OpenRead() ?? new MemoryStream([], writable: false) : new MemoryStream([], writable: false);
+
+    internal MapiMessage? EmbeddedMessage => attachment.EmbeddedMessage;
+
+    // An attachment with no data property (a reference to a file, an OLE object) has nothing to give, and neither has one whose value the
+    // file no longer holds whole, or one over what its message may load.
+    public Stream? TryOpen(out long length)
+    {
+        length = -1;
+        if (attachment.Properties.Get(MapiPid.AttachDataBinary, MapiType.Binary) is not { } p
+            || p.Source is Pst.Messaging.PstLazyValue lazy && !lazy.Admit()
+            || CarriedContent.IsCut(attachment, p))
+        {
+            return null;
+        }
+
+        length = p.GetByteLength();
+        return p.OpenRead();
+    }
 
     public IMailItem? Embedded
     {

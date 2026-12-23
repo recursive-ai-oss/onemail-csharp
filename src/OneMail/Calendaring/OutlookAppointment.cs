@@ -506,30 +506,50 @@ public sealed class OutlookAppointment
             }
         }
 
-        List<(MapiAttachment A, MapiMessage M)> unused = [.. candidates];
+        // Each exception takes the first unused attachment that starts when it does; indexed, since a series can hold thousands.
+        Dictionary<uint, Queue<int>> byStart = [];
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            // PidTagExceptionStartTime is the new start as local time stored in a PtypTime (MS-OXOCAL 2.2.10.1.4).
+            if (candidates[i].A.Properties.Get(OutlookNames.PidTagExceptionStartTime, MapiType.Time)?.AsTime() is { } start)
+            {
+                uint minutes = OutlookMinutes.FromDateTime(start.UtcDateTime);
+                if (!byStart.TryGetValue(minutes, out Queue<int>? queue))
+                {
+                    byStart[minutes] = queue = new();
+                }
+
+                queue.Enqueue(i);
+            }
+        }
+
+        bool[] used = new bool[candidates.Count];
+        int firstUnused = 0;
         foreach (ExceptionInfo info in r.Exceptions)
         {
-            (MapiAttachment A, MapiMessage M)? hit = null;
-            foreach ((MapiAttachment A, MapiMessage M) c in unused)
+            int hit = -1;
+            if (byStart.TryGetValue(info.StartDateTime, out Queue<int>? matching))
             {
-                // PidTagExceptionStartTime is the new start as local time stored in a PtypTime (MS-OXOCAL 2.2.10.1.4).
-                DateTimeOffset? s = c.A.Properties.Get(OutlookNames.PidTagExceptionStartTime, MapiType.Time)?.AsTime();
-                if (s is { } sv && OutlookMinutes.FromDateTime(sv.UtcDateTime) == info.StartDateTime)
+                while (hit < 0 && matching.TryDequeue(out int i))
                 {
-                    hit = c;
-                    break;
+                    hit = used[i] ? -1 : i;
                 }
             }
 
-            if (hit is null && unused.Count > 0 && candidates.Count == r.Exceptions.Count)
+            while (firstUnused < used.Length && used[firstUnused])
             {
-                hit = unused[0];
+                firstUnused++;
             }
 
-            if (hit is { } h)
+            if (hit < 0 && firstUnused < used.Length && candidates.Count == r.Exceptions.Count)
             {
-                unused.Remove(h);
-                list.Add(new OutlookModifiedInstance(info, h.A, h.M));
+                hit = firstUnused;
+            }
+
+            if (hit >= 0)
+            {
+                used[hit] = true;
+                list.Add(new OutlookModifiedInstance(info, candidates[hit].A, candidates[hit].M));
             }
             else
             {
@@ -538,7 +558,7 @@ public sealed class OutlookAppointment
             }
         }
 
-        foreach ((MapiAttachment A, MapiMessage M) c in unused)
+        foreach ((MapiAttachment A, MapiMessage M) c in candidates.Where((_, i) => !used[i]))
         {
             if (OutlookAppointment.KindOf(c.M.MessageClass) == OutlookAppointmentKind.Exception)
             {

@@ -45,7 +45,9 @@ public sealed class OxcMailExportOptions
     /// never replaced: writing the result throws <see cref="Mime.MimeBoundaryCollisionException"/> when the content collides with it.</summary>
     public Func<string>? BoundaryFactory { get; init; }
 
-    /// <summary>The deepest nesting of embedded messages converted; a deeper one is left out and reported. Default 16.</summary>
+    /// <summary>The deepest nesting of embedded messages converted; a deeper one is left out and reported. Default 16. A message that contains
+    /// itself, and copies of one message object beyond 1,024 repeats (or 256 MiB from third and later copies), are left out and reported
+    /// the same way.</summary>
     public int MaxEmbeddedDepth { get; init; } = 16;
 }
 
@@ -68,7 +70,7 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
     {
         ArgumentNullException.ThrowIfNull(source);
         var report = new LossReport();
-        MimeEntity root = new Exporter(_options, report).Export(source, string.Empty, 0);
+        MimeEntity root = new Exporter(_options, report, new EmbeddedExpansion(source)).Export(source, string.Empty, 0);
         return new ConversionResult<MimeEntity>(root, report);
     }
 
@@ -141,7 +143,16 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
     // The address-field spelling (display names as RFC 2047 words) for other converters that write mailbox fields.
     internal static string FormatMailbox(string? name, string address) => Exporter.FormatMailbox(name, address);
 
-    private sealed class Exporter(OxcMailExportOptions options, LossReport report)
+    // The export composing carries inside a message: see CarriedContent. Convert takes every value as it reads.
+    // A caller that converts several messages of one model passes its own walk record, in which the source is already entered.
+    internal ConversionResult<MimeEntity> ConvertCarried(MapiMessage source, CarriedContent carried, EmbeddedExpansion? expansion = null)
+    {
+        var report = new LossReport();
+        MimeEntity root = new Exporter(_options, report, expansion ?? new EmbeddedExpansion(source), carried).Export(source, string.Empty, 0);
+        return new ConversionResult<MimeEntity>(root, report);
+    }
+
+    private sealed class Exporter(OxcMailExportOptions options, LossReport report, EmbeddedExpansion expansion, CarriedContent? carried = null)
     {
         // Header names that came from PS_INTERNET_HEADERS properties rather than from a property with a defined mapping.
         private readonly HashSet<string> named = new(StringComparer.OrdinalIgnoreCase);
@@ -382,8 +393,16 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
                     return null;
                 }
 
+                EmbeddedRefusal refusal = expansion.Enter(embedded);
+                if (refusal != EmbeddedRefusal.None)
+                {
+                    report.Add("mapi", fileName ?? "embedded message", LossKind.Dropped, "EmbeddedMessageTooDeep", EmbeddedExpansion.Describe(refusal), where);
+                    return null;
+                }
+
                 var inner = new LossReport();
-                MimeEntity innerRoot = new Exporter(options, inner).Export(embedded, string.Empty, depth + 1);
+                MimeEntity innerRoot = new Exporter(options, inner, expansion, carried).Export(embedded, string.Empty, depth + 1);
+                expansion.Leave(embedded);
                 report.Merge(inner, where + "/message");
                 var mp = new MimeMessagePart { Message = innerRoot };
                 part = mp;
@@ -402,6 +421,31 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
                 {
                     report.Add("mapi", fileName ?? "attachment", LossKind.Dropped, "AttachmentWithoutData", method == 6 ? "The OLE object has no flat data (its storage is not an Internet form)." : "The attachment has no data property.", where);
                     return null;
+                }
+
+                if (data.Source is Pst.Messaging.PstLazyValue lazy && !lazy.Admit())
+                {
+                    report.Add("mapi", fileName ?? "attachment", LossKind.Dropped, "AttachmentWithoutData", "The attachment data is over the limit on what one message may load.", where);
+                    return null;
+                }
+
+                ReadOnlyMemory<byte> content = default;
+                if (carried is not null)
+                {
+                    bool cut = CarriedContent.IsCut(a, data);
+                    long encoded = (data.GetByteLength() + 2) / 3 * 4;   // the least the part can take: its base64
+                    if (!cut && !carried.Fits(encoded))
+                    {
+                        return null;
+                    }
+
+                    if (cut || (content = data.GetBytes()).Length < data.GetByteLength())
+                    {
+                        report.Add("mapi", fileName ?? "attachment", LossKind.Dropped, "AttachmentWithoutData", "The attachment data is cut short or cannot be read.", where);
+                        return null;
+                    }
+
+                    carried.Take(encoded);
                 }
 
                 string? type = a.MimeType?.Trim().ToLowerInvariant();
@@ -423,7 +467,7 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
                 }
 
                 var mime = new MimePart(type + (fileName is null ? string.Empty : MimeHeaderValue.Parameter("name", OneLine(fileName))));
-                mime.SetDecodedContent(data.GetBytes().Span, ContentTransferEncoding.Base64);
+                mime.SetDecodedContent((carried is null ? data.GetBytes() : content).Span, ContentTransferEncoding.Base64);
                 part = mime;
             }
 

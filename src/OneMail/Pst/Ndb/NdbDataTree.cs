@@ -13,15 +13,19 @@ namespace RecursiveAI.OneMail.Pst.Ndb;
 public sealed class NdbDataTree : IDisposable
 {
     private readonly NdbFile _file;
-    private readonly List<BlockEntry> _leaves = [];
-    private readonly List<long> _starts = [];
+    private readonly DataListing _listing;
+    private readonly List<BlockEntry> _leaves;
+    private readonly List<long> _starts;
     private byte[]? _cache;
     private int _cachedLeaf = -1;
     private int _cachedLength;
 
-    internal NdbDataTree(NdbFile file, Bid root)
+    internal NdbDataTree(NdbFile file, Bid root, DataListing listing)
     {
         _file = file;
+        _listing = listing;
+        _leaves = listing.Leaves;
+        _starts = listing.Starts;
         Root = root;
     }
 
@@ -29,7 +33,10 @@ public sealed class NdbDataTree : IDisposable
     public Bid Root { get; }
 
     /// <summary>The total number of data bytes, after any decompression: the sum of the leaf sizes.</summary>
-    public long Length { get; private set; }
+    public long Length => _listing.Length;
+
+    // True when blocks listed again were left out, or the tree is over the leaf limit.
+    internal bool Cut => _listing.Cut;
 
     /// <summary>The number of data blocks.</summary>
     public int LeafCount => _leaves.Count;
@@ -67,17 +74,10 @@ public sealed class NdbDataTree : IDisposable
     }
 
     // The XBLOCKs the walk met, in order, with the leaves each names; a data tree rewritten in part keeps the XBLOCKs it did not change.
-    internal List<(Bid Bid, int FirstLeaf, int Count, int Entries)> XBlocks { get; } = [];
+    internal List<(Bid Bid, int FirstLeaf, int Count, int Entries)> XBlocks => _listing.XBlocks;
 
     // 0 for a root that is a data block, 1 for an XBLOCK, 2 for an XXBLOCK.
-    internal int RootLevel { get; set; }
-
-    internal void AddLeaf(in BlockEntry leaf, int logicalSize)
-    {
-        _leaves.Add(leaf);
-        _starts.Add(Length);
-        Length += logicalSize;
-    }
+    internal int RootLevel => _listing.RootLevel;
 
     /// <summary>Copies bytes from the stream starting at <paramref name="offset"/>.</summary>
     /// <param name="offset">Position in the stream.</param>
@@ -153,11 +153,45 @@ public sealed class NdbDataTree : IDisposable
     }
 }
 
+/// <summary>The data blocks of one data tree, in stream order.</summary>
+internal sealed class DataListing
+{
+    public List<BlockEntry> Leaves { get; } = [];
+
+    public List<long> Starts { get; } = [];
+
+    public long Length { get; private set; }
+
+    public List<(Bid Bid, int FirstLeaf, int Count, int Entries)> XBlocks { get; } = [];
+
+    public int RootLevel { get; set; }
+
+    // The places in the file listed so far, while the tree is being listed.
+    public HashSet<ulong>? Seen { get; set; }
+
+    public int Repeats { get; set; }
+
+    public bool OverLimit { get; set; }
+
+    public bool Cut => Repeats > 0 || OverLimit;
+
+    public void Add(in BlockEntry leaf, int logicalSize)
+    {
+        Leaves.Add(leaf);
+        Starts.Add(Length);
+        Length += logicalSize;
+    }
+}
+
+/// <summary>What one XBLOCK lists.</summary>
+internal sealed record XBlockListing(BlockEntry[] Leaves, int[] Sizes, int Entries, uint Total);
+
 /// <summary>The subnodes of one node: a tree of SIBLOCKs and SLBLOCKs flattened into a list (MS-PST 2.2.2.8.3.3).</summary>
 public sealed class SubnodeTree
 {
     private readonly List<SubnodeEntry> _entries = [];
     private bool _unsorted;
+    private Dictionary<uint, SubnodeEntry>? _byNid;
 
     internal SubnodeTree(Bid root)
     {
@@ -213,36 +247,84 @@ public sealed class SubnodeTree
             return false;
         }
 
-        foreach (SubnodeEntry e in _entries)
+        // A node may look up as many subnodes as it has, so the entries are indexed rather than scanned each time.
+        if (_byNid is null)
         {
-            if (e.Nid == nid)
+            _byNid = new Dictionary<uint, SubnodeEntry>(_entries.Count);
+            foreach (SubnodeEntry e in _entries)
             {
-                entry = e;
-                return true;
+                _byNid.TryAdd(e.Nid.Value, e);
             }
         }
 
-        entry = default;
-        return false;
+        return _byNid.TryGetValue(nid.Value, out entry);
     }
 }
 
 public sealed partial class NdbFile
 {
+    private readonly NdbListings<DataListing> _dataListings = new();
+    private readonly NdbListings<XBlockListing> _xblocks = new();
+    private readonly NdbListings<SubnodeTree> _subnodeListings = new();
+
+    // What listing each data tree found, kept for as long as the index is: a few words for a block of the file, so never dropped.
+    private readonly Dictionary<ulong, (long Length, int Leaves, bool Cut, NdbDefect[] Defects)> _dataSizes = [];
+    private long _expandedBytes = -1;
+
+    /// <summary>
+    /// The file's length, or, where blocks are compressed, the total size of its data blocks once expanded, each place in the file counted
+    /// once. Measured on first use. Blocks that nothing refers to count too, so callers cap it at a multiple of the length.
+    /// </summary>
+    internal long ExpandedBytes
+    {
+        get
+        {
+            if (_expandedBytes < 0)
+            {
+                long total = 0;
+                if (Format == NdbFormat.Unicode4K)
+                {
+                    var seen = new HashSet<ulong>();
+                    foreach (BlockEntry b in Blocks)
+                    {
+                        if (!b.Bid.IsInternal && seen.Add(b.Block.Ib))
+                        {
+                            total += LogicalSize(b);
+                        }
+                    }
+                }
+
+                _expandedBytes = Math.Max(Length, total);
+            }
+
+            return _expandedBytes;
+        }
+    }
+
+    /// <summary>The expanded size, at most <paramref name="times"/> the file's length.</summary>
+    internal long ContentBytes(int times) => Math.Min(ExpandedBytes, times * Math.Min(Length, long.MaxValue / times));
+
     /// <summary>
     /// Opens the data stream of a node or subnode from its data BID: a single block, or the XBLOCK/XXBLOCK tree.
     /// </summary>
     /// <param name="data">The data BID from an <see cref="NodeEntry"/> or <see cref="SubnodeEntry"/>. Null gives an empty stream.</param>
     /// <returns>
     /// The tree, or null when the root block is missing from the BBT or unreadable. Problems inside the tree (a missing
-    /// child, an inconsistent size) are defects and the readable part is returned.
+    /// child, an inconsistent size) are defects and the readable part is returned. A tree may list a block more than once only
+    /// while the stream stays within what the file holds; past that, a block listed again is left out
+    /// (<see cref="NdbDefectKind.DataTreeTooLarge"/>).
     /// </returns>
     public NdbDataTree? OpenDataTree(Bid data)
     {
-        var tree = new NdbDataTree(this, data);
         if (data.IsNull)
         {
-            return tree;
+            return new NdbDataTree(this, data, new DataListing());
+        }
+
+        if (data.IsInternal && _dataListings.TryGet(data, out DataListing known, out NdbDefect[] found))
+        {
+            Replay(found);
+            return new NdbDataTree(this, data, known);
         }
 
         if (!Blocks.TryGet(data, out BlockEntry root))
@@ -251,36 +333,66 @@ public sealed partial class NdbFile
             return null;
         }
 
+        var listing = new DataListing();
         if (!data.IsInternal)
         {
-            tree.AddLeaf(root, LogicalSize(root));
-            return tree;
+            listing.Add(root, LogicalSize(root));
+            return new NdbDataTree(this, data, listing);
         }
 
         byte[] buf = ArrayPool<byte>.Shared.Rent(Layout.MaxBlockData);
+        DefectCapture? outer = _capture;
+        var mine = new DefectCapture();
         try
         {
+            _capture = mine;
             if (!TryReadBlock(root, buf, out int len, out _))
             {
                 return null;
             }
 
-            long declared = WalkDataTree(tree, root, buf.AsSpan(0, len), expectedLevel: -1);
-            if (declared >= 0 && declared != tree.Length)
+            long declared = WalkDataTree(listing, root, buf.AsSpan(0, len));
+            if (listing.Repeats > 0)
             {
-                Report(NdbDefectKind.DataTreeSizeMismatch, (long)root.Block.Ib, $"lcbTotal says {declared} bytes, the data blocks hold {tree.Length}");
+                Report(NdbDefectKind.DataTreeTooLarge, (long)root.Block.Ib, $"{listing.Repeats} block(s) that data tree {data} lists again are left out: it would hold more than the file does");
             }
 
-            return tree;
+            if (declared >= 0 && declared != listing.Length)
+            {
+                Report(NdbDefectKind.DataTreeSizeMismatch, (long)root.Block.Ib, $"lcbTotal says {declared} bytes, the data blocks hold {listing.Length}");
+            }
+
+            listing.Seen = null;
+            NdbDefect[] wrong = mine.ToArray();
+            _dataListings.Add(data, listing, wrong, listing.Leaves.Count + listing.XBlocks.Count);
+            _dataSizes[data.Normalized.Value] = (listing.Length, listing.Leaves.Count, listing.Cut, wrong);
+            return new NdbDataTree(this, data, listing);
         }
         finally
         {
+            _capture = outer;
             ArrayPool<byte>.Shared.Return(buf);
         }
     }
 
+    // The length and leaf count OpenDataTree would give, with the defects it would report, without listing a tree a second time. Any number of
+    // values may name a tree, and only their sizes are needed to count them. False when the tree cannot be opened.
+    internal bool TryGetDataSize(Bid data, out long length, out int leaves, out bool cut)
+    {
+        if (data.IsInternal && _dataSizes.TryGetValue(data.Normalized.Value, out (long Length, int Leaves, bool Cut, NdbDefect[] Defects) known))
+        {
+            (length, leaves, cut) = (known.Length, known.Leaves, known.Cut);
+            Replay(known.Defects);
+            return true;
+        }
+
+        using NdbDataTree? tree = OpenDataTree(data);
+        (length, leaves, cut) = tree is null ? (0, 0, false) : (tree.Length, tree.LeafCount, tree.Cut);
+        return tree is not null;
+    }
+
     // On a 4 KiB file a compressed block stores its uncompressed size in the block trailer; elsewhere the size is cb.
-    private int LogicalSize(in BlockEntry entry)
+    internal int LogicalSize(in BlockEntry entry)
     {
         if (Layout.Format != NdbFormat.Unicode4K || entry.Bid.IsInternal)
         {
@@ -305,96 +417,199 @@ public sealed partial class NdbFile
     }
 
     // MS-PST 2.2.2.8.3.2: XBLOCK (level 1) lists data blocks; XXBLOCK (level 2) lists XBLOCKs. Returns lcbTotal of this block, or -1 when the header is bad.
-    private long WalkDataTree(NdbDataTree tree, in BlockEntry block, ReadOnlySpan<byte> data, int expectedLevel)
+    private long WalkDataTree(DataListing listing, in BlockEntry block, ReadOnlySpan<byte> data)
     {
         long ib = (long)block.Block.Ib;
+        if (!TryReadTreeHeader(block, data, expectedLevel: -1, out int level, out int cEnt, out uint lcbTotal))
+        {
+            return -1;
+        }
+
+        listing.RootLevel = level;
+        if (level == 1)
+        {
+            Append(listing, block, ListXBlock(block, data, cEnt, lcbTotal));
+            return lcbTotal;
+        }
+
         int idSize = Layout.IdSize;
-        if (data.Length < 8 || data[0] != 0x01)
-        {
-            Report(NdbDefectKind.DataTreeBadHeader, ib, $"block {block.Bid} is internal but its btype is not 1 (XBLOCK/XXBLOCK)");
-            return -1;
-        }
-
-        int level = data[1];
-        int cEnt = BinaryPrimitives.ReadUInt16LittleEndian(data[2..]);
-        uint lcbTotal = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
-        if (level is not (1 or 2) || (expectedLevel >= 0 && level != expectedLevel))
-        {
-            Report(level > 2 || (expectedLevel >= 0 && level >= expectedLevel) ? NdbDefectKind.DataTreeTooDeep : NdbDefectKind.DataTreeBadHeader, ib, $"data tree block {block.Bid} has cLevel {level}");
-            return -1;
-        }
-
-        if (8L + ((long)cEnt * idSize) > data.Length)
-        {
-            Report(NdbDefectKind.DataTreeBadHeader, ib, $"cEnt {cEnt} entries do not fit in the {data.Length}-byte block");
-            return -1;
-        }
-
-        byte[]? child = null;
-        int firstLeaf = tree.LeafCount;
-        if (expectedLevel < 0)
-        {
-            tree.RootLevel = level;
-        }
-
+        byte[] child = ArrayPool<byte>.Shared.Rent(Layout.MaxBlockData);
         try
         {
+            var listed = new HashSet<ulong>();
+
+            // Children that add nothing to the stream. Listing one again would only say the same again.
+            var empty = new HashSet<ulong>();
             for (int i = 0; i < cEnt; i++)
             {
                 ulong raw = idSize == 8 ? BinaryPrimitives.ReadUInt64LittleEndian(data[(8 + (i * 8))..]) : BinaryPrimitives.ReadUInt32LittleEndian(data[(8 + (i * 4))..]);
                 var bid = new Bid(raw);
-                if (!Blocks.TryGet(bid, out BlockEntry entry))
+                if (empty.Contains(raw))
                 {
-                    Report(NdbDefectKind.DataTreeChildMissing, ib, $"data tree child {bid} is not in the block B-tree");
                     continue;
                 }
 
-                if (level == 1)
+                if (!Blocks.TryGet(bid, out BlockEntry entry))
                 {
-                    if (bid.IsInternal)
-                    {
-                        Report(NdbDefectKind.DataTreeTooDeep, ib, $"XBLOCK child {bid} is itself an internal block");
-                        continue;
-                    }
+                    Report(NdbDefectKind.DataTreeChildMissing, ib, $"data tree child {bid} is not in the block B-tree");
+                    empty.Add(raw);
+                    continue;
+                }
 
-                    if (tree.LeafCount >= Options.MaxDataTreeLeaves)
-                    {
-                        Report(NdbDefectKind.DataTreeTooLarge, ib, $"more than {Options.MaxDataTreeLeaves} data blocks; the rest is ignored");
-                        return lcbTotal;
-                    }
+                if (!bid.IsInternal)
+                {
+                    Report(NdbDefectKind.DataTreeBadHeader, ib, $"XXBLOCK child {bid} is a data block, not an XBLOCK");
+                    empty.Add(raw);
+                    continue;
+                }
 
-                    tree.AddLeaf(entry, LogicalSize(entry));
+                // An XBLOCK listed again, once the stream is as large as the file, holds only blocks to be left out.
+                if (!listed.Add(entry.Block.Ib) && IsFull(listing, 0))
+                {
+                    listing.Repeats++;
+                    continue;
+                }
+
+                XBlockListing? x = null;
+                if (_xblocks.TryGet(bid, out XBlockListing known, out NdbDefect[] found))
+                {
+                    Replay(found);
+                    x = ReferenceEquals(known, UnlistedXBlock) ? null : known;
                 }
                 else
                 {
-                    if (!bid.IsInternal)
+                    DefectCapture? outer = _capture;
+                    var mine = new DefectCapture();
+                    _capture = mine;
+                    try
                     {
-                        Report(NdbDefectKind.DataTreeBadHeader, ib, $"XXBLOCK child {bid} is a data block, not an XBLOCK");
-                        continue;
-                    }
+                        if (TryReadBlock(entry, child, out int len, out _)
+                            && TryReadTreeHeader(entry, child.AsSpan(0, len), expectedLevel: 1, out _, out int n, out uint total))
+                        {
+                            x = ListXBlock(entry, child.AsSpan(0, len), n, total);
+                        }
 
-                    child ??= ArrayPool<byte>.Shared.Rent(Layout.MaxBlockData);
-                    if (TryReadBlock(entry, child, out int len, out _))
+                        // A block that cannot be listed is remembered too, so that it is not read again for every tree that names it.
+                        _xblocks.Add(bid, x ?? UnlistedXBlock, mine.ToArray(), x?.Leaves.Length ?? 0);
+                    }
+                    finally
                     {
-                        WalkDataTree(tree, entry, child.AsSpan(0, len), expectedLevel: 1);
+                        _capture = outer;
+                        outer?.Add(mine);
                     }
                 }
-            }
 
-            if (level == 1)
-            {
-                tree.XBlocks.Add((block.Bid, firstLeaf, tree.LeafCount - firstLeaf, cEnt));
+                if (x is null || x.Leaves.Length == 0)
+                {
+                    empty.Add(raw);
+                }
+
+                if (x is not null && !Append(listing, entry, x))
+                {
+                    break;
+                }
             }
         }
         finally
         {
-            if (child is not null)
-            {
-                ArrayPool<byte>.Shared.Return(child);
-            }
+            ArrayPool<byte>.Shared.Return(child);
         }
 
         return lcbTotal;
+    }
+
+    private static readonly XBlockListing UnlistedXBlock = new([], [], 0, 0);
+
+    private bool TryReadTreeHeader(in BlockEntry block, ReadOnlySpan<byte> data, int expectedLevel, out int level, out int cEnt, out uint lcbTotal)
+    {
+        long ib = (long)block.Block.Ib;
+        level = cEnt = 0;
+        lcbTotal = 0;
+        if (data.Length < 8 || data[0] != 0x01)
+        {
+            Report(NdbDefectKind.DataTreeBadHeader, ib, $"block {block.Bid} is internal but its btype is not 1 (XBLOCK/XXBLOCK)");
+            return false;
+        }
+
+        level = data[1];
+        cEnt = BinaryPrimitives.ReadUInt16LittleEndian(data[2..]);
+        lcbTotal = BinaryPrimitives.ReadUInt32LittleEndian(data[4..]);
+        if (level is not (1 or 2) || (expectedLevel >= 0 && level != expectedLevel))
+        {
+            Report(level > 2 || (expectedLevel >= 0 && level >= expectedLevel) ? NdbDefectKind.DataTreeTooDeep : NdbDefectKind.DataTreeBadHeader, ib, $"data tree block {block.Bid} has cLevel {level}");
+            return false;
+        }
+
+        if (8L + ((long)cEnt * Layout.IdSize) > data.Length)
+        {
+            Report(NdbDefectKind.DataTreeBadHeader, ib, $"cEnt {cEnt} entries do not fit in the {data.Length}-byte block");
+            return false;
+        }
+
+        return true;
+    }
+
+    private XBlockListing ListXBlock(in BlockEntry block, ReadOnlySpan<byte> data, int cEnt, uint lcbTotal)
+    {
+        long ib = (long)block.Block.Ib;
+        int idSize = Layout.IdSize;
+        var leaves = new List<BlockEntry>(cEnt);
+        var sizes = new List<int>(cEnt);
+        for (int i = 0; i < cEnt; i++)
+        {
+            ulong raw = idSize == 8 ? BinaryPrimitives.ReadUInt64LittleEndian(data[(8 + (i * 8))..]) : BinaryPrimitives.ReadUInt32LittleEndian(data[(8 + (i * 4))..]);
+            var bid = new Bid(raw);
+            if (!Blocks.TryGet(bid, out BlockEntry entry))
+            {
+                Report(NdbDefectKind.DataTreeChildMissing, ib, $"data tree child {bid} is not in the block B-tree");
+            }
+            else if (bid.IsInternal)
+            {
+                Report(NdbDefectKind.DataTreeTooDeep, ib, $"XBLOCK child {bid} is itself an internal block");
+            }
+            else
+            {
+                leaves.Add(entry);
+                sizes.Add(LogicalSize(entry));
+            }
+        }
+
+        return new XBlockListing([.. leaves], [.. sizes], cEnt, lcbTotal);
+    }
+
+    // Whether the stream is as large as a stream of this file can be without listing a block twice. A block takes at least 64 bytes of the file.
+    private bool IsFull(DataListing listing, int size) =>
+        listing.Leaves.Count >= (Length / 64) + 1
+        || (listing.Length + size > Length && (Format != NdbFormat.Unicode4K || listing.Length + size > Math.Max(64L << 20, ContentBytes(32))));
+
+    // Returns false when the tree is over the leaf limit.
+    private bool Append(DataListing listing, in BlockEntry block, XBlockListing x)
+    {
+        int first = listing.Leaves.Count;
+        HashSet<ulong> seen = listing.Seen ??= [];
+        bool more = true;
+        for (int i = 0; i < x.Leaves.Length; i++)
+        {
+            BlockEntry leaf = x.Leaves[i];
+            if (!seen.Add(leaf.Block.Ib) && IsFull(listing, x.Sizes[i]))
+            {
+                listing.Repeats++;
+                continue;
+            }
+
+            if (listing.Leaves.Count >= Options.MaxDataTreeLeaves)
+            {
+                Report(NdbDefectKind.DataTreeTooLarge, (long)block.Block.Ib, $"more than {Options.MaxDataTreeLeaves} data blocks; the rest is ignored");
+                listing.OverLimit = true;
+                more = false;
+                break;
+            }
+
+            listing.Add(leaf, x.Sizes[i]);
+        }
+
+        listing.XBlocks.Add((block.Bid, first, listing.Leaves.Count - first, x.Entries));
+        return more;
     }
 
     /// <summary>Opens a node's subnode tree from its subnode BID (SLBLOCK, or SIBLOCK over SLBLOCKs).</summary>
@@ -402,12 +617,18 @@ public sealed partial class NdbFile
     /// <returns>The tree, or null when the root block is missing from the BBT or unreadable.</returns>
     public SubnodeTree? OpenSubnodes(Bid sub)
     {
-        var tree = new SubnodeTree(sub);
         if (sub.IsNull)
         {
-            return tree;
+            return new SubnodeTree(sub);
         }
 
+        if (_subnodeListings.TryGet(sub, out SubnodeTree known, out NdbDefect[] found))
+        {
+            Replay(found);
+            return known;
+        }
+
+        var tree = new SubnodeTree(sub);
         if (!Blocks.TryGet(sub, out BlockEntry root))
         {
             Report(NdbDefectKind.BlockNotFound, 0, $"subnode block {sub} is not in the block B-tree");
@@ -415,18 +636,23 @@ public sealed partial class NdbFile
         }
 
         byte[] buf = ArrayPool<byte>.Shared.Rent(Layout.MaxBlockData);
+        DefectCapture? outer = _capture;
+        var mine = new DefectCapture();
         try
         {
+            _capture = mine;
             if (!TryReadBlock(root, buf, out int len, out _))
             {
                 return null;
             }
 
             WalkSubnodes(tree, root, buf.AsSpan(0, len), siblockAllowed: true);
+            _subnodeListings.Add(sub, tree, mine.ToArray(), tree.Entries.Count);
             return tree;
         }
         finally
         {
+            _capture = outer;
             ArrayPool<byte>.Shared.Return(buf);
         }
     }
@@ -453,6 +679,7 @@ public sealed partial class NdbFile
         }
 
         byte[]? child = null;
+        HashSet<ulong>? listed = level == 0 ? null : [];
         try
         {
             for (int i = 0; i < cEnt; i++)
@@ -476,6 +703,13 @@ public sealed partial class NdbFile
                     if (!Blocks.TryGet(bid, out BlockEntry entry))
                     {
                         Report(NdbDefectKind.SubnodeChildMissing, ib, $"SIBLOCK child {bid} is not in the block B-tree");
+                        continue;
+                    }
+
+                    // An SLBLOCK listed again adds no subnode, only the same entries once more.
+                    if (!listed!.Add(entry.Block.Ib))
+                    {
+                        Report(NdbDefectKind.SubnodeTooLarge, ib, $"SIBLOCK child {bid} is listed again; it is read once");
                         continue;
                     }
 

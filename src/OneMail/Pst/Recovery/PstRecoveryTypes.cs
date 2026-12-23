@@ -46,6 +46,12 @@ public enum PstRecoveryDefectKind
 
     /// <summary>The node is in the index but the messaging layer could not read it as a message (its property context is gone or unreadable). It is not returned.</summary>
     NodeUnreadable,
+
+    /// <summary>
+    /// A limit cut something: a value, recipients, attachments or an embedded message were left out of a repaired copy
+    /// (<see cref="PstRecoveryOptions.MaxRepairBytes"/>), or a folder path, folder name or list of byte ranges was shortened. The detail says which.
+    /// </summary>
+    LimitReached,
 }
 
 /// <summary>One thing recovery found wrong or did, with the file offset it concerns.</summary>
@@ -76,6 +82,15 @@ public sealed class PstRecoveryOptions
 
     /// <summary>The most blocks (data tree and subnode tree) read for one item. Default 1,048,576.</summary>
     public int MaxBlocksPerItem { get; init; } = 1 << 20;
+
+    /// <summary>
+    /// The most bytes of values <see cref="PstRecovery.RepairTo(string, string?, System.Threading.CancellationToken)"/> copies in one run, counted
+    /// as each item is copied, so a value many items share counts for each of them. A small file whose blocks are listed over and over would otherwise
+    /// be written out many thousands of times its size. Default null: 16 times the source's length, or, where blocks are compressed, a quarter more than they expand to (at most 128 times the length); at least 64 MiB. What no longer fits is
+    /// left out, listed in the report under the item's <c>droppedProperties</c> and reported as <see cref="PstRecoveryDefectKind.LimitReached"/>.
+    /// Values of up to 64 KiB per item are always copied.
+    /// </summary>
+    public long? MaxRepairBytes { get; init; }
 
     /// <summary>Limits of the node database layer; null for defaults.</summary>
     public NdbOptions? Ndb { get; init; }

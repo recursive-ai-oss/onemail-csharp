@@ -29,7 +29,7 @@ Certificate validation, SNI, timeouts, limits and the trace come from `SmtpClien
 
 ## Authentication
 
-With `Credentials` set, the client picks mechanisms with `SaslMechanisms.Select` (see `sasl.md`) and tries them strongest first. A `504` (mechanism not implemented) or `534` (too weak) moves on to the next; any other refusal stops with `SmtpAuthenticationException` carrying the server's reply. If nothing usable is offered the exception says what the server offered and why each was skipped. `MechanismSelector` replaces the choice.
+With `Credentials` set, the client picks mechanisms with `SaslMechanisms.Select` (see `sasl.md`) and tries them strongest first. A `504` (mechanism not implemented) or `534` (too weak) moves on to the next; any other refusal stops with `SmtpAuthenticationException` carrying the server's reply. If nothing usable is offered the exception says what the server offered and why each was skipped. With an `AuthorizationId` other than the user name, only mechanisms that can send it are chosen (`sasl.md`). `MechanismSelector` replaces the choice.
 
 ## Sending
 

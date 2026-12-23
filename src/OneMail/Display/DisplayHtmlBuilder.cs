@@ -81,6 +81,7 @@ internal static class DisplayHtmlBuilder
             text = textBody is null ? null : ReadText(textBody);
         }
 
+        int bodyStart = sb.Length;
         if (htmlText is not null)
         {
             body = HtmlSanitizer.Sanitize(htmlText, so);
@@ -104,13 +105,14 @@ internal static class DisplayHtmlBuilder
             body = new SanitizedHtml(string.Empty, cx.Changes, cx.ChangeCount, cx.Remote, cx.Tracking, cx.Truncated);
         }
 
+        Range bodyRange = bodyStart..sb.Length;
         if (o.IncludeAttachmentList)
         {
             AttachmentList(item, resolver, sb);
         }
 
         sb.Append("</div>");
-        return new DisplayResult(sb.ToString(), body, usedText, resolver.Resolved, resolver.Unresolved);
+        return new DisplayResult(sb.ToString(), body, usedText, resolver.Resolved, resolver.Unresolved, bodyRange);
     }
 
     private static SanitizerOptions Clone(SanitizerOptions s, Func<ContentReference, string?> resolve) => new()
@@ -258,6 +260,8 @@ internal static class DisplayHtmlBuilder
         private IReadOnlyList<IMailAttachment>? _atts;
         private readonly HashSet<int> _used = [];
         private long _total;
+        // What each part referenced so far came to, so a part is read and encoded once however often it is referenced.
+        private readonly Dictionary<int, (string? Url, long Length)> _read = [];
         public readonly List<string> Resolved = [];
         public readonly List<string> Unresolved = [];
 
@@ -383,7 +387,7 @@ internal static class DisplayHtmlBuilder
                 return null;
             }
 
-            string? url = Url(atts[found]);
+            string? url = Url(found, atts[found]);
             if (url is null)
             {
                 NoteUnresolved(r);
@@ -415,55 +419,85 @@ internal static class DisplayHtmlBuilder
             return loc.Equals(reference, c) || loc.EndsWith("/" + reference, c) || reference.EndsWith("/" + loc, c);
         }
 
+        // Every reference counts against the total, since each one puts the bytes into the output again.
+        private string? Url(int index, IMailAttachment a)
+        {
+            bool first = !_read.TryGetValue(index, out (string? Url, long Length) part);
+            if (first)
+            {
+                part = Read(a);
+                // A part that does not fit now never will: the total only grows.
+                if (part.Length > o.MaxInlineTotalBytes - _total)
+                {
+                    part = (null, 0);
+                }
+
+                _read[index] = part;
+            }
+
+            if (part.Url is null || part.Length > o.MaxInlineTotalBytes - _total)
+            {
+                return null;
+            }
+
+            _total += part.Length;
+            return part.Url;
+        }
+
 #pragma warning disable CA1031 // A part that cannot be read is not resolved.
-        private string? Url(IMailAttachment a)
+        private (string? Url, long Length) Read(IMailAttachment a)
         {
             try
             {
                 if (o.ReferenceForm == ContentReferenceForm.Callback)
                 {
-                    return o.AttachmentUrl?.Invoke(a);
+                    return (o.AttachmentUrl?.Invoke(a), 0);
                 }
 
-                using Stream s = a.Open();
                 long cap = Math.Min(o.MaxInlineImageBytes, o.MaxInlineTotalBytes - _total);
                 if (cap <= 0)
                 {
-                    return null;
+                    return (null, 0);
                 }
 
+                using Stream s = a.Open();
                 byte[] buf = new byte[cap < 1 << 16 ? cap + 1 : 1 << 16];
                 using MemoryStream ms = new();
+                bool checkedType = false;
                 int n;
                 while ((n = s.Read(buf, 0, buf.Length)) > 0)
                 {
                     ms.Write(buf, 0, n);
                     if (ms.Length > cap)
                     {
-                        return null;
+                        return (null, 0);
+                    }
+
+                    // A part that is no image is given up after its first bytes, not decoded to the end.
+                    if (!checkedType && ms.Length >= 12)
+                    {
+                        checkedType = true;
+                        if (SniffImage(ms.GetBuffer().AsSpan(0, 12)) is null)
+                        {
+                            return (null, 0);
+                        }
                     }
                 }
 
                 byte[] data = ms.ToArray();
                 string? type = SniffImage(data);
-                if (type is null)
-                {
-                    return null;
-                }
-
-                _total += data.Length;
-                return "data:" + type + ";base64," + Convert.ToBase64String(data);
+                return type is null ? (null, 0) : ("data:" + type + ";base64," + Convert.ToBase64String(data), data.Length);
             }
             catch (Exception)
             {
-                return null;
+                return (null, 0);
             }
         }
 #pragma warning restore CA1031
 
         // The type comes from the bytes, not the declared content type: a part that says image/png and holds anything else gets no data URI.
         // SVG is not among them (it can carry script).
-        private static string? SniffImage(byte[] d)
+        private static string? SniffImage(ReadOnlySpan<byte> d)
         {
             if (d.Length >= 8 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G')
             {

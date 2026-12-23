@@ -72,7 +72,72 @@ public sealed partial class NdbFile : IDisposable
     internal NdbLayout Layout { get; private set; }
 
     /// <summary>The node and block index rebuilt by recovery. When set, node and block lookups use it and the file's own B-trees are not consulted.</summary>
-    internal NdbRecoveredIndex? Recovered { get; set; }
+    internal NdbRecoveredIndex? Recovered
+    {
+        get => _recovered;
+        set
+        {
+            _recovered = value;
+            _dataListings.Clear();
+            _xblocks.Clear();
+            _subnodeListings.Clear();
+            _dataSizes.Clear();
+            _expandedBytes = -1;
+        }
+    }
+
+    private NdbRecoveredIndex? _recovered;
+
+    // While a tree is listed, the defects found are also collected here, to be reported again when the list is reused.
+    private DefectCapture? _capture;
+
+    // The defects one listing keeps: the first few, and how many there were besides. Every defect is in the file's own list when it is first
+    // found; these are only what is said again, and a tree may hold any number of them.
+    private sealed class DefectCapture
+    {
+        private const int Kept = 16;
+
+        private readonly List<NdbDefect> _kept = [];
+        private NdbDefect? _next;
+        private long _more;
+
+        public void Add(NdbDefectKind kind, long offset, string detail)
+        {
+            if (_kept.Count < Kept)
+            {
+                _kept.Add(new NdbDefect(kind, offset, detail));
+                return;
+            }
+
+            _next ??= new NdbDefect(kind, offset, detail);
+            _more++;
+        }
+
+        public void Add(DefectCapture inner)
+        {
+            foreach (NdbDefect d in inner._kept)
+            {
+                Add(d.Kind, d.Offset, d.Detail);
+            }
+
+            if (inner._next is { } next)
+            {
+                _next ??= next;
+                _more += inner._more;
+            }
+        }
+
+        public NdbDefect[] ToArray() =>
+            _next is { } n ? [.. _kept, new NdbDefect(n.Kind, n.Offset, $"{_more} more defect(s) of this tree are not repeated, the first of them: {n.Detail}")] : [.. _kept];
+    }
+
+    private void Replay(NdbDefect[] found)
+    {
+        foreach (NdbDefect d in found)
+        {
+            Report(d.Kind, d.Offset, d.Detail);
+        }
+    }
 
     /// <summary>
     /// Opens a file whose header is unusable, assuming the given generation and encoding. Lookups find nothing until a recovered index is set.
@@ -121,6 +186,8 @@ public sealed partial class NdbFile : IDisposable
 
     internal void Report(NdbDefectKind kind, long offset, string detail)
     {
+        _capture?.Add(kind, offset, detail);
+
         if (_defects.Count >= _options.MaxDefects)
         {
             _dropped++;

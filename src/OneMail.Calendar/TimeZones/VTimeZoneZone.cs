@@ -21,18 +21,35 @@ internal sealed class VTimeZoneZone : IcsTimeZone
 
     private readonly string _id;
     private readonly Observance[] _observances;
+    private readonly Onsets[] _onsets; // what each observance has produced so far
+    private readonly ExpansionBudget _budget;
+    private readonly ExpansionBudget.Allowance _allowance;
+    private readonly Func<bool> _retain; // the resolver's bound on what its zones hold together
+    private readonly ExpansionReport _report;
+    private int _kept;
+    private bool _cut; // the shared budget ran out while this zone was being expanded
     private readonly long[] _offsets; // every distinct offset the observances name, capped
     private readonly long _maxOffset;
     private readonly object _gate = new();
     private Transition[] _transitions = [];
     private int _horizon;
 
-    private VTimeZoneZone(string id, Observance[] observances)
+    private VTimeZoneZone(string id, Observance[] observances, ExpansionBudget budget, Func<bool> retain, ExpansionReport report)
     {
+        _allowance = budget.NewAllowance();
+        _retain = retain;
         _id = id;
         _observances = observances;
+        _budget = budget;
+        _report = report;
         _offsets = observances.SelectMany(o => new[] { o.From.Ticks, o.To.Ticks }).Distinct().Take(64).ToArray();
         _maxOffset = observances.Max(o => Math.Max(o.From.Ticks, o.To.Ticks));
+        _onsets = new Onsets[observances.Length];
+        for (int i = 0; i < observances.Length && !_cut; i++)
+        {
+            _onsets[i] = Start(observances[i]);
+        }
+
         Build(InitialHorizonYear);
     }
 
@@ -41,7 +58,7 @@ internal sealed class VTimeZoneZone : IcsTimeZone
     public override ZoneSource Source => ZoneSource.VTimeZone;
 
     /// <summary>Reads the observances of a VTIMEZONE; null when it has none that carry a start and both offsets.</summary>
-    internal static VTimeZoneZone? TryCreate(IcsComponent vtimezone, string id)
+    internal static VTimeZoneZone? TryCreate(IcsComponent vtimezone, string id, ExpansionBudget budget, Func<bool> retain, ExpansionReport report)
     {
         List<Observance> list = [];
         foreach (IcsComponent o in vtimezone.Observances)
@@ -54,71 +71,151 @@ internal sealed class VTimeZoneZone : IcsTimeZone
             list.Add(new Observance(start.Value, from.ToTimeSpan(), to.ToTimeSpan(), [.. o.RecurrenceRules], [.. o.RecurrenceDates], [.. o.RecurrencePeriods]));
         }
 
-        return list.Count == 0 ? null : new VTimeZoneZone(id, [.. list]);
+        if (list.Count == 0)
+        {
+            return null;
+        }
+
+        // A zone that could not be expanded as far as the first horizon is not used at all: half its history would give wrong times.
+        VTimeZoneZone zone = new(id, [.. list], budget, retain, report);
+        return zone._cut ? null : zone;
+    }
+
+    // The explicit onsets of an observance, and a generator per rule that each later horizon carries on from.
+    private Onsets Start(Observance o)
+    {
+        Onsets onsets = new(o);
+        Keep(onsets, o.Start);
+        foreach (IcsTime r in o.RDates)
+        {
+            Keep(onsets, r.Value);
+        }
+
+        foreach (IcsPeriod p in o.RPeriods)
+        {
+            Keep(onsets, p.Start.Value);
+        }
+
+        foreach (RecurrenceRule rule in o.Rules)
+        {
+            if (_cut)
+            {
+                break;
+            }
+
+            RuleEngine? engine = RuleEngine.Create(rule, o.Start, false, 100_000, new ExpansionReport(), rule.ToString());
+            if (engine is not null)
+            {
+                engine.Share(_allowance);
+                onsets.Rules.Add(new OnsetRule(rule, engine));
+            }
+        }
+
+        return onsets;
+    }
+
+    // RFC 5545 §3.6.5: the onset time is local time before the change, so UTC = onset - TZOFFSETFROM.
+    private void Keep(Onsets onsets, DateTime wall)
+    {
+        long utc = wall.Ticks - onsets.Observance.From.Ticks;
+        if (_cut || _kept >= MaxTransitionsPerZone || !onsets.Seen.Add(utc))
+        {
+            return;
+        }
+
+        // The first test bounds what a resolver holds, the second what the zones with unusually many cost a whole call.
+        if ((_kept >= 64 && !_retain()) || (_kept >= ExpansionBudget.FreeTransitions && !_budget.TryKeepTransition()))
+        {
+            Cut();
+            return;
+        }
+
+        _kept++;
+        onsets.List.Add(new Transition(utc, onsets.Observance.From, onsets.Observance.To));
     }
 
     private void Build(int horizonYear)
     {
-        List<Transition> all = [];
-        foreach (Observance o in _observances)
+        int before = _kept;
+        bool finished = true;
+        foreach (Onsets? onsets in _onsets)
         {
-            // RFC 5545 §3.6.5: the onset time is local time before the change, so UTC = onset - TZOFFSETFROM.
-            HashSet<long> seen = [];
-            void Add(DateTime wall)
+            foreach (OnsetRule rule in onsets?.Rules ?? [])
             {
-                long utc = wall.Ticks - o.From.Ticks;
-                if (all.Count < MaxTransitionsPerZone && seen.Add(utc))
-                {
-                    all.Add(new Transition(utc, o.From, o.To));
-                }
-            }
-
-            Add(o.Start);
-            foreach (IcsTime r in o.RDates)
-            {
-                Add(r.Value);
-            }
-
-            foreach (IcsPeriod p in o.RPeriods)
-            {
-                Add(p.Start.Value);
-            }
-
-            foreach (RecurrenceRule rule in o.Rules)
-            {
-                ExpansionReport scratch = new();
-                RuleEngine? engine = RuleEngine.Create(rule, o.Start, false, 100_000, scratch, rule.ToString());
-                if (engine is null)
-                {
-                    continue;
-                }
-
-                int emitted = 0;
-                while (emitted < MaxOnsetsPerObservance && all.Count < MaxTransitionsPerZone && engine.TryNext(out DateTime wall) && wall.Year <= horizonYear)
-                {
-                    if (rule.Until is { } until && (until.Kind == IcsTimeKind.Utc ? wall.Ticks - o.From.Ticks > until.Value.Ticks : wall > until.Value))
-                    {
-                        break;
-                    }
-
-                    emitted++;
-                    if (rule.Count is { } c && emitted > c)
-                    {
-                        break;
-                    }
-
-                    Add(wall);
-                }
+                Extend(onsets!, rule, horizonYear);
+                finished &= rule.Engine is null || rule.Emitted >= MaxOnsetsPerObservance;
             }
         }
 
-        all.Sort(static (a, b) => a.Utc.CompareTo(b.Utc));
-        _horizon = horizonYear;
-        _transitions = [.. all];
+        // The transitions are gathered and sorted again only when there are new ones.
+        if (_kept != before || _horizon == 0)
+        {
+            List<Transition> all = new(_kept);
+            foreach (Onsets? onsets in _onsets)
+            {
+                all.AddRange(onsets?.List ?? []);
+            }
+
+            all.Sort(static (a, b) => a.Utc.CompareTo(b.Utc));
+            _transitions = [.. all];
+        }
+
+        _horizon = finished || _cut || _kept >= MaxTransitionsPerZone ? int.MaxValue : horizonYear;
+    }
+
+    private void Cut()
+    {
+        _cut = true;
+        _report.Add(RecurrenceDefectKind.IterationLimit, _id);
+    }
+
+    private void Extend(Onsets onsets, OnsetRule r, int horizonYear)
+    {
+        RecurrenceRule rule = r.Rule;
+        while (r.Engine is { } engine && !_cut && r.Emitted < MaxOnsetsPerObservance && _kept < MaxTransitionsPerZone)
+        {
+            if (r.Pending is not { } wall)
+            {
+                if (!engine.TryNext(out wall))
+                {
+                    r.Engine = null;
+                    if (engine.OutOfBudget)
+                    {
+                        Cut();
+                    }
+                    else if (engine.HitIterationLimit)
+                    {
+                        _report.Add(RecurrenceDefectKind.IterationLimit, _id);
+                    }
+
+                    return;
+                }
+
+                r.Pending = wall;
+            }
+
+            if (wall.Year > horizonYear)
+            {
+                return;
+            }
+
+            r.Pending = null;
+            r.Emitted++;
+            if ((rule.Until is { } until && (until.Kind == IcsTimeKind.Utc ? wall.Ticks - onsets.Observance.From.Ticks > until.Value.Ticks : wall > until.Value))
+                || (rule.Count is { } c && r.Emitted > c))
+            {
+                r.Engine = null;
+                return;
+            }
+
+            _allowance.Credit();
+            Keep(onsets, wall);
+        }
     }
 
     private void EnsureHorizon(int year)
     {
+        year = Math.Min(year, 9998); // nothing is built past it
         if (year <= _horizon)
         {
             return;
@@ -128,7 +225,8 @@ internal sealed class VTimeZoneZone : IcsTimeZone
         {
             if (year > _horizon)
             {
-                Build(Math.Min(year + 20, 9998));
+                // Each step at least doubles the distance from 2000, so reaching year 9999 takes a handful of them.
+                Build(Math.Min(Math.Max(year + 20, _horizon + (_horizon - 2000)), 9998));
             }
         }
     }
@@ -248,6 +346,28 @@ internal sealed class VTimeZoneZone : IcsTimeZone
     }
 
     private readonly record struct Transition(long Utc, TimeSpan From, TimeSpan To);
+
+    private sealed class Onsets(Observance observance)
+    {
+        internal Observance Observance { get; } = observance;
+
+        internal HashSet<long> Seen { get; } = [];
+
+        internal List<Transition> List { get; } = [];
+
+        internal List<OnsetRule> Rules { get; } = [];
+    }
+
+    private sealed class OnsetRule(RecurrenceRule rule, RuleEngine engine)
+    {
+        internal RecurrenceRule Rule { get; } = rule;
+
+        internal RuleEngine? Engine { get; set; } = engine; // null once the rule has nothing more to give
+
+        internal DateTime? Pending { get; set; } // generated past the horizon
+
+        internal int Emitted { get; set; }
+    }
 
     private sealed record Observance(DateTime Start, TimeSpan From, TimeSpan To, RecurrenceRule[] Rules, IcsTime[] RDates, IcsPeriod[] RPeriods);
 }

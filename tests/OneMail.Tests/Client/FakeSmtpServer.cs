@@ -25,6 +25,9 @@ internal sealed class FakeSmtpServer : IDisposable
     /// <summary>Recipients whose address contains this text get 550.</summary>
     public string? RejectRecipientContaining { get; set; }
 
+    /// <summary>The reply to <c>AUTH</c>; null answers it as an unknown command.</summary>
+    public string? AuthReply { get; set; }
+
     /// <summary>The queue acknowledgement text.</summary>
     public List<string> Commands { get; } = [];
 
@@ -129,6 +132,9 @@ internal sealed class FakeSmtpServer : IDisposable
                         await Say(s, "250 2.0.0 chunk ok");
                     }
 
+                    break;
+                case "AUTH" when AuthReply is { } authReply:
+                    await Say(s, authReply);
                     break;
                 case "RSET":
                 case "NOOP":

@@ -24,7 +24,10 @@ public enum CalendarCardDefectKind
     /// <summary>The recurrence rule is not one the sentence forms cover; the card says "Repeats (custom rule)".</summary>
     RecurrenceNotDescribed,
 
-    /// <summary>A TZID could not be resolved; the time is shown as written without a conversion.</summary>
+    /// <summary>
+    /// A TZID could not be resolved, and the time is shown as written without a conversion; or the file's own definition of it was
+    /// too large to use, and the zone of that name known to the runtime, if there is one, stood in.
+    /// </summary>
     UnresolvedZone,
 
     /// <summary>The requested display time zone is unknown; times are shown in the event's own zone.</summary>

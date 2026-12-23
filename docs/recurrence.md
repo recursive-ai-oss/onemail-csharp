@@ -77,6 +77,37 @@ generate the instances before the window.
 | `MaxIterationsWithoutHit` | 1,000,000 | that rule ends, `IterationLimit` (rules that never match, like `BYMONTH=2;BYMONTHDAY=30`, end here or at year 9999) |
 | `MaxInstancesScanned` | 5,000,000 | enumeration ends, `ScanLimit` (instances looked at without yielding one: before the window, which only rules with COUNT must generate, excluded, replaced by an override, or outside the window because the occurrence ends before it starts). Instants an EXRULE passes over, and repeats of one instant from several rules or RDATEs, are counted together and held to the same number |
 
+**Shared limits.** The limits above bound one rule or one series; these bound a whole call. A unit of work is a day examined,
+a period shorter than a day, a further instant of a period, or a position of a BYSETPOS list of more than 8.
+
+- The rules of one `Expand` call, and of all the calendar cards built by one call, spend in this order (a caller expanding several
+  `RecurrenceSet`s of one input gives each `ExpandWith` call the same `ExpansionBudget` to have them share it too):
+  1. 1,000 units that are each rule's own;
+  2. a reserve of 10,000 units for each event (each series of a `UID`), which its rules share and no other event can spend;
+     it covers a daily or weekly series of some 27 years walked from its start, as a `COUNT` rule must be;
+  3. a shared part of ten times `MaxIterationsWithoutHit` (never less than 10,000,000 units), of which one event may take
+     at most four fifths.
+- What is handed to the caller is paid back.
+- When a rule can get no more it ends with `IterationLimit`, whose detail is the event's `UID` (its first 1,000
+  characters; the rule text if it has none).
+  A rule that reaches its own `MaxIterationsWithoutHit` is named by its text. Start dates, RDATEs, overrides and rules
+  within what is left to them still come out. A series whose EXRULE ran out ends there.
+- `ExpansionOptions.MaxIterationsWithoutHit` raises the shared part for `CalendarRecurrence.Expand` and `RecurrenceSet.Expand`;
+  with `ExpandWith` it is the number the `ExpansionBudget` was made with. The other numbers here, and everything about the
+  cards' limits, are fixed.
+- Time zones are paid for in the same way, each zone of a `TimeZoneResolver` with a reserve of its own.
+- A zone holds 2,048 transitions of its own (two changes a year from 1601 to 2100 are about 1,000). The zones that need more
+  share 250,000 beyond that in one call. The zones of one resolver (one calendar object) together hold at most 500,000
+  beyond the first 64 of each; this is not shared between calendar objects, so a file of many calendar objects gives the last
+  the same zones as the first.
+- A zone that cannot be expanded to 2100 within these is reported (`IterationLimit`, `InvalidTimeZone`) and treated like a
+  VTIMEZONE without usable observances: another source of the same name may stand in. A calendar card then carries
+  `UnresolvedZone` with that name (at most ten such names). A zone that runs out later keeps its last offset, with
+  `IterationLimit`.
+
+The cost of an input grows in proportion to its size. It is highest for a file made of many small events whose rules each need
+their whole reserve: every 100 bytes can then cost 10,000 units.
+
 A rule written more than once is expanded once. A rule that can never match still yields DTSTART (R3) and then ends at a limit.
 
 ## Time zones
@@ -86,7 +117,8 @@ A rule written more than once is expanded once. A rule that can never match stil
 1. **A VTIMEZONE in the file** with that `TZID` (`ZoneSource.VTimeZone`). Its STANDARD/DAYLIGHT observances (with their own
    RRULE/RDATE) are expanded, as are fixed ones. A VTIMEZONE without usable observances is `InvalidTimeZone`; then
    `TZID-ALIAS-OF` (RFC 7808) is tried.
-   A zone is expanded to at most 100,000 transitions, 20,000 per observance rule; later ones are left out.
+   A zone is expanded to at most 100,000 transitions, 20,000 per observance rule; later ones are left out. The zones of one
+   resolver also share limits (below).
 2. **UTC names** (`UTC`, `Etc/UTC`, `GMT`, `Z`, …).
 3. **The runtime's IANA database** (`ZoneSource.Iana`), when `UseRuntimeDatabase` is true (default).
 4. **A vendor-prefixed id** (`/softwarestudio.org/Olson_20011030_5/America/New_York`): the longest tail of up to three segments
@@ -119,6 +151,10 @@ from IANA. If the file has none, expansion falls back to the database and says s
 never an exception. Set `TimeZones = new TimeZoneResolverOptions { UseRuntimeDatabase = false }` there and rely on the file's
 VTIMEZONEs; the AOT smoke app exercises that configuration. The browser smoke app also expands a rule through the runtime's database (`America/New_York` across the spring-forward day)
 and through a VTIMEZONE; both give the same instants in headless Chromium, so the database is present in the browser runtime as built.
+
+The limits are counts of work, not times, and the browser runtime interprets: a calendar with 2,000 costly series that spends the whole shared
+part can hold `Expand` for more than a minute there. Limit the size of the calendars an untrusted sender can have you expand in a browser. Calendar cards
+stay far below that: one call builds a limited number of cards, each with smaller limits.
 
 ## Method of the differential check
 

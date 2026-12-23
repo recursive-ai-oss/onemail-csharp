@@ -74,7 +74,10 @@ public sealed partial class PstRecovery
         w?.WriteStartArray("items");
 
         PstFileSummary file;
-        string display = _store!.DisplayName ?? "Recovered";
+        DropOversized(_store!.PropertyObject, MapiPid.DisplayName, new Nid(PstStore.NidMessageStore));
+        string display = _store.DisplayName ?? "Recovered";
+        var budget = new CopyBudget(_options.MaxRepairBytes ?? DefaultRepairBytes(_store.Context));
+        var targets = new Dictionary<string, PstFolderWriter>(StringComparer.Ordinal);
         using (PstBuilder b = PstBuilder.Create(output, leaveOpen: true, new PstBuilderOptions { DisplayName = display }))
         {
             var ipm = b.IpmSubtree;
@@ -89,10 +92,24 @@ public sealed partial class PstRecovery
                 uint newNid = 0;
                 try
                 {
-                    PstFolderWriter folder = TargetFolder(ipm, prefix, item, out target);
+                    PstFolderWriter folder = TargetFolder(ipm, prefix, item, targets, out target);
+                    budget.NextItem();
+                    int before = dropped.Count;
+                    budget.Apply(item.Message, "message", dropped);
+                    if (dropped.Count > before)
+                    {
+                        Defect(PstRecoveryDefectKind.LimitReached, p.Ranges.Count > 0 ? p.Ranges[0].Offset : 0, $"{dropped.Count - before} part(s) of item {item.Message.Nid} are over the limit on copied bytes and are left out");
+                    }
+
                     if (item.Provenance.Status != RecoveryStatus.Live)
                     {
                         Salvage(item.Message, "message", dropped);
+                    }
+
+                    if (item.Message.Budget.Cuts > 0)
+                    {
+                        CopyBudget.Note(dropped, $"message ({item.Message.Budget.Cuts} part(s) over the limit on what one message may load)");
+                        Defect(PstRecoveryDefectKind.LimitReached, p.Ranges.Count > 0 ? p.Ranges[0].Offset : 0, $"{item.Message.Budget.Cuts} part(s) of item {item.Message.Nid} are over the limit on what one message may load and are left out");
                     }
 
                     AddProvenance(item);
@@ -136,7 +153,14 @@ public sealed partial class PstRecovery
         return new PstRepairSummary(written, failed, counts, file);
     }
 
-    private PstFolderWriter TargetFolder(PstFolderWriter ipm, string? prefix, PstRecoveredItem item, out string target)
+    // Sixteen times the file, or, where blocks are compressed, what they expand to and a quarter more, at most 128 times the file.
+    private static long DefaultRepairBytes(PstContext ctx)
+    {
+        long expanded = ctx.ContentBytes(128);
+        return Math.Max(64L << 20, Math.Max(16 * Math.Min(ctx.File.Length, long.MaxValue / 16), expanded + (expanded / 4)));
+    }
+
+    private PstFolderWriter TargetFolder(PstFolderWriter ipm, string? prefix, PstRecoveredItem item, Dictionary<string, PstFolderWriter> targets, out string target)
     {
         string source = item.FolderPath;
         string rel;
@@ -169,43 +193,41 @@ public sealed partial class PstRecovery
         }
 
         target = path;
-        PstFolderWriter f = ipm;
-        string cumulative = string.Empty;
-        foreach (string part in path.Length == 0 ? [] : path.Split('/'))
+        if (path.Length == 0)
         {
-            cumulative = cumulative.Length == 0 ? part : cumulative + "/" + part;
-            string? cls = "IPF.Note";
-            if (item.PlaceInFolder && inIpm && FindClass(prefix!, cumulative) is { } c)
+            return ipm;
+        }
+
+        if (targets.TryGetValue(path, out PstFolderWriter? known))
+        {
+            return known;
+        }
+
+        PstFolderWriter f = ipm;
+        for (int start = 0; start <= path.Length;)
+        {
+            int slash = path.IndexOf('/', start);
+            int end = slash < 0 ? path.Length : slash;
+            string cumulative = path[..end];
+            if (targets.TryGetValue(cumulative, out PstFolderWriter? existing))
             {
-                cls = c;
+                f = existing;
+            }
+            else
+            {
+                string? cls = "IPF.Note";
+                if (item.PlaceInFolder && inIpm && _classByPath.GetValueOrDefault(prefix! + "/" + cumulative) is { } c)
+                {
+                    cls = c;
+                }
+
+                targets[cumulative] = f = f.GetOrCreateFolder(path[start..end], cls);
             }
 
-            f = f.GetOrCreateFolder(part, cls);
+            start = end + 1;
         }
 
         return f;
-    }
-
-    private string? FindClass(string prefix, string rel)
-    {
-        string full = prefix + "/" + rel;
-        foreach (KeyValuePair<uint, FolderFact> kv in _folders)
-        {
-            if (kv.Value.Path == full)
-            {
-                return kv.Value.ContainerClass;
-            }
-        }
-
-        foreach (KeyValuePair<uint, FolderFact> kv in _unreachedFolders)
-        {
-            if (kv.Value.Path == full)
-            {
-                return kv.Value.ContainerClass;
-            }
-        }
-
-        return null;
     }
 
     private static string RangesText(IReadOnlyList<ByteRange> ranges)
@@ -229,6 +251,7 @@ public sealed partial class PstRecovery
     private static void Salvage(MapiObject o, string where, List<string> dropped)
     {
         byte[] buffer = new byte[64 * 1024];
+        var failed = new HashSet<MapiTag>();
         foreach (MapiProperty p in o.Properties.ToList())
         {
             try
@@ -253,9 +276,14 @@ public sealed partial class PstRecovery
             }
             catch (Exception e) when (e is IOException or InvalidDataException or ArgumentException or InvalidOperationException or OverflowException or NotSupportedException)
             {
-                o.Properties.Remove(p.Tag);
-                dropped.Add(where + " " + p.Tag + " (" + e.GetType().Name + ")");
+                failed.Add(p.Tag);
+                CopyBudget.Note(dropped, where + " " + p.Tag + " (" + e.GetType().Name + ")");
             }
+        }
+
+        if (failed.Count > 0)
+        {
+            o.Properties.RemoveAll(failed);
         }
 
         if (o is MapiMessage m)

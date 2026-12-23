@@ -51,11 +51,15 @@ internal sealed class RuleEngine
     private readonly long[] _secondOffsets;
     private readonly int _perBase;
     private readonly List<long> _picked = []; // what BYSETPOS chose from the period
+    private readonly List<long> _chosen = []; // the same before ordering
     private long _floor; // instants before this are not produced
     private long _n;
     private int _pos;
     private int _count;
     private long _emptyRun;
+    private ExpansionBudget.Allowance? _allowance;
+    private int _free = ExpansionBudget.FreeUnits;
+    private int _examined; // days looked at to fill the period
 
     // Week-numbering cache (BYWEEKNO): the day number on which week 1 starts, for the year before, of and after _wkYear.
     private int _wkYear = -1;
@@ -174,8 +178,11 @@ internal sealed class RuleEngine
 
     private static long[] Offsets(int[] values, long ticks) => Array.ConvertAll(values, v => v * ticks);
 
-    /// <summary>Set when the rule stopped because it went too many periods without producing an instance.</summary>
+    /// <summary>Set when the rule stopped because it went too many periods without producing an instance, or the work the expansion allows ran out.</summary>
     internal bool HitIterationLimit { get; private set; }
+
+    /// <summary>Set when it was the shared budget that ran out, so the rule may well have had more to give.</summary>
+    internal bool OutOfBudget { get; private set; }
 
     /// <summary>Checks a rule's parts and builds the generator, or reports why it cannot.</summary>
     /// <param name="rule">The rule.</param>
@@ -268,6 +275,12 @@ internal sealed class RuleEngine
         {
             while (_pos < _count)
             {
+                if (_pos > 0 && !Spend(1))
+                {
+                    wall = default;
+                    return false;
+                }
+
                 long t = At(_pos++);
                 if (t >= _floor)
                 {
@@ -277,7 +290,7 @@ internal sealed class RuleEngine
                 }
             }
 
-            if (!FillNext())
+            if (HitIterationLimit || !FillNext())
             {
                 wall = default;
                 return false;
@@ -291,6 +304,7 @@ internal sealed class RuleEngine
         _picked.Clear();
         _count = 0;
         _pos = 0;
+        _examined = 0;
         if (_emptyRun++ >= _maxEmptyPeriods)
         {
             HitIterationLimit = true;
@@ -316,6 +330,11 @@ internal sealed class RuleEngine
             _n = n + 1;
         }
 
+        if (!Spend(Math.Max(1, _examined)))
+        {
+            return false;
+        }
+
         // BYMONTHDAY=31,-1 names the same day twice; an instance counts once.
         int kept = 0;
         for (int i = 0; i < _days.Count; i++)
@@ -330,11 +349,42 @@ internal sealed class RuleEngine
         _count = _days.Count * _perBase;
         if (_setPos.Length > 0 && _count > 0)
         {
+            // A long list of positions is work of its own, however few of them the period has.
+            if (_setPos.Length > 8 && !Spend(_setPos.Length))
+            {
+                return false;
+            }
+
             ApplySetPos();
         }
 
         SkipToFloor();
         return true;
+    }
+
+    /// <summary>Makes the rule draw on the account of its event or zone once its own units are spent.</summary>
+    /// <param name="allowance">The account.</param>
+    internal void Share(ExpansionBudget.Allowance allowance) => _allowance = allowance;
+
+    private bool Spend(int units)
+    {
+        if (_free >= units)
+        {
+            _free -= units;
+            return true;
+        }
+
+        units -= _free;
+        _free = 0;
+        if (_allowance is null || _allowance.TrySpend(units))
+        {
+            return true;
+        }
+
+        HitIterationLimit = true;
+        OutOfBudget = true;
+        _count = 0;
+        return false;
     }
 
     // The instant at a position of the period, in time order.
@@ -483,6 +533,7 @@ internal sealed class RuleEngine
         int before = _days.Count;
         if (_monthDays.Length == 0)
         {
+            _examined += dim;
             for (int d = 1; d <= dim; d++)
             {
                 _days.Add(first + ((d - 1) * TicksPerDay));
@@ -491,6 +542,7 @@ internal sealed class RuleEngine
             return;
         }
 
+        _examined += _monthDays.Length;
         foreach (int md in _monthDays)
         {
             int d = md > 0 ? md : dim + md + 1;
@@ -508,6 +560,7 @@ internal sealed class RuleEngine
 
     private void ScanDays(long startDay, int count)
     {
+        _examined += count;
         for (int i = 0; i < count; i++)
         {
             long dayNumber = startDay + i;
@@ -701,7 +754,8 @@ internal sealed class RuleEngine
     private void ApplySetPos()
     {
         int count = _count;
-        List<long> chosen = new(Math.Min(_setPos.Length, count));
+        List<long> chosen = _chosen;
+        chosen.Clear();
         foreach (int p in _setPos)
         {
             int i = p > 0 ? p - 1 : count + p;

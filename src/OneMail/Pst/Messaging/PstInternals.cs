@@ -9,6 +9,9 @@ namespace RecursiveAI.OneMail.Pst.Messaging;
 /// <summary>State shared by everything read from one open store: the file, the limits, the name map and the store's defect list.</summary>
 internal sealed class PstContext
 {
+    private const int MaxObjectDefects = 1000;
+    private const int MaxObjectDefectsOnceFull = 16;
+
     private readonly List<MapiDefect> _defects = [];
 
     public PstContext(NdbFile file, PstReaderOptions options)
@@ -28,6 +31,9 @@ internal sealed class PstContext
 
     /// <summary>Whether a folder table row that names no node may be answered by the folder's unlisted nodes.</summary>
     public bool NodesDecide { get; set; } = true;
+
+    /// <summary>The expanded size of the file's content, at most <paramref name="times"/> its length.</summary>
+    public long ContentBytes(int times) => File.ContentBytes(times);
 
     private Dictionary<uint, List<Nid>>? _childNodes;
 
@@ -61,7 +67,12 @@ internal sealed class PstContext
     public void Report(MapiObject? owner, MapiDefectKind kind, string location, long offset, string detail)
     {
         var d = new MapiDefect(kind, location, offset, detail);
-        owner?.AddDefect(d);
+        // One object's list is bounded too, and more tightly once the store's list is full: many objects may share what is wrong.
+        if (owner is not null && owner.Defects.Count < (_defects.Count < Options.MaxDefects ? MaxObjectDefects : MaxObjectDefectsOnceFull))
+        {
+            owner.AddDefect(d);
+        }
+
         if (_defects.Count >= Options.MaxDefects)
         {
             Dropped++;
@@ -111,6 +122,7 @@ internal readonly record struct PstNode(Bid Data, Bid Sub)
 internal sealed class PstNameMap
 {
     public const uint NidNameToIdMap = 0x61;
+    private const int MaxNameChars = 4096;
     private const ushort PidTagNameidStreamGuid = 0x0002;
     private const ushort PidTagNameidStreamEntry = 0x0003;
     private const ushort PidTagNameidStreamString = 0x0004;
@@ -149,6 +161,9 @@ internal sealed class PstNameMap
             byte[] entries = ReadStream(ctx, pc, PidTagNameidStreamEntry, 8 * (limit + 1));
             byte[] strings = ReadStream(ctx, pc, PidTagNameidStreamString, 16 << 20);
             var names = new Dictionary<ushort, MapiNamedProperty>();
+            var texts = new Dictionary<uint, string>();
+            long textLeft = strings.Length;
+            int refused = 0;
             int count = Math.Min(entries.Length / 8, Math.Max(0, ctx.Options.MaxNamedProperties));
             if (entries.Length / 8 > count)
             {
@@ -211,7 +226,22 @@ internal sealed class PstNameMap
                     }
 
                     int len = (int)BinaryPrimitives.ReadUInt32LittleEndian(strings.AsSpan((int)dw)) & ~1;
-                    name = new MapiNamedProperty(set, Encoding.Unicode.GetString(strings, (int)dw + 4, len));
+
+                    // Any number of entries may name one string, or strings that overlap: each string is decoded once, and all of
+                    // them together hold no more than the stream does.
+                    if (!texts.TryGetValue(dw, out string? text))
+                    {
+                        if (len > 2 * MaxNameChars || len > textLeft)
+                        {
+                            refused++;
+                            continue;
+                        }
+
+                        textLeft -= len;
+                        texts[dw] = text = Encoding.Unicode.GetString(strings, (int)dw + 4, len);
+                    }
+
+                    name = new MapiNamedProperty(set, text);
                 }
                 else
                 {
@@ -222,6 +252,11 @@ internal sealed class PstNameMap
                 {
                     ctx.Report(null, MapiDefectKind.NamedPropertyIndexMismatch, "nid 0x61", i * 8L, $"property index 0x{propIdx:X4} is named twice; the first name is kept");
                 }
+            }
+
+            if (refused > 0)
+            {
+                ctx.Report(null, MapiDefectKind.LimitReached, "nid 0x61", 0, $"{refused} named properties stay without a name: a name is longer than {MaxNameChars} characters, or the names overlap and hold more than the string stream");
             }
 
             ctx.ReportHeap(null, "nid 0x61", pc.Heap);
@@ -236,7 +271,13 @@ internal sealed class PstNameMap
             return [];
         }
 
-        if (pc.GetValueLength(p) <= max)
+        long length = pc.GetValueLength(p);
+        if (length < 0)
+        {
+            return [];
+        }
+
+        if (length <= max)
         {
             return pc.ReadValue(p) ?? [];
         }
@@ -253,6 +294,23 @@ internal static class PstProperties
 {
     /// <summary>Property IDs 0x67F2 and 0x67F3 are the table's own row identifier and row version (MS-PST 2.3.4.1), not properties of the object.</summary>
     public static bool IsRowBookkeeping(ushort id) => id is 0x67F2 or 0x67F3;
+
+    /// <summary>The bytes of a value that is in memory; zero for one read on demand.</summary>
+    public static long HeldBytes(MapiProperty p)
+    {
+        if (p.IsLazy)
+        {
+            return 0;
+        }
+
+        long bytes = 0;
+        for (int i = 0; i < p.ValueCount; i++)
+        {
+            bytes += p.GetByteLength(i);
+        }
+
+        return bytes;
+    }
 
     /// <summary>
     /// Makes the property for one reference. Values held in a heap allocation (at most a few KiB) are copied; values held in a
@@ -313,6 +371,7 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
 {
     private byte[][]? _elements;
     private long _length = -1;
+    private bool _refused;
 
     private bool IsMulti => LtpPropertyTypes.IsMultiValue(type);
 
@@ -325,27 +384,88 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
             return Elements()[index].Length;
         }
 
-        if (_length < 0)
-        {
-            if (!node.TryOpenHeap(ctx, out HeapNode? h, out _) || h is null)
-            {
-                return _length = 0;
-            }
-
-            using (h)
-            {
-                _length = Math.Max(0, h.GetValueLength(value));
-            }
-        }
-
+        Admit();
         return _length;
     }
 
+    // The budget of the message the owner belongs to; folders and the store have none.
+    private PstMessageBudget? Budget
+    {
+        get
+        {
+            for (MapiObject? o = owner; o is not null; o = o.Parent)
+            {
+                if (o is PstMessage m)
+                {
+                    return m.Budget;
+                }
+            }
+
+            return null;
+        }
+    }
+
     /// <summary>
-    /// The stored size of the value in bytes, a multi-valued one with its offsets, found without reading it. <paramref name="known"/> remembers
-    /// the size of each data tree, so that a tree many values share is listed once.
+    /// Counts the value against what its message may load, once, before its first use. The size is that of the blocks the data tree lists;
+    /// no size the file declares is used. A value that does not fit reads as empty, with a <see cref="MapiDefectKind.LimitReached"/> defect.
     /// </summary>
-    public long EncodedLength(Dictionary<ulong, long>? known = null)
+    /// <returns>False when the value does not fit.</returns>
+    public bool Admit()
+    {
+        if (_length >= 0)
+        {
+            return !_refused;
+        }
+
+        if (!node.TryOpenHeap(ctx, out HeapNode? h, out _) || h is null)
+        {
+            _length = 0;
+            return true;
+        }
+
+        using (h)
+        {
+            (long bytes, long blocks, bool cut, bool sized) = Measure(h);
+            if (Budget is { } budget)
+            {
+
+                // Each block listed costs something too: a tree may list an empty block any number of times.
+                if (!budget.TryTake(bytes + (PstMessageBudget.BlockCost * blocks)))
+                {
+                    ctx.Report(owner, MapiDefectKind.LimitReached, location, 0, $"a value of {bytes} bytes is left empty: one message, with the messages embedded in it, may load at most {budget.ByteLimit} bytes");
+                    _refused = true;
+                    _length = 0;
+                    return false;
+                }
+            }
+
+            // A tree that could not be opened is asked for again, so that the heap says what is wrong with the value.
+            _length = sized ? bytes : Math.Max(0, h.GetValueLength(value));
+            if (cut)
+            {
+                ctx.Report(owner, MapiDefectKind.LimitReached, location, 0, $"a value is cut to {_length} bytes: its data tree lists blocks again beyond what the file holds, or more blocks than the limit");
+            }
+
+            return true;
+        }
+    }
+
+    private (long Bytes, long Blocks, bool Cut, bool Sized) Measure(HeapNode h)
+    {
+        if (value.Kind == LtpValueKind.Subnode && h.Subnodes is { } subs && subs.TryGet(new Nid(value.Hnid), out SubnodeEntry entry))
+        {
+            bool sized = ctx.File.TryGetDataSize(entry.Data, out long length, out int leaves, out bool cut);
+            return (length, leaves, cut, sized);
+        }
+
+        return (Math.Max(0, h.GetValueLength(value)), 0, false, false);
+    }
+
+    /// <summary>
+    /// The stored size of the value in bytes, a multi-valued one with its offsets, found without reading it. A data tree many values share is
+    /// listed once.
+    /// </summary>
+    public long EncodedLength()
     {
         if (!node.TryOpenHeap(ctx, out HeapNode? h, out _) || h is null)
         {
@@ -354,23 +474,7 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
 
         using (h)
         {
-            Bid data = default;
-            if (known is not null && value.Kind == LtpValueKind.Subnode && h.Subnodes is { } subs && subs.TryGet(new Nid(value.Hnid), out SubnodeEntry entry))
-            {
-                data = entry.Data;
-                if (known.TryGetValue(data.Value, out long cached))
-                {
-                    return cached;
-                }
-            }
-
-            long length = Math.Max(0, h.GetValueLength(value));
-            if (!data.IsNull)
-            {
-                known![data.Value] = length;
-            }
-
-            return length;
+            return Measure(h).Bytes;
         }
     }
 
@@ -379,6 +483,11 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
         if (IsMulti)
         {
             return Elements()[index];
+        }
+
+        if (!Admit())
+        {
+            return [];
         }
 
         if (!node.TryOpenHeap(ctx, out HeapNode? h, out _) || h is null)
@@ -406,7 +515,7 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
             return new MemoryStream(Elements()[index], writable: false);
         }
 
-        if (!node.TryOpenHeap(ctx, out HeapNode? h, out _) || h is null)
+        if (!Admit() || !node.TryOpenHeap(ctx, out HeapNode? h, out _) || h is null)
         {
             return new MemoryStream([], writable: false);
         }
@@ -419,7 +528,7 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
         if (_elements is null)
         {
             byte[] whole = [];
-            if (node.TryOpenHeap(ctx, out HeapNode? h, out _) && h is not null)
+            if (Admit() && node.TryOpenHeap(ctx, out HeapNode? h, out _) && h is not null)
             {
                 using (h)
                 {

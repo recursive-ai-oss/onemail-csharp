@@ -6,7 +6,7 @@ namespace RecursiveAI.OneMail.Calendaring;
 /// <summary>
 /// The days an Outlook recurrence covers, and its mapping to an iCalendar RRULE (MS-OXOCAL 2.2.1.44.1.2 for the valid days,
 /// MS-OXCICAL 2.1.3.2.2 for the RRULE templates). Expansion into occurrences is left to the <c>.Calendar</c> recurrence engine;
-/// the day walk here only anchors the first instance, counts a series that ends by date, and gives tests an independent check.
+/// here the first instance is anchored, a series that ends is counted from its period, and the day walk gives an independent check.
 /// </summary>
 public static class OutlookRecurrence
 {
@@ -72,21 +72,30 @@ public static class OutlookRecurrence
     // MS-OXOCAL 2.2.1.44.1.6: the nth (5 = last) day of the month whose weekday is in the mask.
     private static int NthDay(RecurrencePattern p, int year, int month)
     {
-        List<int> days = [];
-        for (int d = 1; d <= DateTime.DaysInMonth(year, month); d++)
-        {
-            if ((p.WeekdayMask & (1u << (int)new DateTime(year, month, d).DayOfWeek)) != 0)
-            {
-                days.Add(d);
-            }
-        }
-
-        if (days.Count == 0 || p.Nth == 0)
+        if (p.Nth == 0)
         {
             return -1;
         }
 
-        return p.Nth >= 5 ? days[^1] : p.Nth <= days.Count ? days[(int)p.Nth - 1] : -1;
+        int length = DateTime.DaysInMonth(year, month);
+        int firstWeekday = (int)new DateTime(year, month, 1).DayOfWeek;
+        uint seen = 0;
+        int last = -1;
+        for (int d = 1; d <= length; d++)
+        {
+            if ((p.WeekdayMask & (1u << ((firstWeekday + d - 1) % 7))) == 0)
+            {
+                continue;
+            }
+
+            last = d;
+            if (p.Nth < 5 && ++seen == p.Nth)
+            {
+                return d;
+            }
+        }
+
+        return p.Nth >= 5 ? last : -1;
     }
 
     /// <summary>The days of the series in order, honouring its start and end but not the deleted and modified instances.</summary>
@@ -128,7 +137,184 @@ public static class OutlookRecurrence
     /// <summary>The first day the series really covers (the start date may sit on a day the pattern skips).</summary>
     /// <param name="p">The pattern.</param>
     /// <returns>The day, or null when the pattern covers none within the walk limit.</returns>
-    public static DateTime? FirstDay(RecurrencePattern p) => Days(p, 4000).Cast<DateTime?>().FirstOrDefault();
+    public static DateTime? FirstDay(RecurrencePattern p)
+    {
+        ArgumentNullException.ThrowIfNull(p);
+        DateTime notAfter = p.EndType == RecurrencePattern.EndAfterDate ? OutlookMinutes.ToDateTime(p.EndDate).Date : DateTime.MaxValue;
+        return CountDays(p, notAfter, 1, out DateTime day, 4000) > 0 ? day : null;
+    }
+
+    private static readonly DateTime LastCountedDay = new(9998, 12, 31);
+
+    /// <summary>
+    /// How many days the series has from its StartDate through <paramref name="notAfter"/>, stopping at <paramref name="max"/>, and the last
+    /// one counted. It is what walking <see cref="Days"/> gives, worked out from the period instead, so that the cost does not depend on how
+    /// far the series runs. The pattern's own end is not looked at: the caller gives it as <paramref name="notAfter"/> or <paramref name="max"/>.
+    /// </summary>
+    internal static long CountDays(RecurrencePattern p, DateTime notAfter, long max, out DateTime last, int maxDays = 366_000)
+    {
+        last = default;
+        if (p.IsNonGregorian || p.Period == 0 || max <= 0)
+        {
+            return 0;
+        }
+
+        DateTime start = OutlookMinutes.ToDateTime(p.StartDate).Date;
+        long lo = DayIndex(start);
+        long hi = Math.Min(Math.Min(DayIndex(notAfter), lo + maxDays - 1), DayIndex(LastCountedDay));
+        if (hi < lo)
+        {
+            return 0;
+        }
+
+        long count;
+        long day;
+        switch (p.PatternType)
+        {
+            case 0:
+            {
+                // Day d is in the series when d * 1440 = FirstDateTime (mod Period), which has a solution every Period / gcd days or never.
+                long g = Gcd(1440, p.Period);
+                if (p.FirstDateTime % g != 0)
+                {
+                    return 0;
+                }
+
+                long step = p.Period / g;
+                long residue = (long)((UInt128)(ulong)(p.FirstDateTime / g) * (ulong)Inverse(1440 / g, step) % (ulong)step);
+                long first = lo + Mod(residue - lo, step);
+                if (first > hi)
+                {
+                    return 0;
+                }
+
+                count = Math.Min(((hi - first) / step) + 1, max);
+                day = first + ((count - 1) * step);
+                break;
+            }
+
+            case 1:
+            {
+                long week = p.FirstDateTime / 1440;
+                int[] offsets = new int[7];
+                int perWeek = 0;
+                for (int j = 0; j < 7; j++)
+                {
+                    if ((p.WeekdayMask & (1u << (int)((p.FirstDayOfWeek + (long)j) % 7))) != 0)
+                    {
+                        offsets[perWeek++] = j;
+                    }
+                }
+
+                // Weeks of the series begin on FirstDayOfWeek; a FirstDateTime that is not midnight of such a day matches none.
+                if (perWeek == 0 || p.FirstDateTime % 1440 != 0 || Weekday(week) != p.FirstDayOfWeek % 7)
+                {
+                    return 0;
+                }
+
+                long span = p.Period * 7L;
+                long before = Rank(lo, week, span, offsets.AsSpan(0, perWeek));
+                count = Math.Min(Rank(hi + 1, week, span, offsets.AsSpan(0, perWeek)) - before, max);
+                if (count <= 0)
+                {
+                    return 0;
+                }
+
+                long nth = before + count - 1;
+                day = week + (FloorDiv(nth, perWeek) * span) + offsets[(int)Mod(nth, perWeek)];
+                break;
+            }
+
+            case 2 or 3 or 4:
+            {
+                // Every month of the period has exactly one day of the series, or no month has one.
+                if ((p.PatternType == 2 && (int)p.DayOfMonth < 1) || (p.PatternType == 3 && (p.Nth == 0 || (p.WeekdayMask & 0x7F) == 0)))
+                {
+                    return 0;
+                }
+
+                long month0 = MonthIndex(OutlookMinutes.ToDateTime(p.FirstDateTime));
+                long period = p.Period;
+                long from = -FloorDiv(month0 - MonthIndex(start), period);
+                long to = FloorDiv(MonthIndex(Epoch.AddDays(hi)) - month0, period);
+                if (from <= to && DayOfPeriod(p, month0 + (from * period)) < lo)
+                {
+                    from++;
+                }
+
+                if (from <= to && DayOfPeriod(p, month0 + (to * period)) > hi)
+                {
+                    to--;
+                }
+
+                count = Math.Min(to - from + 1, max);
+                if (count <= 0)
+                {
+                    return 0;
+                }
+
+                day = DayOfPeriod(p, month0 + ((from + count - 1) * period));
+                break;
+            }
+
+            default:
+                return 0;
+        }
+
+        last = Epoch.AddDays(day);
+        return count;
+    }
+
+    // The day index of the series' day in a month counted from January 1601.
+    private static long DayOfPeriod(RecurrencePattern p, long month)
+    {
+        int year = 1601 + (int)(month / 12);
+        int number = (int)(month % 12) + 1;
+        int length = DateTime.DaysInMonth(year, number);
+        int day = p.PatternType switch { 2 => Math.Min((int)p.DayOfMonth, length), 4 => length, _ => NthDay(p, year, number) };
+        return DayIndex(new DateTime(year, number, day));
+    }
+
+    // How many days of a weekly series come before day x, counting from the week that starts on day week.
+    private static long Rank(long x, long week, long span, ReadOnlySpan<int> offsets)
+    {
+        long weeks = FloorDiv(x - week, span);
+        long rest = x - week - (weeks * span);
+        int within = 0;
+        while (within < offsets.Length && offsets[within] < rest)
+        {
+            within++;
+        }
+
+        return (weeks * offsets.Length) + within;
+    }
+
+    private static long FloorDiv(long a, long b) => (a - Mod(a, b)) / b;
+
+    private static long Gcd(long a, long b)
+    {
+        while (b != 0)
+        {
+            (a, b) = (b, a % b);
+        }
+
+        return a;
+    }
+
+    // The inverse of a modulo m, for coprime a and m (extended Euclid).
+    private static long Inverse(long a, long m)
+    {
+        (long r0, long r1) = (m, a % m);
+        (long t0, long t1) = (0L, 1L);
+        while (r1 != 0)
+        {
+            long q = r0 / r1;
+            (r0, r1) = (r1, r0 - (q * r1));
+            (t0, t1) = (t1, t0 - (q * t1));
+        }
+
+        return Mod(t0, m);
+    }
 
     /// <summary>
     /// The FirstDateTime a pattern needs so that <paramref name="start"/> is a valid day (MS-OXOCAL 2.2.1.44.1.1): the first day, week or month the

@@ -116,8 +116,18 @@ Top posting: the author's `Text`/`Html` (if given), then the quote.
 - **Attachment forward**: a `message/rfc822` part with `Content-Disposition: attachment; filename="<subject>.eml"`. MIME originals are
   embedded as their own bytes (a fresh parse of the item's message gives back exactly the source bytes, malformed input included). Outlook
   items are exported by the MS-OXCMAIL mapping. An original that is neither (an OLM record) is rebuilt from the shared view with
-  `ParentSynthesized`.
+  `ParentSynthesized`, its attachments in a `multipart/mixed` around the text.
 - At most `MaxCarriedBytes` (default 64 MiB) of attachments and embedded originals are carried; the rest is skipped with `AttachmentSkipped`.
+- An attachment is carried whole or not at all, and one left out is reported with `AttachmentSkipped` and its file name. That is so when
+  there is no content to read: an OLM record whose attachment entry is missing or cannot be read, an Outlook attachment without data (a
+  reference to a file or web page, an OLE object, a value that is damaged, cut short or over what one message may load), and a part of a
+  `.partial.emlx` message whose content Mail keeps in a separate file (`X-Apple-Content-Length` with an empty body). An empty file is
+  carried as an empty file. A MIME original forwarded as an attachment goes as its own bytes, and such a part is reported the same way.
+  "Damaged" means the value cannot be read whole; bytes that are all there but wrong (a failed checksum) are carried. One case is not
+  seen: a PST value that has lost some, not all, of its data blocks from the file's block index reads shorter with nothing on the
+  attachment to say so, and is carried as read.
+- An Outlook item's embedded message is carried as its MS-OXCMAIL export, and the same rules hold for the attachments inside it. One
+  whose attachments alone are past the room left is skipped before it is encoded.
 
 ## MAPI result
 

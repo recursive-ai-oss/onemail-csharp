@@ -75,8 +75,7 @@ internal sealed class CssSanitizer(SanitizerContext cx)
     /// </summary>
     /// <param name="text">The declaration list.</param>
     /// <param name="facts">Size and visibility the kept declarations state.</param>
-    /// <param name="isFontFace">The block of an <c>@font-face</c>: font descriptors instead of properties.</param>
-    public string SanitizeDeclarations(string text, out StyleFacts facts, bool isFontFace = false)
+    public string SanitizeDeclarations(string text, out StyleFacts facts)
     {
         facts = default;
         if (!Charge(text.Length))
@@ -95,10 +94,10 @@ internal sealed class CssSanitizer(SanitizerContext cx)
             return string.Empty;
         }
 
-        return WriteDeclarations(tree.Root, out facts, isFontFace);
+        return WriteDeclarations(tree.Root, out facts);
     }
 
-    private string WriteDeclarations(CssNode block, out StyleFacts facts, bool isFontFace)
+    private string WriteDeclarations(CssNode block, out StyleFacts facts)
     {
         facts = default;
         StringBuilder sb = new();
@@ -110,9 +109,7 @@ internal sealed class CssSanitizer(SanitizerContext cx)
             }
 
             string name = d.Name.ToLowerInvariant();
-            bool known = isFontFace
-                ? name is "font-family" or "font-style" or "font-weight" or "font-stretch" or "font-display" or "src" or "unicode-range"
-                : Properties.Contains(name) || (cx.Verify && VerifyOnlyProperties.Contains(name));
+            bool known = Properties.Contains(name) || (cx.Verify && VerifyOnlyProperties.Contains(name));
             if (d.IsCustomProperty || !known)
             {
                 cx.Change(SanitizerChangeKind.CssDeclarationRemoved, name);
@@ -120,8 +117,7 @@ internal sealed class CssSanitizer(SanitizerContext cx)
             }
 
             StringBuilder value = new();
-            RemoteContentKind kind = isFontFace ? RemoteContentKind.Font
-                : name.StartsWith("background", StringComparison.Ordinal) ? RemoteContentKind.Background
+            RemoteContentKind kind = name.StartsWith("background", StringComparison.Ordinal) ? RemoteContentKind.Background
                 : RemoteContentKind.Image;
             if (!WriteValue(d.Value, value, 0, name, kind) || value.ToString().Trim() is not { Length: > 0 } v)
             {
@@ -241,28 +237,13 @@ internal sealed class CssSanitizer(SanitizerContext cx)
                     continue;
                 }
 
-                bool fontSrcFn = prop == "src" && fn is "local" or "format";
-                if (!Functions.Contains(fn) && !fontSrcFn)
+                if (!Functions.Contains(fn))
                 {
                     return false;
                 }
 
                 sb.Append(fn).Append('(');
-                if (fontSrcFn)
-                {
-                    foreach (ComponentValue a in cv.Children)
-                    {
-                        if (!a.IsWhitespace && a.Kind == ComponentValueKind.Token && a.Token.Kind is CssTokenKind.QuotedString or CssTokenKind.Ident)
-                        {
-                            sb.Append(a.Token.Kind == CssTokenKind.Ident ? CssSerializer.SerializeIdentifier(a.Token.Value) : CssSerializer.SerializeString(a.Token.Value));
-                        }
-                        else if (!a.IsWhitespace)
-                        {
-                            return false;
-                        }
-                    }
-                }
-                else if (!cv.IsClosed || !WriteValue(cv.Children, sb, depth + 1, prop, kind))
+                if (!cv.IsClosed || !WriteValue(cv.Children, sb, depth + 1, prop, kind))
                 {
                     return false;
                 }
@@ -449,15 +430,9 @@ internal sealed class CssSanitizer(SanitizerContext cx)
             }
             else if (name == "font-face" && rule.HasBlock)
             {
-                string decls = WriteDeclarations(rule, out _, true);
-                if (decls.Contains("src:", StringComparison.Ordinal) && decls.Contains("font-family:", StringComparison.Ordinal))
-                {
-                    sb.Append("@font-face{").Append(decls).Append('}');
-                }
-                else
-                {
-                    cx.Change(SanitizerChangeKind.CssRuleRemoved, "@font-face");
-                }
+                // A declared font family is visible to the whole page, not only to the box: it could restyle a host's own text.
+                ReportFontSources(rule);
+                cx.Change(SanitizerChangeKind.CssRuleRemoved, "@font-face");
             }
             else
             {
@@ -500,6 +475,43 @@ internal sealed class CssSanitizer(SanitizerContext cx)
                 }
 
                 return;
+            }
+        }
+    }
+
+    // What a removed @font-face would have fetched is still reported.
+    private void ReportFontSources(CssNode rule)
+    {
+        foreach (CssNode d in rule.Declarations)
+        {
+            if (d.Kind != CssNodeKind.Declaration || !d.Name.Equals("src", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            foreach (ComponentValue cv in d.Value)
+            {
+                string? u = null;
+                if (cv.Kind == ComponentValueKind.Function && cv.IsFunctionNamed("url"))
+                {
+                    foreach (ComponentValue a in cv.Children)
+                    {
+                        if (a.Kind == ComponentValueKind.Token && a.Token.Kind == CssTokenKind.QuotedString)
+                        {
+                            u = a.Token.Value;
+                        }
+                    }
+                }
+                else if (cv.Kind == ComponentValueKind.Token && cv.Token.Kind == CssTokenKind.Url)
+                {
+                    u = cv.Token.Value;
+                }
+
+                if (u is not null && SanitizerContext.NormalizeUrl(u) is { } n
+                    && SanitizerContext.Classify(n, out _) is UrlForm.Http or UrlForm.ProtocolRelative)
+                {
+                    cx.AddRemote(SanitizerContext.AbsoluteRemote(n, SanitizerContext.Classify(n, out _)), RemoteContentKind.Font, RemoteContentOutcome.ElementDropped, "style:@font-face");
+                }
             }
         }
     }
@@ -610,7 +622,7 @@ internal sealed class CssSanitizer(SanitizerContext cx)
             return;
         }
 
-        string decls = WriteDeclarations(rule, out _, false);
+        string decls = WriteDeclarations(rule, out _);
         StringBuilder sel = new();
         int kept = 0;
         List<ComponentValue> current = [];

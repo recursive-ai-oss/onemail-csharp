@@ -48,6 +48,9 @@ internal sealed class MsgPlanner
     private const int MaxObjects = 1 << 20;
     private const long MaxAllProperties = 1L << 24;
 
+    // Made when the first embedded message is met, which is one of the top-level message's.
+    private EmbeddedExpansion? _expansion;
+
     private const uint StoreSupportMaskTag = 0x340D0003;
     private const uint MessageCodepageTag = 0x3FFD0003;
     private const uint MessageFlagsTag = 0x0E070003;
@@ -124,7 +127,7 @@ internal sealed class MsgPlanner
         if (_o.AddRequiredProperties && _mode == MsgStringMode.AsGiven)
         {
             bool narrow = false, wide = false;
-            ScanStrings(message, ref narrow, ref wide, 0);
+            ScanStrings(message, ref narrow, ref wide, new HashSet<MapiMessage>(ReferenceEqualityComparer.Instance) { message }, 0);
             if (narrow && wide)
             {
                 _mode = MsgStringMode.Unicode;
@@ -151,7 +154,8 @@ internal sealed class MsgPlanner
         }
     }
 
-    private static void ScanStrings(MapiObject o, ref bool narrow, ref bool wide, int depth)
+    // Each message is scanned once: what its strings are does not change with the number of places it is attached.
+    private static void ScanStrings(MapiObject o, ref bool narrow, ref bool wide, HashSet<MapiMessage> scanned, int depth)
     {
         foreach (MapiProperty p in o.Properties)
         {
@@ -164,15 +168,15 @@ internal sealed class MsgPlanner
         {
             foreach (MapiRecipient r in m.Recipients)
             {
-                ScanStrings(r, ref narrow, ref wide, depth + 1);
+                ScanStrings(r, ref narrow, ref wide, scanned, depth + 1);
             }
 
             foreach (MapiAttachment a in m.Attachments)
             {
-                ScanStrings(a, ref narrow, ref wide, depth + 1);
-                if (a.EmbeddedMessage is { } e)
+                ScanStrings(a, ref narrow, ref wide, scanned, depth + 1);
+                if (a.EmbeddedMessage is { } e && scanned.Add(e))
                 {
-                    ScanStrings(e, ref narrow, ref wide, depth + 1);
+                    ScanStrings(e, ref narrow, ref wide, scanned, depth + 1);
                 }
             }
         }
@@ -311,7 +315,15 @@ internal sealed class MsgPlanner
             string objectPath = Join(ad, MsgObjectReader.EmbeddedObjectName);
             if (embedded is not null)
             {
+                EmbeddedExpansion expansion = _expansion ??= new EmbeddedExpansion(m);
+                EmbeddedRefusal refusal = expansion.Enter(embedded);
+                if (refusal != EmbeddedRefusal.None)
+                {
+                    Fail(MsgWriteDefectKind.EmbeddingTooDeep, objectPath, EmbeddedExpansion.Describe(refusal));
+                }
+
                 PlanMessage(embedded, objectPath, depth + 1);
+                expansion.Leave(embedded);
             }
             else if (storage is not null)
             {

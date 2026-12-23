@@ -244,7 +244,7 @@ public sealed partial class PstStore : IDisposable
         return message is not null;
     }
 
-    internal PstMessage? OpenMessage(Nid nid, PstFolder? folder, string location)
+    internal PstMessage? OpenMessage(Nid nid, PstFolder? folder, string location, PstWalkState? walk = null)
     {
         if (!_file.Nodes.TryGet(nid, out NodeEntry e))
         {
@@ -257,7 +257,7 @@ public sealed partial class PstStore : IDisposable
             _ctx.Report(null, MapiDefectKind.RowIdMismatch, location, 0, $"{nid} is listed as a message but its node type is {nid.Type}");
         }
 
-        var m = new PstMessage(this, _ctx, nid, PstNode.Of(e), folder, 0, location);
+        var m = new PstMessage(this, _ctx, nid, PstNode.Of(e), folder, 0, location, walk);
         return m.Loaded ? m : null;
     }
 
@@ -274,25 +274,20 @@ public sealed partial class PstStore : IDisposable
         yield return root;
 
         // A folder is walked once. Hierarchy tables that list one folder under several parents would otherwise multiply at every level.
-        var walked = new HashSet<uint> { root.Nid.Value };
+        var walk = new PstWalkState();
+        walk.Folders.Add(root.Nid.Value);
         var stack = new Stack<IEnumerator<PstFolder>>();
         try
         {
-            stack.Push(root.EnumerateSubfolders(cancellationToken).GetEnumerator());
+            stack.Push(root.WalkSubfolders(walk, cancellationToken).GetEnumerator());
             while (stack.Count > 0)
             {
                 IEnumerator<PstFolder> top = stack.Peek();
                 if (top.MoveNext())
                 {
                     PstFolder f = top.Current;
-                    if (!walked.Add(f.Nid.Value))
-                    {
-                        _ctx.Report(f.ParentFolder, MapiDefectKind.FolderLoop, "folder " + f.Nid, 0, $"{f.Nid} is listed by more than one hierarchy table; it is walked once");
-                        continue;
-                    }
-
                     yield return f;
-                    stack.Push(f.EnumerateSubfolders(cancellationToken).GetEnumerator());
+                    stack.Push(f.WalkSubfolders(walk, cancellationToken).GetEnumerator());
                 }
                 else
                 {
@@ -321,12 +316,13 @@ public sealed partial class PstStore : IDisposable
         }
     }
 
-    /// <summary>Walks every message of every folder (search folders skipped), depth-first, one at a time. The working set does not grow with the store.</summary>
+    /// <summary>Walks every message of every folder (search folders skipped), depth-first, one at a time; a message listed by several folders is returned once. The working set does not grow with the store.</summary>
     /// <param name="set">Which messages of each folder.</param>
     /// <param name="cancellationToken">Cancels the walk.</param>
     /// <returns>The messages; each valid until the store is disposed.</returns>
     public IEnumerable<PstMessage> EnumerateMessages(PstMessageSet set = PstMessageSet.Normal, CancellationToken cancellationToken = default)
     {
+        var walk = new PstWalkState();
         foreach (PstFolder f in EnumerateFolders(cancellationToken))
         {
             if (f.IsSearchFolder)
@@ -334,7 +330,7 @@ public sealed partial class PstStore : IDisposable
                 continue;
             }
 
-            foreach (PstMessage m in f.EnumerateMessages(set, cancellationToken))
+            foreach (PstMessage m in f.WalkMessages(set, walk, cancellationToken))
             {
                 yield return m;
             }
@@ -364,6 +360,7 @@ public sealed partial class PstStore : IDisposable
     {
         int folders = 0, messages = 0, recipients = 0, attachments = 0, embedded = 0;
         long props = 0;
+        var walk = new PstWalkState();
         foreach (PstFolder f in EnumerateFolders(cancellationToken))
         {
             folders++;
@@ -373,7 +370,7 @@ public sealed partial class PstStore : IDisposable
                 continue;
             }
 
-            foreach (PstMessage m in f.EnumerateMessages(PstMessageSet.All, cancellationToken))
+            foreach (PstMessage m in f.WalkMessages(PstMessageSet.All, walk, cancellationToken))
             {
                 messages++;
                 Walk(m);
@@ -411,8 +408,12 @@ public sealed partial class PstStore : IDisposable
 /// <summary>Shared reading steps for objects that are a property context (folders, the store, messages, attachments).</summary>
 internal static class PstFolderLoader
 {
+    private const int MaxPlainProperties = 4096;
+    private const long MaxPlainWalk = 256 * 1024;
+    private const long MaxPlainHeld = 1 << 20;
+
     /// <summary>Reads the properties of the property context at <paramref name="node"/> into <paramref name="target"/>.</summary>
-    public static bool LoadProperties(PstContext ctx, MapiObject target, PstNode node, string location)
+    public static bool LoadProperties(PstContext ctx, MapiObject target, PstNode node, string location, PstMessageBudget? budget = null)
     {
         if (!node.TryOpenHeap(ctx, out HeapNode? heap, out IReadOnlyList<LtpDefect> why) || heap is null)
         {
@@ -423,6 +424,12 @@ internal static class PstFolderLoader
 
         using (heap)
         {
+            if (budget is not null && !budget.TryTakeHeap(heap.Length))
+            {
+                ctx.Report(target, MapiDefectKind.LimitReached, location, 0, $"the object is left out: one message, with the messages embedded in it, may load at most {budget.ByteLimit} bytes");
+                return false;
+            }
+
             if (!PropertyContext.TryOpen(heap, out PropertyContext? pc) || pc is null)
             {
                 ctx.ReportHeap(target, location, heap);
@@ -431,24 +438,52 @@ internal static class PstFolderLoader
             }
 
             int n = 0;
+            int left = 0;
+            int most = ctx.Options.MaxProperties;
+            long held = 0, mayHold = long.MaxValue;
+            if (budget is null)
+            {
+                // A folder and the store have no message budget, and many folders may share one heap: a folder has a few dozen properties,
+                // and their values are allocations of their own, so together no larger than the heap.
+                most = Math.Min(most, MaxPlainProperties);
+                pc.Index.MaxWalkBytes = Math.Min(pc.Index.MaxWalkBytes, MaxPlainWalk);
+                mayHold = Math.Min(heap.Length + (64 * 1024), MaxPlainHeld);
+            }
+
             foreach (PcProperty p in pc)
             {
-                if (++n > ctx.Options.MaxProperties)
+                if (++n > most)
                 {
-                    ctx.Report(target, MapiDefectKind.LimitReached, location, 0, $"more than {ctx.Options.MaxProperties} properties; the rest are not read");
+                    ctx.Report(target, MapiDefectKind.LimitReached, location, 0, $"more than {most} properties; the rest are not read");
                     break;
                 }
 
-                target.Properties.Add(PstProperties.Make(ctx, node, heap, target, location, p.Id, p.Type, p.Value));
+                // A value held in a subnode is not sized here: it is counted when it is first read.
+                MapiProperty made = PstProperties.Make(ctx, node, heap, target, location, p.Id, p.Type, p.Value);
+                long bytes = PstProperties.HeldBytes(made);
+                if (budget is null ? (held += bytes) <= mayHold : budget.TryTakeProperty(n, bytes))
+                {
+                    target.Properties.Add(made);
+                }
+                else
+                {
+                    left++;
+                }
             }
 
             ctx.ReportHeap(target, location, heap);
+            if (left > 0)
+            {
+                ctx.Report(target, MapiDefectKind.LimitReached, location, 0, budget is null
+                    ? $"{left} value(s) are left out: together they are larger than the heap that holds them, or than 1 MiB"
+                    : $"{left} value(s) are left out: one message, with the messages embedded in it, may load at most {budget.ByteLimit} bytes");
+            }
             return true;
         }
     }
 
     /// <summary>Row IDs of a table, in matrix order. Missing table: no rows (the caller decides whether that is a defect).</summary>
-    public static IEnumerable<uint> RowIds(PstContext ctx, MapiObject? owner, Nid table, string location, CancellationToken cancellationToken, bool report = true)
+    public static IEnumerable<uint> RowIds(PstContext ctx, MapiObject? owner, Nid table, string location, CancellationToken cancellationToken, bool report = true, PstWalkState? walk = null)
     {
         if (!ctx.File.Nodes.TryGet(table, out _))
         {
@@ -468,6 +503,12 @@ internal static class PstFolderLoader
 
         using (tc)
         {
+            if (walk is not null && !walk.TryTakeTable(ctx, tc.StoredBytes))
+            {
+                ctx.Report(owner, MapiDefectKind.LimitReached, location, 0, $"table {table} is not read: the tables of this walk hold more than twice the file's content, which only tables sharing blocks do");
+                yield break;
+            }
+
             int rows = tc.RowCount;
             byte[] buffer = new byte[Math.Max(4, tc.RowSize)];
             for (uint r = 0; r < rows; r++)

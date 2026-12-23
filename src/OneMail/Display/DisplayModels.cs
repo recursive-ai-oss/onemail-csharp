@@ -290,9 +290,10 @@ public sealed class DisplayOptions
 /// <summary>The result of <c>ToDisplayHtml</c>.</summary>
 public sealed class DisplayResult
 {
-    internal DisplayResult(string html, SanitizedHtml? body, bool usedText, IReadOnlyList<string> resolved, IReadOnlyList<string> unresolved)
+    internal DisplayResult(string html, SanitizedHtml? body, bool usedText, IReadOnlyList<string> resolved, IReadOnlyList<string> unresolved, Range bodyRange)
     {
         Html = html;
+        BodyRange = bodyRange;
         Body = body;
         UsedTextBody = usedText;
         ResolvedAttachments = resolved;
@@ -301,6 +302,13 @@ public sealed class DisplayResult
 
     /// <summary>The display HTML fragment.</summary>
     public string Html { get; }
+
+    /// <summary>
+    /// Where the message body's markup lies in <see cref="Html"/> (empty when there is no body). What comes before it, after OneMail's style
+    /// sheet, is the status banner, header and calendar card; what comes after it is the attachment list. A host can use this to keep the body
+    /// apart from what OneMail wrote around it.
+    /// </summary>
+    public Range BodyRange { get; }
 
     /// <summary>The sanitiser's result for the HTML body (changes, remote references, tracking); null when the text body or no body was shown.</summary>
     public SanitizedHtml? Body { get; }

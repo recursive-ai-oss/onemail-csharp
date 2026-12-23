@@ -149,14 +149,15 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
             }
 
             Account(m, "", true);
+            HashSet<MapiAttachment?> exceptionAttachments = [.. a.Exceptions.Select(x => x.Attachment)];
             foreach (MapiAttachment att in m.Attachments)
             {
-                if (a.Exceptions.Any(x => x.Attachment == att))
+                if (exceptionAttachments.Contains(att))
                 {
                     continue;
                 }
 
-                report.Add("mapi", "Attachment", LossKind.Dropped, "AttachmentNotCarried", "iCalendar attachments by value are not written; the attachment is reported.", $"attachment[{m.Attachments.ToList().IndexOf(att)}]");
+                report.Add("mapi", "Attachment", LossKind.Dropped, "AttachmentNotCarried", "iCalendar attachments by value are not written; the attachment is reported.", $"attachment[{IndexOf(att)}]");
             }
         }
 
@@ -263,7 +264,33 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
         }
 
         // MS-OXCICAL 2.1.3.1.1.20.26: a vCal-Uid payload is the UID itself, anything else is the hex of the GlobalObjectId with the instance date zeroed.
-        private string Uid()
+        private Dictionary<MapiAttachment, int>? _attachmentIndex;
+        private string? _uid;
+
+        // Built once: a long series has as many attachments as exceptions.
+        private int IndexOf(MapiAttachment? attachment)
+        {
+            if (_attachmentIndex is null)
+            {
+                _attachmentIndex = [];
+                int i = 0;
+                foreach (MapiAttachment each in a.Message.Attachments)
+                {
+                    _attachmentIndex.TryAdd(each, i++);
+                }
+            }
+
+            return attachment is not null && _attachmentIndex.TryGetValue(attachment, out int index) ? index : -1;
+        }
+
+        private string Uid() => _uid ??= ReadUid();
+
+        // Read once: the item's property bag is searched from end to end, and a series can hold thousands of exceptions.
+        private IcsTime? _exceptionStamp;
+
+        private IcsTime ExceptionStamp => _exceptionStamp ??= new IcsTime(DateTime.SpecifyKind((a.Start ?? new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero)).UtcDateTime, DateTimeKind.Utc), IcsTimeKind.Utc);
+
+        private string ReadUid()
         {
             byte[]? g = a.GlobalObjectId;
             if (g is { Length: > 52 } && g.AsSpan(40).StartsWith("vCal-Uid\u0001\0\0\0"u8))
@@ -491,7 +518,7 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
             calendar.Add(ev);
             IcsComponent e = new(ev);
             e.SetText("UID", Uid());
-            e.SetTime("DTSTAMP", new IcsTime(DateTime.SpecifyKind((a.Start ?? new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero)).UtcDateTime, DateTimeKind.Utc), IcsTimeKind.Utc));
+            e.SetTime("DTSTAMP", ExceptionStamp);
             e.SetTime("RECURRENCE-ID", AsIcs(x.OriginalStart));
             e.SetTime("DTSTART", AsIcs(x.Start));
             e.SetTime("DTEND", AsIcs(_allDay && x.End.Date <= x.Start.Date ? OutlookMinutes.AddDays(x.Start.Date, 1) : x.End));
@@ -530,7 +557,7 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
 
             if (em is not null)
             {
-                string path = $"attachment[{a.Message.Attachments.ToList().IndexOf(x.Attachment!)}]/message";
+                string path = $"attachment[{IndexOf(x.Attachment)}]/message";
                 Account(em, path, false);
             }
         }

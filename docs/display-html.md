@@ -34,7 +34,9 @@ fencedframe slot`, and every element outside the HTML namespace (SVG and MathML 
 switches). A `style` element is read, filtered and re-emitted (below); it is removed if its `type` is not `text/css` or its `media` is not
 `all`/`screen`.
 
-Everything else (`form`, `button`, `label`, unknown elements, `html`, `head`, `body`) is **unwrapped**: its text and children stay, the tag goes.
+Everything else (`form`, `button`, `label`, unknown elements, `html`, `head`, `body`) is **unwrapped**: its text and children stay, the tag goes. So are `rp` and `rt` with no
+`ruby` element around them in the message: inside a host page's `ruby` their start tags would close the message's own open list items and paragraphs, and
+what follows would leave the box.
 `body` becomes the wrapper (below). Comments, processing instructions and conditional comments are dropped.
 
 ## Attributes
@@ -78,8 +80,8 @@ SVG is never accepted as a data image.
   `rgb rgba hsl hsla hwb lab lch oklab oklch color calc min max clamp` and the gradient functions. `url()` goes through the URL rules above.
   Any other function (`expression`, `image-set`, `attr`, `env`, ...) removes the declaration. Escapes are decoded before they are compared, so
   `u\72l(` and `expr\65ssion(` are seen for what they are.
-- **At-rules**: `@media` (with a plain media query) is kept, `@font-face` is kept when it has `font-family` and a `src` whose URLs pass the policy
-  (kind `Font`); `@import` is removed and reported as a stylesheet reference; everything else (`@supports @namespace @keyframes @page @charset
+- **At-rules**: `@media` (with a plain media query) is kept; `@font-face` is removed, because a font family it declares applies to the whole page, not only to
+  the box (its remote sources are still reported, kind `Font`); `@import` is removed and reported as a stylesheet reference; everything else (`@supports @namespace @keyframes @page @charset
   @layer @container`, nested rules) is removed.
 - **Selectors** are rebuilt and confined to the wrapper: each one is prefixed `.omx `; `html`, `body` and `:root` name the wrapper itself.
   Allowed: type, class, id, `*`, attribute selectors (not on `class`, `id`, `style`), the combinators, the pseudo-classes `hover focus active visited
@@ -111,7 +113,7 @@ kinds the output can carry, asked of the policy:
 |---|---|---|
 | `img src`, `img srcset`, `picture/source srcset`, CSS `list-style-image` | `Image` | kept / blocked / rewritten |
 | `background` attribute (`body table tr td th ...`), CSS `background*` | `Background` | kept / blocked / rewritten |
-| `@font-face src` | `Font` | kept / blocked / rewritten |
+| `@font-face src` | `Font` | removed with the rule, reported |
 | `a href` and links in plain text | `Link` | kept / blocked / rewritten (default allow) |
 | `link rel=stylesheet`, `@import` | `Stylesheet` | removed (`ElementDropped`) |
 | `video poster` | `Image` | element removed (`ElementDropped`) |
@@ -132,7 +134,8 @@ open-tracking pattern (`KnownPattern`; the list is in `SanitizerContext`). Flagg
 reference, or an absolute URL, is matched to `IMailAttachment.ContentLocation` (equal, or one a `/`-tail of the other, RFC 2557 §5; exact, then ignoring
 case). Both MIME (`Content-ID`, `Content-Location`) and MAPI items (`PidTagAttachContentId`, `PidTagAttachContentLocation`) work. The URL is a `data:` URI
 (`ReferenceForm.DataUri`: the type comes from the bytes, PNG/GIF/JPEG/WebP/BMP only, at most `MaxInlineImageBytes` per image and `MaxInlineTotalBytes`
-in all) or what `AttachmentUrl` returns (`ReferenceForm.Callback`). Resolved attachments leave the attachment list. Unresolved references are listed in
+in all) or what `AttachmentUrl` returns (`ReferenceForm.Callback`). A part is read and encoded once however often it is referenced (and `AttachmentUrl` is asked once per part); every reference still counts against
+`MaxInlineTotalBytes`, since each puts the bytes into the output again. Resolved attachments leave the attachment list. Unresolved references are listed in
 `UnresolvedReferences` and removed.
 
 ## Display HTML
@@ -232,7 +235,8 @@ A second engineer, who did not write the sanitiser, reviewed it on 2026-10-31 as
 inputs, a read of every file in `src/OneMail/Display/`, and fuzzing of the final code (`sanitizer` 7.4 million executions, `sanitizer-reparse` 7.5 million and `sanitizer-display` 6.2 million, 600 s each, no findings). Chrome 155 and Firefox 158 were run headless on Linux x64. The review ended with no exploitable finding left open.
 
 **Correction, 2026-12-23:** the review missed a fault. In the code it looked at, and in every release up to 1.0.1, a crafted message could put
-part of its content outside `omx-box`. 1.0.2 fixes that (see the changelog). A review shows what was looked for and found, not that nothing
+part of its content outside `omx-box`. 1.0.2 fixes that, and 1.0.3 fixes two more ways a message could affect the page around it, up to 1.0.2: `@font-face`,
+and a box placed inside a `ruby` element (see the changelog). A review shows what was looked for and found, not that nothing
 is left, so keep the frame described under *What the output assumes*.
 
 | # | Severity | Finding | Status |

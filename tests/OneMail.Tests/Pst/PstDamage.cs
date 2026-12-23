@@ -1,3 +1,4 @@
+using RecursiveAI.OneMail.Pst.Messaging;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -103,6 +104,68 @@ public static class PstDamage
 
     /// <summary>Cuts the file to the given fraction of its length, rounded down to 64 bytes.</summary>
     public static void Truncate(Stream f, double keep) => f.SetLength((long)(f.Length * keep) / 64 * 64);
+
+    /// <summary>Points the contents tables of the folders named <paramref name="others"/> at the blocks of the one named <paramref name="first"/>.</summary>
+    public static void ShareContentsTable(string path, string first, string[] others)
+    {
+        var nids = new Dictionary<string, uint>();
+        NodeEntry source = default;
+        Require(PstStore.TryOpen(path, out PstStore? store, out _), "the store opens");
+        using (store)
+        {
+            foreach (PstFolder folder in store!.EnumerateFolders())
+            {
+                nids[folder.Name ?? string.Empty] = (folder.Nid.Value & ~0x1Fu) | (uint)NidType.ContentsTable;
+            }
+
+            Require(store.Database.Nodes.TryGet(new Nid(nids[first]), out source), "the first folder has a contents table");
+        }
+
+        var targets = others.Select(o => (ulong)nids[o]).ToHashSet();
+        using var f = new FileStream(path, FileMode.Open, FileAccess.ReadWrite);
+        byte[] page = new byte[Page];
+        int changed = 0;
+        for (long at = Layout(f).Density + Page; at + Page <= f.Length; at += Page)
+        {
+            f.Position = at;
+            f.ReadExactly(page);
+            if (page[Page - 16] != 0x81 || page[Page - 15] != 0x81 || page[491] != 0)
+            {
+                continue;
+            }
+
+            bool edited = false;
+            for (int i = 0; i < page[488]; i++)
+            {
+                Span<byte> e = page.AsSpan(i * page[490]);
+                if (targets.Contains(BinaryPrimitives.ReadUInt64LittleEndian(e)))
+                {
+                    BinaryPrimitives.WriteUInt64LittleEndian(e[8..], source.Data.Value);
+                    BinaryPrimitives.WriteUInt64LittleEndian(e[16..], source.Sub.Value);
+                    edited = true;
+                    changed++;
+                }
+            }
+
+            if (edited)
+            {
+                SealPage(page, (ulong)at, BinaryPrimitives.ReadUInt64LittleEndian(page.AsSpan(Page - 8)));
+                f.Position = at;
+                f.Write(page);
+            }
+        }
+
+        Require(changed == others.Length, "every other folder was pointed at it");
+    }
+
+    // Not the test framework's assertions: tests/PstOracle compiles this file too, without a test framework.
+    private static void Require(bool holds, string what)
+    {
+        if (!holds)
+        {
+            throw new InvalidOperationException($"Damaging the store failed: expected that {what}.");
+        }
+    }
 
     // ---- editing the trees (forensic fixtures) ----
 

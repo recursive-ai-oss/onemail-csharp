@@ -122,6 +122,9 @@ internal sealed class TnefValueSource : MapiValueSource
         _length = length;
     }
 
+    /// <summary>True when the stream ends before the value does.</summary>
+    public bool IsCut { get; init; }
+
     public override int Count => 1;
 
     public override long GetLength(int index) => index == 0 ? _length : 0;

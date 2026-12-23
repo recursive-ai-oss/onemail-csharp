@@ -13,15 +13,28 @@ Both are extension methods over `MessageRenderer`; they add nothing of their own
 
 ## What is laid out
 
-The input is `item.ToDisplayHtml(...)` (see [`display-html.md`](display-html.md)): the optional header block, the calendar card hook, the sanitised HTML body or the
-plain-text body, and the optional attachment list, with `cid:` and `Content-Location` images already turned into `data:` URIs from the message's own parts.
-`MessageRenderer.BuildDocument` wraps it in a document whose `<title>` is the subject and whose `lang` is `RenderOptions.Language`, and adds three rules:
+The input is `item.ToDisplayHtml(...)` (see [`display-html.md`](display-html.md)): the optional status banner and header block, the calendar card hook, the
+sanitised HTML body or the plain-text body, and the optional attachment list, with `cid:` and `Content-Location` images already turned into `data:` URIs from the
+message's own parts.
 
-- a base font (`sans-serif`, 14 px);
-- `.omx-box{position:static; overflow:visible; contain:none; isolation:auto}`. The display layer clips a message to its box so it cannot cover a host page. On a page of its
-  own the clip is not needed, a clipped block is cut at the first page break (every later page of a long message came out blank), and a positioned or isolated box is
-  painted after the content around it (the attachment list came before the body in the PDF's reading order);
-- for PNG, the page margins as padding on `body`.
+That output is laid out as up to three separate documents: what comes before the message body, the body, and the attachment list after it
+(`DisplayResult.BodyRange` marks the boundary). Each has the same base font (`sans-serif`, 14 px), its `<title>` is the subject and its `lang` is
+`RenderOptions.Language`.
+
+- Each document starts where the one before it ended: on the same page at that height (PDF: an `@page :first` top margin; PNG: top padding), or on a new page
+  when less than 60 px are left. Margins collapse across the boundaries as they would in one document.
+- Each is drawn clipped to its own band of the page. Nothing in the body's markup or style sheets (negative margins and offsets, shadows, outlines, huge type,
+  floats, style rules) can paint over, move or cover the header, the card or the list, or draw beside them. A link's clickable area is clipped with it.
+- Content of the body that is pulled above the start of its band (more than the usual margin below the header) is not shown.
+- In the body's document `.omx-box{position:static; overflow:visible; contain:none; isolation:auto}`: the display layer's clip is not needed here, and a clipped
+  block is cut at the first page break.
+
+What the body can still do is what any message can do inside its own area: it can imitate a header or an attachment list below the real ones, and a very long
+body (or a very large margin) puts the attachment list on a later page, which `MaxPngPages` may leave out (`PagesLimited`) and which counts against
+`MaxPdfPages`. The real header is always first, above a rule, on page 1.
+
+`MessageRenderer.BuildDocument` returns the display HTML as **one** document, for hosts that want the string. On screen the message stays clipped to its box; the
+clip is lifted only for print. A host that prints it, or renders it as paged output, does not get the separation described above.
 
 Because the display layer already enforces the remote-content policy, the sanitiser's limits (input size, depth, node count) apply here too; a body cut at a limit
 is reported as `RenderDefectKind.DisplayTruncated`.
@@ -58,7 +71,7 @@ callback is the only place a caller can bring remote content in, and then it is 
 
 - **PDF** is paginated by OneRender as print media: lines are not cut, tables repeat their header rows, links to `#id` become page links, and the page count is
   `RenderResult.PageCount`.
-- **PNG** is not paginated: the message is laid out once at the page width and cut into page-high strips, so a strip boundary can cut through a line. The first
+- **PNG** is not paginated: the message is laid out at the page width and cut into page-high strips, so a strip boundary can cut through a line. The first
   strip starts at the top margin and the last ends with the bottom margin. `FirstPage`/`LastPage` choose strips; `PageCount` is always the total.
 - Content wider than the page (a 60-column table, a 6,000 px image) is clipped at the page's right margin edge as print layout does; nothing is scaled to fit.
 

@@ -19,7 +19,12 @@ public sealed class SaslCredentials
     /// <summary>An OAuth 2.0 access token. Enables OAUTHBEARER and XOAUTH2. The library never fetches or refreshes tokens.</summary>
     public string? AccessToken { get; init; }
 
-    /// <summary>The identity to act as when it differs from <see cref="UserName"/> (PLAIN, SCRAM, GSSAPI), or null.</summary>
+    /// <summary>
+    /// The identity to act as (the SASL authorization identity, RFC 4422 §3.4.1), or null. PLAIN, SCRAM, OAUTHBEARER and GSSAPI send it.
+    /// Null or empty asks for nothing: the server derives the identity from who signed in. A value equal to <see cref="UserName"/>
+    /// (compared character for character) asks for no other identity either: every mechanism stays in play, and those that can send it do.
+    /// Any other value limits <see cref="SaslMechanisms.Select"/> to mechanisms that send it, so that signing in never silently ignores it.
+    /// </summary>
     public string? AuthorizationId { get; init; }
 
     /// <summary>The NTLM domain, or null (a <c>DOMAIN\user</c> user name also works).</summary>
@@ -55,6 +60,13 @@ public static class SaslMechanisms
     /// SCRAM-SHA-1, GSSAPI, GSS-SPNEGO, NTLM, CRAM-MD5, PLAIN, LOGIN. A mechanism is included only when the server offered it and the
     /// caller's credentials suffice; PLAIN and LOGIN (and anything else that needs encryption) only on an encrypted connection
     /// unless <see cref="SaslCredentials.AllowInsecure"/> is set.
+    /// <para>
+    /// When <see cref="SaslCredentials.AuthorizationId"/> is non-empty and differs from <see cref="SaslCredentials.UserName"/>, the
+    /// mechanisms that cannot send it are left out: XOAUTH2, NTLM, CRAM-MD5, LOGIN and GSS-SPNEGO. GSS-SPNEGO signs in with the
+    /// platform identity, so for it the value is compared with the user name of <see cref="SaslCredentials.PlatformCredential"/> when
+    /// that has one. The result is empty when nothing else fits; the caller must then treat authentication as failed rather than
+    /// sign in some other way, such as the IMAP <c>LOGIN</c> command or POP3 <c>USER</c>/<c>PASS</c>, which cannot send it.
+    /// </para>
     /// </summary>
     /// <param name="offered">The mechanism names the server announced.</param>
     /// <param name="credentials">What the caller holds.</param>
@@ -73,6 +85,9 @@ public static class SaslMechanisms
         string? user = credentials.UserName;
         string? pass = credentials.Password;
         SaslChannelBinding? binding = connection.IsEncrypted ? SaslChannelBinding.From(connection) : null;
+        // RFC 4422 §3.4.1: an empty authorization identity is the same as none.
+        string? authzid = credentials.AuthorizationId is { Length: > 0 } a ? a : null;
+        bool actsAsUser = !AsksForAnother(authzid, user);
         var result = new List<SaslMechanism>();
 
         void Add(string name, Func<SaslMechanism> make)
@@ -92,32 +107,38 @@ public static class SaslMechanisms
         {
             if (binding is not null)
             {
-                Add("SCRAM-SHA-256-PLUS", () => new SaslScram(ScramHash.Sha256, user!, pass!, credentials.AuthorizationId, binding, plus: true));
-                Add("SCRAM-SHA-1-PLUS", () => new SaslScram(ScramHash.Sha1, user!, pass!, credentials.AuthorizationId, binding, plus: true));
+                Add("SCRAM-SHA-256-PLUS", () => new SaslScram(ScramHash.Sha256, user!, pass!, authzid, binding, plus: true));
+                Add("SCRAM-SHA-1-PLUS", () => new SaslScram(ScramHash.Sha1, user!, pass!, authzid, binding, plus: true));
             }
         }
 
         if (user is { Length: > 0 } && credentials.AccessToken is { Length: > 0 } token)
         {
-            Add("OAUTHBEARER", () => new SaslOAuthBearer(user, token, host, port));
-            Add("XOAUTH2", () => new SaslXOAuth2(user, token));
+            Add("OAUTHBEARER", () => new SaslOAuthBearer(authzid ?? user, token, host, port));
+            if (actsAsUser)
+            {
+                Add("XOAUTH2", () => new SaslXOAuth2(user, token));
+            }
         }
 
         if (password)
         {
             // With binding available but the server not offering -PLUS, the plain form announces "y" so the server can detect a stripped offer.
-            Add("SCRAM-SHA-256", () => new SaslScram(ScramHash.Sha256, user!, pass!, credentials.AuthorizationId, binding));
-            Add("SCRAM-SHA-1", () => new SaslScram(ScramHash.Sha1, user!, pass!, credentials.AuthorizationId, binding));
+            Add("SCRAM-SHA-256", () => new SaslScram(ScramHash.Sha256, user!, pass!, authzid, binding));
+            Add("SCRAM-SHA-1", () => new SaslScram(ScramHash.Sha1, user!, pass!, authzid, binding));
         }
 
         if (credentials.UsePlatformCredentials)
         {
             string spn = service + "/" + host;
-            Add("GSSAPI", () => SaslNegotiate.Gssapi(spn, credentials.PlatformCredential, credentials.AuthorizationId));
-            Add("GSS-SPNEGO", () => SaslNegotiate.Spnego(spn, credentials.PlatformCredential));
+            Add("GSSAPI", () => SaslNegotiate.Gssapi(spn, credentials.PlatformCredential, authzid));
+            if (!AsksForAnother(authzid, PlatformUser(credentials)))
+            {
+                Add("GSS-SPNEGO", () => SaslNegotiate.Spnego(spn, credentials.PlatformCredential));
+            }
         }
 
-        if (password && credentials.AllowLegacy)
+        if (password && credentials.AllowLegacy && actsAsUser)
         {
             Add("NTLM", () => new SaslNtlm(user!, pass!, credentials.Domain, credentials.Workstation));
             Add("CRAM-MD5", () => new SaslCramMd5(user!, pass!));
@@ -125,8 +146,8 @@ public static class SaslMechanisms
 
         if (password)
         {
-            Add("PLAIN", () => new SaslPlain(user!, pass!, credentials.AuthorizationId));
-            if (credentials.AllowLegacy)
+            Add("PLAIN", () => new SaslPlain(user!, pass!, authzid));
+            if (credentials.AllowLegacy && actsAsUser)
             {
                 Add("LOGIN", () => new SaslLogin(user!, pass!));
             }
@@ -134,4 +155,15 @@ public static class SaslMechanisms
 
         return result;
     }
+
+    /// <summary>Whether the credentials ask for an identity that some mechanism in <see cref="Select"/> would not send.</summary>
+    internal static bool RequiresAuthorizationId(SaslCredentials credentials) =>
+        AsksForAnother(credentials.AuthorizationId, credentials.UserName)
+        || (credentials.UsePlatformCredentials && AsksForAnother(credentials.AuthorizationId, PlatformUser(credentials)));
+
+    private static bool AsksForAnother(string? authorizationId, string? signingInAs) =>
+        authorizationId is { Length: > 0 } && !string.Equals(authorizationId, signingInAs, StringComparison.Ordinal);
+
+    private static string? PlatformUser(SaslCredentials credentials) =>
+        credentials.PlatformCredential?.UserName is { Length: > 0 } name ? name : credentials.UserName;
 }

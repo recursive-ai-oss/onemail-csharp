@@ -27,12 +27,14 @@ Normative notes for `RecursiveAI.OneMail.Calendaring` (the typed views over a `M
 
 An Outlook recurrence (`RecurrencePattern`: frequency, pattern type, period, first date/day-of-week, end) maps to one RRULE by the templates of
 MS-OXCICAL 2.1.3.2.2; `OutlookRecurrence.ToRRule` writes it and `OutlookRecurrence.Days` walks the valid days exactly as MS-OXOCAL 2.2.1.44.1
-describes (used as the independent check in the tests). Expansion goes through `RecursiveAI.OneMail.Calendar.Recurrence`; there is no
+describes (used as the independent check in the tests). A series' last day and count are worked out from its period, so converting a
+calendar costs the same however far its series run. Expansion goes through `RecursiveAI.OneMail.Calendar.Recurrence`; there is no
 second engine. Moved/changed instances become `RECURRENCE-ID` overrides, deleted ones `EXDATE`. Going the other way, a rule becomes a pattern
 only if it fits a template or means exactly what one means; the rest is a `RecurrenceNotMapped` loss with its reason
 (`conversion.md`, "Recurrence rules Outlook cannot hold"). BYHOUR and BYMINUTE are the series' time of day (OC8), `UNTIL` bounds the start of
 the last instance (OC9), an RDATE is carried as the new place of an EXDATEd instance (OC10), and a series that runs past a change of its zone's
-rules carries one rule per change in `PidLidAppointmentTimeZoneDefinitionRecur` (OC6). The pattern's start offset and the series zone
+rules carries one rule per change in `PidLidAppointmentTimeZoneDefinitionRecur` (OC6). A rule holds two offsets: in a year with two changes
+that are not one there and one back, it keeps the offset between them and that of the longer outer part of the year. The pattern's start offset and the series zone
 give `DTSTART;TZID=`. `WKST` is always written (OC4) and `INTERVAL` is omitted when 1.
 
 ## Item to iCalendar (`MapiToIcsConverter`)

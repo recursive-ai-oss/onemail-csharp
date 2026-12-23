@@ -24,6 +24,16 @@ public sealed class Bth
         Root = root;
     }
 
+    // The most bytes of nodes a walk reads. Every node is its own allocation, so a well-formed tree holds no more than its heap; one
+    // keyed by property ID cannot hold more than 65,536 records, well under a mebibyte.
+    internal long MaxWalkBytes
+    {
+        get => _maxWalk ?? (KeySize == 2 ? Math.Min(Heap.Length, 1 << 20) : Heap.Length) + 64;
+        set => _maxWalk = value;
+    }
+
+    private long? _maxWalk;
+
     /// <summary>The heap the tree lives in.</summary>
     public HeapNode Heap { get; }
 
@@ -191,7 +201,7 @@ public sealed class Bth
 
 /// <summary>
 /// Walks the leaf records of a <see cref="Bth"/> in key order. Keys that do not increase are skipped with a defect, and the
-/// walk is cut off if it visits more nodes than the heap can hold, so a damaged tree cannot loop or multiply the work.
+/// walk is cut off if the nodes it reads add up to more than the heap holds, so a damaged tree cannot loop or multiply the work.
 /// </summary>
 public sealed class BthCursor
 {
@@ -206,8 +216,8 @@ public sealed class BthCursor
     private readonly Frame[] _stack;
     private int _depth;           // frames in use; the top frame is _stack[_depth - 1] at level (IndexLevels - _depth + 1)
     private bool _started;
-    private long _visits;
-    private readonly long _visitLimit;
+    private long _walked;
+    private readonly long _walkLimit;
     private bool _hasLast;
     private UInt128 _last;
     private HeapAllocation _record;   // the allocation holding the current record
@@ -217,8 +227,7 @@ public sealed class BthCursor
     {
         _bth = bth;
         _stack = new Frame[bth.IndexLevels + 1];
-        // Every node is its own allocation inside the heap, so a well-formed tree cannot have more nodes than the heap has bytes.
-        _visitLimit = (bth.Heap.Length / 2) + 16;
+        _walkLimit = bth.MaxWalkBytes;
     }
 
     /// <summary>The key of the current record, little-endian. Valid until the next call on the heap.</summary>
@@ -281,18 +290,16 @@ public sealed class BthCursor
 
     private bool Push(Hid hid, int level)
     {
-        if (++_visits > _visitLimit)
+        if (_walked > _walkLimit || !_bth.TryGetNodeForCursor(hid, level, out HeapAllocation a, out int count))
         {
-            if (_visits == _visitLimit + 1)
-            {
-                _bth.Heap.Report(LtpDefectKind.BthTooManyNodes, $"BTH walk visited more than {_visitLimit} nodes; the rest is ignored");
-            }
-
             return false;
         }
 
-        if (!_bth.TryGetNodeForCursor(hid, level, out HeapAllocation a, out int count))
+        // An empty node still costs a lookup.
+        _walked += Math.Max(4, a.Length);
+        if (_walked > _walkLimit)
         {
+            _bth.Heap.Report(LtpDefectKind.BthTooManyNodes, $"BTH walk read more than {_walkLimit} bytes of nodes; the rest is ignored");
             return false;
         }
 

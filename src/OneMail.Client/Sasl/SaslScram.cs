@@ -85,7 +85,7 @@ public sealed class SaslScram : SaslMechanism
     /// <param name="hash">SHA-1 or SHA-256.</param>
     /// <param name="userName">The user name.</param>
     /// <param name="password">The password.</param>
-    /// <param name="authorizationId">The identity to act as, or null.</param>
+    /// <param name="authorizationId">The identity to act as, or null or empty for none.</param>
     /// <param name="binding">The channel-binding data of the connection, when it has TLS. With <paramref name="plus"/> false it is only used to tell the server we support binding (<c>y</c> flag), which makes a downgrade by an attacker fail.</param>
     /// <param name="plus">Run the -PLUS form. Needs <paramref name="binding"/>.</param>
     /// <param name="nonce">A fixed client nonce, for test vectors only. Null: 24 random bytes, base64.</param>
@@ -102,7 +102,8 @@ public sealed class SaslScram : SaslMechanism
         _hash = hash;
         _user = userName;
         _password = password;
-        _authzid = authorizationId;
+        // RFC 5802 §7: "a=" takes at least one character, so an empty identity is left off.
+        _authzid = string.IsNullOrEmpty(authorizationId) ? null : authorizationId;
         _binding = binding;
         _plus = plus;
         _nonce = nonce ?? Convert.ToBase64String(RandomNumberGenerator.GetBytes(24));

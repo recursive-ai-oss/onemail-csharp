@@ -52,6 +52,7 @@ public sealed class TnefWriterOptions
     /// <summary>Whether to write the recipient table (attRecipTable). MS-OXTNEF 2.1.3.5.2.2 leaves it out for TNEF carried in a MIME part except for legacy delivery reports. Default true.</summary>
     public bool IncludeRecipients { get; init; } = true;
 
-    /// <summary>Most levels of embedded messages written. Default 16.</summary>
+    /// <summary>Most levels of embedded messages written. Default 16. A message that contains itself, and copies of one message object beyond
+    /// 1,024 repeats (or 256 MiB from third and later copies), are left out with a warning too.</summary>
     public int MaxEmbeddingDepth { get; init; } = 16;
 }

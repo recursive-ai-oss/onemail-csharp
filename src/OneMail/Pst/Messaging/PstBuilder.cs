@@ -71,7 +71,8 @@ public sealed class PstBuilderOptions
     /// </summary>
     public bool AddRequiredProperties { get; init; } = true;
 
-    /// <summary>The deepest nesting of embedded messages written. Default 32, as the reader's default.</summary>
+    /// <summary>The deepest nesting of embedded messages written. Default 32, as the reader's default. A message that contains itself, and copies of
+    /// one message object beyond 1,024 repeats (or 256 MiB from third and later copies), are left out and reported the same way.</summary>
     public int MaxEmbeddingDepth { get; init; } = 32;
 
     /// <summary>Where the sorting of node entries and the folder row spools go. Default: temporary files, deleted when closed; memory where files are not available.</summary>

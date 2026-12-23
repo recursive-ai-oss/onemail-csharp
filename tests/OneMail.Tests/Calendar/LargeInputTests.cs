@@ -17,7 +17,8 @@ namespace RecursiveAI.OneMail.Tests.Calendar;
 /// </summary>
 public class LargeInputTests
 {
-    private static readonly TimeSpan Wide = TimeSpan.FromSeconds(30);
+    // The browser runtime interprets, so the same bounded work takes many times as long there.
+    private static readonly TimeSpan Wide = TimeSpan.FromSeconds(OperatingSystem.IsBrowser() ? 300 : 30);
 
     private static string Numbers(int from, int to) => string.Join(',', Enumerable.Range(from, to - from + 1));
 
@@ -109,6 +110,15 @@ public class LargeInputTests
         ExpansionReport report = new();
         Assert.Empty(RecurrenceTestKit.Expand(cal, new ExpansionOptions { MaxInstancesScanned = 1000 }, report));
         Assert.Equal(1, report.CountOf(RecurrenceDefectKind.ScanLimit));
+    }
+
+    [Fact]
+    public void AnExruleThatNeverMatchesLeavesTheSeriesAlone()
+    {
+        IcsComponent cal = RecurrenceTestKit.Calendar(RecurrenceTestKit.Event("DTSTART:20260105T090000Z", "RRULE:FREQ=DAILY;COUNT=4", "EXRULE:FREQ=WEEKLY;BYSETPOS=300"));
+        ExpansionReport report = new();
+        Assert.Equal(4, RecurrenceTestKit.Expand(cal, new ExpansionOptions { MaxIterationsWithoutHit = 100 }, report).Count);
+        Assert.Equal(1, report.CountOf(RecurrenceDefectKind.IterationLimit));
     }
 
     [Fact]
@@ -213,5 +223,89 @@ public class LargeInputTests
         ContentDocument doc = XmlForms.FromXml(xml).Document;
         Assert.EndsWith(";BYDAY=MO,TU", doc.Components.First().Components.First().FindProperty("RRULE")!.Value, StringComparison.Ordinal);
         Assert.True(watch.Elapsed < Wide, watch.Elapsed.ToString());
+    }
+
+    private static string Events(int count, string lines) =>
+        Lines(count, i => $"BEGIN:VEVENT\r\nUID:{i}\r\n{lines}\r\nEND:VEVENT\r\n");
+
+    [Theory]
+    [InlineData("RRULE:FREQ=SECONDLY;BYMONTH=2;BYMONTHDAY=30")]
+    [InlineData("RRULE:FREQ=YEARLY;BYDAY=MO;BYYEARDAY=1;BYMONTH=6")]
+    [InlineData("RRULE:FREQ=SECONDLY;COUNT=2000000000")]
+    [InlineData("RRULE:FREQ=YEARLY;COUNT=5\r\nEXRULE:FREQ=SECONDLY")]
+    public void FruitlessRulesInManyEventsShareOneBudget(string rule)
+    {
+        IcsComponent cal = RecurrenceTestKit.Calendar(Events(2000, "DTSTART:20010514T090000Z\r\n" + rule));
+        ExpansionReport report = new();
+        Stopwatch watch = Stopwatch.StartNew();
+        // A rule with COUNT has to be walked up to a late window, so instants are looked at without being handed out.
+        OccurrenceWindow? window = rule.Contains("EXRULE", StringComparison.Ordinal) ? null : new OccurrenceWindow(new DateTime(9000, 1, 1), new DateTime(9001, 1, 1));
+        List<Occurrence> o = RecurrenceTestKit.Expand(cal, report: report, window: window);
+        Assert.True(o.Count <= 2000, $"{o.Count}");
+        Assert.True(report.CountOf(RecurrenceDefectKind.IterationLimit) + report.CountOf(RecurrenceDefectKind.ScanLimit) > 1000);
+        Assert.True(watch.Elapsed < Wide, watch.Elapsed.ToString());
+    }
+
+    [Fact]
+    public void ASpentBudgetLeavesStartDatesAndQuickRulesAlone()
+    {
+        string body = Events(50, "DTSTART:20260105T090000Z\r\nRRULE:FREQ=SECONDLY;BYMONTH=2;BYMONTHDAY=30")
+            + "BEGIN:VEVENT\r\nUID:good\r\nDTSTART:20260106T090000Z\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\nEND:VEVENT\r\n";
+        ExpansionReport report = new();
+        List<Occurrence> o = RecurrenceTestKit.Expand(RecurrenceTestKit.Calendar(body), report: report);
+        Assert.Equal(53, o.Count);
+        Assert.Equal(3, o.Count(x => x.Component.Uid == "good"));
+        Assert.True(report.CountOf(RecurrenceDefectKind.IterationLimit) >= 50);
+    }
+
+    [Theory]
+    [InlineData("DTSTART:20200106T090000Z\r\nRRULE:FREQ=DAILY;BYDAY=MO;COUNT=300", 300)]
+    [InlineData("DTSTART:20200229T090000Z\r\nRRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29;COUNT=4", 4)]
+    [InlineData("DTSTART:20200101T090000Z\r\nRRULE:FREQ=YEARLY;BYYEARDAY=1;COUNT=30", 30)]
+    public void ManyOrdinaryEventsExpandInFull(string lines, int each)
+    {
+        ExpansionReport report = new();
+        int n = CalendarRecurrence.Expand(RecurrenceTestKit.Calendar(Events(300, lines)), OccurrenceWindow.All, report: report).Count();
+        Assert.Equal(300 * each, n);
+        Assert.Empty(report.Defects);
+    }
+
+    [Fact]
+    public void ZonesThatNeverChangeShareOneBudget()
+    {
+        const string Observance = "BEGIN:STANDARD\r\nDTSTART:20010101T000000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYDAY=MO;BYYEARDAY=1;BYMONTH=6\r\nEND:STANDARD\r\n";
+        IcsComponent cal = RecurrenceTestKit.Calendar(string.Empty, Lines(2000, i => $"BEGIN:VTIMEZONE\r\nTZID:z{i}\r\n{Observance}END:VTIMEZONE\r\n"));
+        TimeZoneResolver zones = new(cal);
+        Stopwatch watch = Stopwatch.StartNew();
+        // Once the budget is gone a zone is not used rather than used half expanded.
+        int unusable = Enumerable.Range(0, 2000).Count(i => zones.Resolve("z" + i) is null);
+        Assert.True(unusable > 1000, $"{unusable}");
+        Assert.True(zones.Report.CountOf(RecurrenceDefectKind.InvalidTimeZone) > 1000);
+
+        Assert.True(zones.Report.CountOf(RecurrenceDefectKind.IterationLimit) > 1000);
+        Assert.True(watch.Elapsed < Wide, watch.Elapsed.ToString());
+    }
+
+    [Fact]
+    public void ManyZonesWithTheirWholeHistoryAreAllExpanded()
+    {
+        static string Observance(string name, string from, string to, string month) =>
+            $"BEGIN:{name}\r\nDTSTART:16010101T020000\r\nTZOFFSETFROM:{from}\r\nTZOFFSETTO:{to}\r\nRRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH={month}\r\nEND:{name}\r\n";
+        string pair = Observance("STANDARD", "+0200", "+0100", "10") + Observance("DAYLIGHT", "+0100", "+0200", "3");
+        IcsComponent cal = RecurrenceTestKit.Calendar(string.Empty, Lines(100, i => $"BEGIN:VTIMEZONE\r\nTZID:z{i}\r\n{pair}END:VTIMEZONE\r\n"));
+        TimeZoneResolver zones = new(cal);
+        for (int i = 0; i < 100; i++)
+        {
+            IcsTimeZone zone = zones.Resolve("z" + i)!;
+
+            // Summer and winter today, and again past the first horizon.
+            foreach (int year in new[] { 2026, 2099, 2200 })
+            {
+                Assert.Equal(TimeSpan.FromHours(2), zone.GetUtcOffset(new DateTime(year, 7, 1, 0, 0, 0, DateTimeKind.Utc)));
+                Assert.Equal(TimeSpan.FromHours(1), zone.GetUtcOffset(new DateTime(year, 1, 15, 0, 0, 0, DateTimeKind.Utc)));
+            }
+        }
+
+        Assert.Empty(zones.Report.Defects);
     }
 }

@@ -379,6 +379,7 @@ public static class HtmlSanitizer
         private int _nodes;
         private bool _depthReported;
         private int _anchorDepth;
+        private int _rubyDepth;
 
         private readonly StringBuilder Body = new();
         private string _wrapperStyle = string.Empty;
@@ -520,7 +521,10 @@ public static class HtmlSanitizer
                 return;
             }
 
-            if (!Allowed.Contains(name) || (name == "source" && !(n.Parent.IsElement && n.Parent.LocalName == "picture")))
+            // rp and rt with no ruby around them say nothing, and inside a host's ruby element their start tags would close the message's
+            // open li, p or dd and move what follows out of the box (WHATWG HTML 13.2.6.4.7).
+            if (!Allowed.Contains(name) || (name == "source" && !(n.Parent.IsElement && n.Parent.LocalName == "picture"))
+                || (name is "rp" or "rt" && _rubyDepth == 0))
             {
                 // Unknown, form and presentational elements keep their text; head and html are structure only.
                 if (name is not ("html" or "head" or "body"))
@@ -565,10 +569,13 @@ public static class HtmlSanitizer
                 _anchorDepth++;
             }
 
+            int ruby = name == "ruby" ? 1 : 0;
+            _rubyDepth += ruby;
             int stops = StopsItemSearch.Contains(name) ? 1 : 0;
             _itemStops += stops;
             Children(n, depth + 1);
             _itemStops -= stops;
+            _rubyDepth -= ruby;
             if (name == "a")
             {
                 _anchorDepth--;

@@ -126,6 +126,9 @@ public enum MapiDefectKind
     /// that read such entry IDs (<c>MapiDistributionList.Defects</c>, the item's <c>Defects</c>), not by the property readers.
     /// </summary>
     OneOffFlagsSwapped,
+
+    /// <summary>A walk over a whole store met messages that an earlier folder had already returned; each is returned once.</summary>
+    DuplicateListing,
 }
 
 /// <summary>One thing a MAPI reader found wrong, and where.</summary>

@@ -71,7 +71,7 @@ layout (counts and offsets for strings and binaries). These differences are list
 - *Renumbered*: a named property gets the next ID from 0x8000 in this file; its name travels in the name-to-ID map. Property-exact is by name.
 - *Left out*: a named property whose name is unknown (`NamedPropertyUnmapped`); more than 32,767 names (`NamedPropertyLimit`); a repeated property ID, first kept
   (`DuplicateProperty`); types a property context cannot hold, such as null, unspecified, server ID and restriction (`UnsupportedType`), or a value whose size does not fit its type;
-  an OLE or raw attachment storage kept as a compound file in a file attachment (`PropertyAdjusted`; `ObjectStorageDropped` is no longer raised); embedded messages nested deeper than `MaxEmbeddingDepth` (32); more than 65,535 recipients or attachments in one message.
+  an OLE or raw attachment storage kept as a compound file in a file attachment (`PropertyAdjusted`; `ObjectStorageDropped` is no longer raised); embedded messages nested deeper than `MaxEmbeddingDepth` (32), and messages attached in a loop or too many times over ([conversion](conversion.md)); more than 65,535 recipients or attachments in one message.
 - *Not stored*: the table bookkeeping columns `PidTagLtpRowId` and `PidTagLtpRowVer` (they belong to the table).
 
 **Name-to-ID map** (MS-PST 2.4.7): GUID stream (property sets other than the two well-known ones), entry stream (one NAMEID per name: numeric ID or string-stream offset,

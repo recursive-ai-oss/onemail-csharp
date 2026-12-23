@@ -77,7 +77,12 @@ public enum RecurrenceDefectKind
     /// <summary>More than <see cref="ExpansionOptions.MaxOccurrences"/> occurrences were produced. Enumeration ends there.</summary>
     OccurrenceLimit,
 
-    /// <summary>A rule went <see cref="ExpansionOptions.MaxIterationsWithoutHit"/> periods without producing an instance. Enumeration of that rule ends.</summary>
+    /// <summary>
+    /// A rule went <see cref="ExpansionOptions.MaxIterationsWithoutHit"/> periods without producing an instance (the detail is
+    /// the rule), or no work was left for it under the limits of its <see cref="ExpansionBudget"/> (the detail is the event's
+    /// UID, at most its first 1,000 characters, or the rule when there is none). Enumeration of that rule ends. For a time zone
+    /// the detail is its TZID.
+    /// </summary>
     IterationLimit,
 
     /// <summary>The expansion looked at more than <see cref="ExpansionOptions.MaxInstancesScanned"/> instances without yielding one (before the window, excluded, replaced by an override, or outside the window). Enumeration ends.</summary>

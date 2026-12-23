@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using RecursiveAI.OneMail;
 using RecursiveAI.OneMail.Calendar;
 using RecursiveAI.OneMail.Client;
@@ -25,5 +27,19 @@ public class PackageLayoutTests
     public void CorePackageIsBuiltOnCalendar()
     {
         Assert.Equal("RecursiveAI.OneMail (on RecursiveAI.OneMail.Calendar)", OneMailLibrary.Describe());
+    }
+
+    // A package takes a newer version of its dependency than the one it was built with, so it may use only that dependency's public members:
+    // internals opened to another package can change under it.
+    [Theory]
+    [InlineData(typeof(CalendarLibrary))]
+    [InlineData(typeof(OneMailLibrary))]
+    [InlineData(typeof(ClientLibrary))]
+    [InlineData(typeof(CryptographyLibrary))]
+    [InlineData(typeof(RenderLibrary))]
+    public void NoPackageOpensItsInternalsToAnother(Type marker)
+    {
+        string[] shipped = [CalendarLibrary.Name, OneMailLibrary.Name, ClientLibrary.Name, CryptographyLibrary.Name, RenderLibrary.Name];
+        Assert.DoesNotContain(marker.Assembly.GetCustomAttributes<InternalsVisibleToAttribute>(), a => shipped.Contains(a.AssemblyName.Split(',')[0]));
     }
 }

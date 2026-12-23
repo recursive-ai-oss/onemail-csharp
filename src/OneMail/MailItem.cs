@@ -180,6 +180,13 @@ public interface IMailAttachment
     IMailItem? Embedded { get; }
 }
 
+// What composing needs and the public view does not say: whether an attachment's content is there at all, as against being empty.
+internal interface ICarriedAttachment
+{
+    // The content and the length it should have (-1 when nothing says), or null when there is no content to read.
+    Stream? TryOpen(out long length);
+}
+
 /// <summary>
 /// The one read view every item implements, whatever it was stored as. Everything is a lazy projection over the item's own
 /// model: reading a property parses only what it needs and copies nothing. Accessors never throw on malformed content;

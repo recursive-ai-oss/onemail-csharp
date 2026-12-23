@@ -37,6 +37,7 @@ public sealed class SmtpClientOptions
     /// <summary>
     /// Replaces the mechanism choice: the client tries these instead of <see cref="SaslMechanisms.Select"/>, given the mechanism names the server
     /// offered. Return an empty list to fail. Null: the default selection.
+    /// The client runs what this returns as it is: keeping to <see cref="SaslCredentials.AuthorizationId"/> is then the selector's job.
     /// </summary>
     public Func<IReadOnlyList<string>, ProtocolConnection, IReadOnlyList<SaslMechanism>>? MechanismSelector { get; init; }
 

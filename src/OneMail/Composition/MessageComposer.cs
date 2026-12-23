@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using RecursiveAI.OneCompress;
 using RecursiveAI.OneMail.Conversion;
 using RecursiveAI.OneMail.Mapi;
 using RecursiveAI.OneMail.Conversion.OxcMail;
@@ -70,6 +71,9 @@ public static class MessageComposer
         private readonly List<MailAddress> _unaddressable = [];
         private readonly DateTimeOffset _now = options.TimeProvider.GetUtcNow();
         private long _carried;
+
+        // One record for all the embedded messages carried from an Outlook item, with the item's own message as the outermost.
+        private EmbeddedExpansion? _expansion;
 
         public ComposedMessage Run()
         {
@@ -850,7 +854,8 @@ public static class MessageComposer
 
         private MimeEntity? Carry(IMailAttachment a, bool inline)
         {
-            byte[]? data = ReadLimited(a);
+            // An Outlook item's embedded message has no bytes of its own: it is carried as its MS-OXCMAIL export.
+            byte[]? data = a is MapiMailAttachment { EmbeddedMessage: { } embedded } ? ExportLimited(a, embedded) : ReadLimited(a);
             if (data is null)
             {
                 return null;
@@ -883,11 +888,65 @@ public static class MessageComposer
             return part;
         }
 
+        private byte[]? ExportLimited(IMailAttachment a, MapiMessage embedded)
+        {
+            // Attachments already past the room left end the export before they are read or encoded.
+            EmbeddedExpansion expansion = _expansion ??= new EmbeddedExpansion(parent is MapiMailItem mi ? mi.Message : new MapiMessage());
+            if (expansion.Enter(embedded) != EmbeddedRefusal.None)
+            {
+                Skipped(a);
+                return null;
+            }
+
+            var content = new CarriedContent(options.MaxCarriedBytes - _carried);
+            ConversionResult<MimeEntity> result = new MapiToMimeConverter().ConvertCarried(embedded, content, expansion);
+            expansion.Leave(embedded);
+            byte[]? data = content.OverRoom ? null : result.Value.ToArray();
+            if (data is null || _carried + data.Length > options.MaxCarriedBytes)
+            {
+                Skipped(a);
+                return null;
+            }
+
+            ReportLeftOut(result.Report);
+            _carried += data.Length;
+            return data;
+        }
+
+        // The export leaves out what has no content to give, or not the whole of it; each such attachment is reported like any other that is
+        // not carried.
+        private MimeEntity Export(MapiMessage message)
+        {
+            ConversionResult<MimeEntity> result = new MapiToMimeConverter().ConvertCarried(message, new CarriedContent(long.MaxValue));
+            ReportLeftOut(result.Report);
+            return result.Value;
+        }
+
+        private void ReportLeftOut(LossReport report)
+        {
+            foreach (LossEntry e in report)
+            {
+                if (e.Code is "AttachmentWithoutData" or "AttachmentByReference" or "EmbeddedMessageTooDeep")
+                {
+                    _defects.Add(new CompositionDefect(CompositionDefectKind.AttachmentSkipped, Truncate(e.Name)));
+                }
+            }
+        }
+
+        private void Skipped(IMailAttachment a) => _defects.Add(new CompositionDefect(CompositionDefectKind.AttachmentSkipped, Truncate(a.FileName ?? a.ContentType)));
+
         private byte[]? ReadLimited(IMailAttachment a)
         {
             try
             {
-                using Stream s = a.Open();
+                long length = -1;
+                using Stream? s = a is ICarriedAttachment known ? known.TryOpen(out length) : a.Open();
+                if (s is null)
+                {
+                    Skipped(a);
+                    return null;
+                }
+
                 long room = options.MaxCarriedBytes - _carried;
                 using var ms = new MemoryStream();
                 byte[] buffer = new byte[16 * 1024];
@@ -896,19 +955,25 @@ public static class MessageComposer
                 {
                     if (ms.Length + n > room)
                     {
-                        _defects.Add(new CompositionDefect(CompositionDefectKind.AttachmentSkipped, Truncate(a.FileName ?? a.ContentType)));
+                        Skipped(a);
                         return null;
                     }
 
                     ms.Write(buffer, 0, n);
                 }
 
+                if (ms.Length < length)
+                {
+                    Skipped(a);   // part of the content is gone: a cut file under the original's name would pass for the whole one
+                    return null;
+                }
+
                 _carried += ms.Length;
                 return ms.ToArray();
             }
-            catch (Exception e) when (e is IOException or InvalidDataException or ObjectDisposedException or NotSupportedException)
+            catch (Exception e) when (e is IOException or InvalidDataException or ObjectDisposedException or NotSupportedException or CompressionException)
             {
-                _defects.Add(new CompositionDefect(CompositionDefectKind.AttachmentSkipped, Truncate(a.FileName ?? a.ContentType)));
+                Skipped(a);
                 return null;
             }
         }
@@ -945,11 +1010,25 @@ public static class MessageComposer
                     }
 
                     _carried += bytes.Length;
+
+                    // The original goes as its own bytes; an attachment those bytes do not hold is still one the reader will not get.
+                    foreach (IMailAttachment a in m.Attachments)
+                    {
+                        if (a is ICarriedAttachment known)
+                        {
+                            using Stream? content = known.TryOpen(out _);
+                            if (content is null)
+                            {
+                                Skipped(a);
+                            }
+                        }
+                    }
+
                     return MimeEntity.Parse(bytes);
                 }
 
                 case MapiMailItem mi:
-                    return new MapiToMimeConverter().Convert(mi.Message).Value;
+                    return Export(mi.Message);
                 default:
                 {
                     _defects.Add(new CompositionDefect(CompositionDefectKind.ParentSynthesized, parent.GetType().Name));
@@ -977,9 +1056,42 @@ public static class MessageComposer
 
                     string text = parent.TextBody is { } tb ? ReadBody(tb) : string.Empty;
                     p.SetDecodedContent(Encoding.UTF8.GetBytes(text), ContentTransferEncoding.QuotedPrintable);
-                    return p;
+                    return WithAttachments(p);
                 }
             }
+        }
+
+        // A rebuilt original keeps its attachments: the header fields move to a multipart/mixed around the text and each file.
+        private MimeEntity WithAttachments(MimePart text)
+        {
+            List<MimeEntity> files = [];
+            foreach (IMailAttachment a in parent.Attachments)
+            {
+                if (Carry(a, inline: false) is { } part)
+                {
+                    files.Add(part);
+                }
+            }
+
+            if (files.Count == 0)
+            {
+                return text;
+            }
+
+            var mixed = MimeMultipart.WithOwnBoundary("mixed", Boundary());
+            foreach (MimeHeader h in text.Headers.Where(h => !h.Name.StartsWith("Content-", StringComparison.OrdinalIgnoreCase)).ToList())
+            {
+                text.Headers.Remove(h);
+                mixed.Headers.Add(h);
+            }
+
+            mixed.Add(text);
+            foreach (MimeEntity f in files)
+            {
+                mixed.Add(f);
+            }
+
+            return mixed;
         }
 
         // ---- text helpers ----

@@ -238,6 +238,19 @@ For a PST or OST (`!BDN` at the start, or `--pst` when the header is destroyed) 
 report: file format, inferred header, scan counts, defects, and per item: status, folders, locators, ranges, lost ranges, defects, dropped
 properties) and ignores `--format`; `--forensic` adds the deleted, stale and free-space items.
 
+### Cost and limits (PST and OST)
+
+A folder listed under several parents is walked once. A block tree that many nodes use is walked once for their byte ranges. Reading is
+bounded as `docs/pst-messaging.md` says (the items of one enumeration count as one walk for `MaxWalkObjects`), and what that cuts from a
+recovered item is a `LimitReached` defect here too. The byte ranges listed over all items of an enumeration are bounded by one for each 16
+bytes of the source, plus 65,536; past that an item lists 16 and has a `LimitReached` defect. The report names at most 1,000 things left out
+of one item. A repair also copies at
+most `PstRecoveryOptions.MaxRepairBytes` of values over all items (by default 16 times the length of the source, or, where blocks are compressed, a
+quarter more than they expand to, counted at most 128 times the length; at least 64 MiB), counted once for each object that uses them. Past the limit each item keeps up to 64 KiB; what
+does not fit is listed in the report under the item's `droppedProperties`. A folder name or container class over 64 KiB is left out; a folder
+whose path would pass 32,768 characters or 512 folders adds no name to it, so its items are filed in the folder above; and a path above a folder
+that the hierarchy does not reach stops after 32 parents. Each cut is a `LimitReached` defect.
+
 ## Method (PST and OST)
 
 `tools/recovery/check-pst.sh <out>` on the x64 test machine: a generated store (`PstOracle pstgen`, 3,000 messages) and the corpus files, each damaged in 11 ways

@@ -183,7 +183,10 @@ public sealed class SmtpClient : IAsyncDisposable, IDisposable
         if (candidates.Count == 0)
         {
             throw new SmtpAuthenticationException("No usable SASL mechanism. The server offers " + string.Join(", ", offered)
-                + (IsEncrypted ? "." : "; PLAIN and LOGIN are not used without TLS unless SaslCredentials.AllowInsecure is set."));
+                + (IsEncrypted ? "." : "; PLAIN and LOGIN are not used without TLS unless SaslCredentials.AllowInsecure is set.")
+                + (SaslMechanisms.RequiresAuthorizationId(credentials)
+                    ? " The credentials ask to act as another identity (SaslCredentials.AuthorizationId), which only PLAIN, SCRAM, OAUTHBEARER and GSSAPI can send."
+                    : ""));
         }
 
         SmtpReply? last = null;
@@ -216,7 +219,10 @@ public sealed class SmtpClient : IAsyncDisposable, IDisposable
             }
         }
 
-        throw new SmtpAuthenticationException("Authentication failed: " + last, last);
+        throw new SmtpAuthenticationException("Authentication failed: " + last
+            + (_options.MechanismSelector is null && SaslMechanisms.RequiresAuthorizationId(credentials)
+                ? " (only mechanisms that can send SaslCredentials.AuthorizationId are tried)"
+                : ""), last);
     }
 
     // ---- other commands ----

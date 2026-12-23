@@ -252,17 +252,22 @@ public sealed class MsgFile : IDisposable
     /// <returns>All defects found.</returns>
     public IReadOnlyList<MapiDefect> ReadEverything()
     {
-        Visit(Message);
+        Visit(Message, new HashSet<MapiMessage>(ReferenceEqualityComparer.Instance));
         return Defects;
 
-        static void Visit(MapiMessage m)
+        static void Visit(MapiMessage m, HashSet<MapiMessage> visited)
         {
+            if (!visited.Add(m))
+            {
+                return;
+            }
+
             _ = m.Recipients;
             foreach (MapiAttachment a in m.Attachments)
             {
                 if (a.EmbeddedMessage is { } inner)
                 {
-                    Visit(inner);
+                    Visit(inner, visited);
                 }
                 else
                 {

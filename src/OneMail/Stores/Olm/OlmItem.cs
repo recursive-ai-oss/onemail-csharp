@@ -519,7 +519,7 @@ public sealed class OlmItem : IMailItem
 }
 
 /// <summary>An attachment of an OLM record: the element that describes it and the zip entry that holds its bytes (read lazily).</summary>
-internal sealed class OlmAttachment(OlmItem owner, OlmElement element, ArchiveEntry? entry) : IMailAttachment
+internal sealed class OlmAttachment(OlmItem owner, OlmElement element, ArchiveEntry? entry) : IMailAttachment, ICarriedAttachment
 {
     public string? FileName => element.Attribute("OPFAttachmentName");
 
@@ -547,6 +547,12 @@ internal sealed class OlmAttachment(OlmItem owner, OlmElement element, ArchiveEn
         }
 
         return owner.Archive.OpenEntry(entry, out _) ?? Stream.Null;
+    }
+
+    public Stream? TryOpen(out long length)
+    {
+        length = entry?.Size ?? -1;
+        return entry is null ? null : owner.Archive.OpenEntry(entry, out _);
     }
 }
 

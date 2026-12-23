@@ -98,6 +98,18 @@ public sealed class TimeZoneResolver
     /// <summary>The defects found while resolving.</summary>
     public ExpansionReport Report => _report;
 
+    /// <summary>
+    /// What the VTIMEZONE rules of this resolver may spend between them. Each resolver has its own unless one is given, for example the
+    /// budget of the expansions that use its zones.
+    /// </summary>
+    public ExpansionBudget Budget { get; init; } = new();
+
+    // What its zones may hold between them beyond the first 64 transitions of each. It is this resolver's own: resolvers that
+    // share a budget, one for each calendar object, do not use up each other's.
+    private int _retainable = 500_000;
+
+    private bool Retain() => Interlocked.Decrement(ref _retainable) >= 0;
+
     /// <summary>The TZIDs defined by VTIMEZONE components, in no particular order.</summary>
     public IReadOnlyCollection<string> DefinedZones => _vtimezones.Keys;
 
@@ -131,7 +143,7 @@ public sealed class TimeZoneResolver
     {
         if (_vtimezones.TryGetValue(id, out IcsComponent? vtz))
         {
-            VTimeZoneZone? z = VTimeZoneZone.TryCreate(vtz, id);
+            VTimeZoneZone? z = VTimeZoneZone.TryCreate(vtz, id, Budget, Retain, _report);
             if (z is not null)
             {
                 return z;

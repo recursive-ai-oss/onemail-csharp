@@ -31,7 +31,7 @@ await foreach (ImapEvent e in client.IdleAsync(stop: token))   // appends, expun
 | Call | Command | Notes |
 |---|---|---|
 | `ConnectAsync`, `FromConnectionAsync` | greeting, `CAPABILITY`, `STARTTLS`, `ID` | `PREAUTH` greetings start authenticated. BYE refuses the connection. |
-| `LoginAsync(user, password)` | `AUTHENTICATE PLAIN`, else `LOGIN` | not when `LOGINDISABLED` without `AUTH=PLAIN` |
+| `LoginAsync(user, password)` | `AUTHENTICATE PLAIN`, else `LOGIN` | not when `LOGINDISABLED` without `AUTH=PLAIN`. Signs in as `user`; to act as another identity use `AuthenticateAsync` with mechanisms from `SaslMechanisms.Select` (`sasl.md`) |
 | `AuthenticateAsync(mechanism)`, `AuthenticateAsync(preferences)` | `AUTHENTICATE` | any `SaslMechanism`; the list form picks the first the server announces |
 | `EnableAsync`, `IdAsync`, `NamespaceAsync`, `CompressAsync`, `NoopAsync`, `LogoutAsync` | `ENABLE`, `ID`, `NAMESPACE`, `COMPRESS DEFLATE`, `NOOP`, `LOGOUT` | `Enabled` holds what the server confirmed |
 | `ImapClientOptions.Utf8`, `.Compress`, `.ClientId` | after authentication | default off |

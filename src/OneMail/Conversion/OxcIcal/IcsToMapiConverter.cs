@@ -5,6 +5,7 @@ using System.Text;
 using RecursiveAI.OneMail.Calendar;
 using RecursiveAI.OneMail.Calendar.ContentLines;
 using RecursiveAI.OneMail.Calendar.Ics;
+using RecursiveAI.OneMail.Calendar.Recurrence;
 using RecursiveAI.OneMail.Calendar.TimeZones;
 using RecursiveAI.OneMail.Calendaring;
 using RecursiveAI.OneMail.Mapi;
@@ -49,22 +50,27 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
         ArgumentNullException.ThrowIfNull(source);
         List<ConversionResult<MapiMessage>> list = [];
         TimeZoneResolver zones = new(source);
+        ZoneRules zoneRules = new();
         string? method = source.MethodText?.Trim().ToUpperInvariant();
-        List<(string Uid, List<IcsComponent> Parts)> groups = [];
+        List<List<IcsComponent>> groups = [];
+        Dictionary<string, List<IcsComponent>> byUid = new(StringComparer.Ordinal);
         foreach (IcsComponent ev in source.Events)
         {
             string uid = ev.Uid ?? "";
-            (string Uid, List<IcsComponent> Parts) g = groups.Find(x => x.Uid == uid && uid.Length > 0);
-            if (g.Parts is null)
+            if (uid.Length == 0 || !byUid.TryGetValue(uid, out List<IcsComponent>? group))
             {
-                g = (uid, []);
-                groups.Add(g);
+                group = [];
+                groups.Add(group);
+                if (uid.Length > 0)
+                {
+                    byUid[uid] = group;
+                }
             }
 
-            g.Parts.Add(ev);
+            group.Add(ev);
         }
 
-        foreach ((string _, List<IcsComponent> parts) in groups)
+        foreach (List<IcsComponent> parts in groups)
         {
             IcsComponent master = parts.Find(p => p.RecurrenceId is null) ?? parts[0];
             List<IcsComponent> overrides = parts.Where(p => p != master && p.RecurrenceId is not null).ToList();
@@ -74,7 +80,7 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
                 report.Add("ics", "VEVENT", LossKind.Dropped, "DuplicateUidNotConverted", "A second VEVENT with the same UID and no readable RECURRENCE-ID is neither a series nor an override; it was not converted.");
             }
 
-            MapiMessage m = new EventBuilder(master, overrides, zones, method, report).Build();
+            MapiMessage m = new EventBuilder(master, overrides, zones, zoneRules, method, report).Build();
             list.Add(new ConversionResult<MapiMessage>(m, report));
         }
 
@@ -84,7 +90,27 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
             list.Add(new ConversionResult<MapiMessage>(new TodoBuilder(todo, zones, report).Build(), report));
         }
 
+        ReportStandIns(zones, zoneRules);
+
         return list;
+    }
+
+    // A definition that was over a limit may have been answered by the runtime's zone of the same name, whose times can differ.
+    private static void ReportStandIns(TimeZoneResolver zones, ZoneRules rules)
+    {
+        if (rules.StoodIn.Count == 0)
+        {
+            return;
+        }
+
+        HashSet<string> limited = [.. zones.Report.Defects.Where(d => d.Kind == RecurrenceDefectKind.IterationLimit).Select(d => d.Detail ?? string.Empty)];
+        foreach ((LossReport report, string id, string what) in rules.StoodIn)
+        {
+            if (limited.Contains(id))
+            {
+                report.Add("ics", "TZID", LossKind.Approximated, "TimeZoneRulesNotFollowed", $"The definition of the time zone '{id}' of {what} is too large to use; another zone of that name was used.");
+            }
+        }
     }
 
     // ---- shared property construction ----
@@ -175,19 +201,25 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
             new("UTC", zones.Resolve("UTC") ?? throw new InvalidOperationException("UTC zone missing"), new TzRule(0x0003, 0, 0, 0, 0, default, default));
 
         // The rule is read off the zone in the year of the item: offsets by hour, then the two changes (MS-OXOCAL 2.2.1.39 describes the result).
-        public static ItemZone From(string id, IcsTimeZone zone, int year) => new(id, zone, RuleOf(zone, year));
+        public static ItemZone From(string id, IcsTimeZone zone, int year, ZoneRules known) => new(id, zone, known.Of(zone, year));
 
         /// <summary>
         /// The same zone with a definition that covers every year up to <paramref name="lastYear"/>: a new rule wherever the zone's daylight saving
         /// rule or offset changes (the United States in 2007, say), so that the series converts to UTC as the iCalendar says in every year.
         /// </summary>
-        public ItemZone Through(int startYear, int lastYear)
+        public ItemZone Through(int startYear, int lastYear, ZoneRules known, out bool cutShort)
         {
+            cutShort = false;
             List<TzRule> rules = [Rule];
             lastYear = Math.Min(Math.Max(lastYear, startYear), Math.Min(startYear + MaxRuleYears, 9990));   // a hostile end date must not cost a scan of eight thousand years
             for (int y = startYear + 1; y <= lastYear && rules.Count < 1024; y++)
             {
-                TzRule r = RuleOf(Zone, y);
+                if (!known.TryFollow(Zone, y, out TzRule r))
+                {
+                    cutShort = true;
+                    break;
+                }
+
                 if (!r.SameAs(rules[^1]))
                 {
                     rules.Add(r with { Flags = 0, Year = (ushort)y });
@@ -197,7 +229,7 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
             return rules.Count == 1 ? this : new ItemZone(Id, Zone, Rule, rules);
         }
 
-        private static TzRule RuleOf(IcsTimeZone zone, int year)
+        internal static TzRule RuleOf(IcsTimeZone zone, int year)
         {
             DateTime t = new(Math.Clamp(year, 1, 9998), 1, 1, 0, 0, 0, DateTimeKind.Utc);   // the year after must exist
             DateTime end = t.AddYears(1);
@@ -205,16 +237,17 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
             TimeSpan lo = prev;
             TimeSpan hi = prev;
             List<(DateTime At, TimeSpan From, TimeSpan To)> changes = [];
-            // Day by day, then hour by hour inside the day on which the offset changed.
+            // Day by day, then hour by hour inside the day on which the offset changed. Each midnight is read once.
+            TimeSpan atDay = prev;
             for (DateTime day = t; day < end; day = day.AddDays(1))
             {
                 DateTime next = day.AddDays(1) < end ? day.AddDays(1) : end;
                 TimeSpan atNext = next == end ? zone.GetUtcOffset(end.AddTicks(-1)) : zone.GetUtcOffset(next);
-                TimeSpan atDay = zone.GetUtcOffset(day);
                 if (atNext == atDay && next != end)
                 {
                     lo = atDay < lo ? atDay : lo;
                     hi = atDay > hi ? atDay : hi;
+                    atDay = atNext;
                     continue;
                 }
 
@@ -230,6 +263,8 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
                     lo = o < lo ? o : lo;
                     hi = o > hi ? o : hi;
                 }
+
+                atDay = atNext;
             }
 
             if (changes.Count != 2 || lo == hi)
@@ -238,27 +273,95 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
                 return new TzRule(0x0003, 0, (int)-fixedOffset.TotalMinutes, 0, 0, default, default);
             }
 
+            if (!changes.Exists(c => c.To == lo) || !changes.Exists(c => c.To == hi))
+            {
+                return RuleOfTwoChanges(t, end, changes[0], changes[1]);
+            }
+
             SystemTime ToStd = Rel(changes.Find(c => c.To == lo).At, hi);   // standard time begins: the wall clock read daylight time just before
             SystemTime ToDst = Rel(changes.Find(c => c.To == hi).At, lo);
             return new TzRule(0x0003, 0, (int)-lo.TotalMinutes, 0, (int)-(hi - lo).TotalMinutes, ToStd, ToDst);
         }
 
+        // Two changes that are not one there and one back (a move to another standard time in the same year as a change for summer) give a year
+        // three offsets, and a rule of MS-OXOCAL 2.2.1.41.1 holds two. The offset between the changes is kept from the one to the other; the rest
+        // of the year has the offset of the longer of the two outer parts, so only the shorter one reads differently from the zone.
+        private static TzRule RuleOfTwoChanges(DateTime start, DateTime end, (DateTime At, TimeSpan From, TimeSpan To) first, (DateTime At, TimeSpan From, TimeSpan To) second)
+        {
+            TimeSpan between = first.To;
+            TimeSpan outside = first.At - start >= end - second.At ? first.From : second.To;
+            bool raised = between > outside;
+            TimeSpan standard = raised ? outside : between;
+            TimeSpan daylight = raised ? between : outside;
+            SystemTime intoDaylight = Rel(raised ? first.At : second.At, standard);
+            SystemTime intoStandard = Rel(raised ? second.At : first.At, daylight);
+            return new TzRule(0x0003, 0, (int)-standard.TotalMinutes, 0, (int)-(daylight - standard).TotalMinutes, intoStandard, intoDaylight);
+        }
+
         private static SystemTime Rel(DateTime utc, TimeSpan offsetBefore)
         {
-            DateTime w = utc + offsetBefore;
+            // A change at the very start of the calendar (a VTIMEZONE may name one) has a wall time before it.
+            DateTime w = new(Math.Clamp(utc.Ticks + offsetBefore.Ticks, 0, DateTime.MaxValue.Ticks));
             int dim = DateTime.DaysInMonth(w.Year, w.Month);
             int n = w.Day + 7 > dim ? 5 : ((w.Day - 1) / 7) + 1;
             return new SystemTime(0, (ushort)w.Month, (ushort)w.DayOfWeek, (ushort)n, (ushort)w.Hour, (ushort)w.Minute, 0, 0);
         }
     }
 
-    private static ItemZone ZoneFor(IcsTime t, TimeZoneResolver zones, LossReport report, string what)
+    // A zone's rule in a year is read off the zone day by day. One conversion reads each once, and follows later years of series through at most
+    // MaxFollowed of them: a century for a hundred zones, far past any real calendar.
+    internal sealed class ZoneRules
+    {
+        internal const int MaxFollowed = 10_000;
+
+        private readonly Dictionary<(IcsTimeZone Zone, int Year), TzRule> _known = [];
+
+        // Items whose zone the file defines but something else answered, reported once every zone has been resolved.
+        internal List<(LossReport Report, string Id, string What)> StoodIn { get; } = [];
+        private int _followed;
+
+        public TzRule Of(IcsTimeZone zone, int year)
+        {
+            if (!_known.TryGetValue((zone, year), out TzRule? rule))
+            {
+                _known[(zone, year)] = rule = ItemZone.RuleOf(zone, year);
+            }
+
+            return rule;
+        }
+
+        public bool TryFollow(IcsTimeZone zone, int year, out TzRule rule)
+        {
+            if (_known.TryGetValue((zone, year), out TzRule? known))
+            {
+                rule = known;
+                return true;
+            }
+
+            if (_followed >= MaxFollowed)
+            {
+                rule = null!;
+                return false;
+            }
+
+            _followed++;
+            rule = Of(zone, year);
+            return true;
+        }
+    }
+
+    private static ItemZone ZoneFor(IcsTime t, TimeZoneResolver zones, ZoneRules rules, LossReport report, string what)
     {
         if (t.Kind == IcsTimeKind.Zoned && t.TzId is { } id)
         {
             if (zones.Resolve(id) is { } z)
             {
-                return ItemZone.From(id, z, t.Value.Year);
+                if (z.Source != ZoneSource.VTimeZone && zones.DefinedZones.Contains(id.Trim()))
+                {
+                    rules.StoodIn.Add((report, id.Trim(), what));
+                }
+
+                return ItemZone.From(id, z, t.Value.Year, rules);
             }
 
             report.Add("ics", "TZID", LossKind.Approximated, "UnknownTimeZone", $"The time zone '{id}' of {what} is not defined or known; UTC was used.");
@@ -315,7 +418,7 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
 
     // ---- VEVENT ----
 
-    private sealed class EventBuilder(IcsComponent ev, List<IcsComponent> overrides, TimeZoneResolver zones, string? method, LossReport report)
+    private sealed class EventBuilder(IcsComponent ev, List<IcsComponent> overrides, TimeZoneResolver zones, ZoneRules zoneRules, string? method, LossReport report)
     {
         private readonly Props _p = new();
         private ItemZone _zone = ItemZone.Utc(zones);
@@ -338,7 +441,7 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
             }
 
             _allDay = s.IsDate || (string.Equals(ev.GetText("X-MICROSOFT-CDO-ALLDAYEVENT"), "TRUE", StringComparison.OrdinalIgnoreCase) && s.Kind == IcsTimeKind.Floating && s.Value.TimeOfDay == TimeSpan.Zero);
-            _zone = ZoneFor(s, zones, report, "DTSTART");
+            _zone = ZoneFor(s, zones, zoneRules, report, "DTSTART");
             DateTime startLocal = LocalOf(s, _zone);
             DateTime endLocal;
             if (end is { } en)
@@ -510,7 +613,12 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
             _p.NTime(OutlookNames.ClipStart, OutlookMinutes.ToDateTime(pattern.StartDate));
             _p.NTime(OutlookNames.ClipEnd, OutlookMinutes.ToDateTime(pattern.EndDate));
             // A series that runs on past a change of the zone's rules needs each rule: through its last day (at most 100 years), or for 60 years when it never ends.
-            _zone = _zone.Through(startLocal.Year, pattern.EndType == RecurrencePattern.EndNever ? startLocal.Year + 60 : OutlookMinutes.ToDateTime(pattern.EndDate).Year);
+            _zone = _zone.Through(startLocal.Year, pattern.EndType == RecurrencePattern.EndNever ? startLocal.Year + 60 : OutlookMinutes.ToDateTime(pattern.EndDate).Year, zoneRules, out bool cutShort);
+            if (cutShort)
+            {
+                report.Add("ics", "TZID", LossKind.Approximated, "TimeZoneRulesNotFollowed", "The calendar asks for more years of time zone rules than one conversion reads; later changes of this zone's rules are not in the series.");
+            }
+
             ZoneProps(true);
             Exceptions(r, startLocal, endLocal);
             _p.NBin(OutlookNames.AppointmentRecur, r.ToArray());
@@ -541,23 +649,23 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
             {
                 p.EndType = RecurrencePattern.EndAfterCount;
                 p.OccurrenceCount = (uint)Math.Max(1, c);
-                p.EndDate = OutlookMinutes.FromDateTime(OutlookRecurrence.Days(p).LastOrDefault(OutlookMinutes.ToDateTime(p.StartDate)));
+                p.EndDate = OutlookRecurrence.CountDays(p, DateTime.MaxValue, p.OccurrenceCount, out DateTime lastDay) > 0 ? OutlookMinutes.FromDateTime(lastDay) : p.StartDate;
             }
             else if (rule.Until is { } u)
             {
                 // RFC 5545 3.3.10: UNTIL bounds the instance's start. A DATE value (a sloppy writer's) is taken to include its whole day.
-                DateTime until = u.Kind == IcsTimeKind.Utc ? _zone.ToLocal(u.Value) : u.IsDate ? u.Value.Date.AddDays(1).AddTicks(-1) : u.Value;
+                DateTime until = u.Kind == IcsTimeKind.Utc ? _zone.ToLocal(u.Value) : u.IsDate ? u.Value.Date.Add(TimeSpan.FromTicks(TimeSpan.TicksPerDay - 1)) : u.Value;
                 p.EndType = RecurrencePattern.EndAfterDate;
                 p.EndDate = OutlookMinutes.FromDateTime(until.Date);
-                List<DateTime> days = OutlookRecurrence.Days(p).ToList();
+                long days = OutlookRecurrence.CountDays(p, OutlookMinutes.ToDateTime(p.EndDate).Date, long.MaxValue, out DateTime lastDay);
                 // MS-OXCICAL 2.1.3.2.2.1: EndDate is the start date of the last instance, so a last day whose start is after UNTIL is not one.
-                while (days.Count > 0 && days[^1] + timeOfDay > until)
+                while (days > 0 && lastDay + timeOfDay > until)
                 {
-                    days.RemoveAt(days.Count - 1);
+                    days = OutlookRecurrence.CountDays(p, lastDay.AddDays(-1), long.MaxValue, out lastDay);
                 }
 
-                p.OccurrenceCount = (uint)days.Count;
-                p.EndDate = days.Count > 0 ? OutlookMinutes.FromDateTime(days[^1]) : p.StartDate;
+                p.OccurrenceCount = (uint)days;
+                p.EndDate = days > 0 ? OutlookMinutes.FromDateTime(lastDay) : p.StartDate;
             }
             else
             {
@@ -766,10 +874,24 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
 
             TimeSpan offset = TimeSpan.FromMinutes(r.StartTimeOffset);
             TimeSpan length = TimeSpan.FromMinutes(r.EndTimeOffset - r.StartTimeOffset);
-            List<DateTime> free = deleted.Select(d => OutlookMinutes.ToDateTime(d) + offset).ToList();   // EXDATEs still without an RDATE
             HashSet<DateTime> usedDays = [];
             bool Live(DateTime day) => day >= OutlookMinutes.ToDateTime(r.Pattern.StartDate) && OutlookRecurrence.IsValidDay(r.Pattern, day) && !deleted.Contains(OutlookMinutes.FromDateTime(day))
                 && (r.Pattern.EndType == RecurrencePattern.EndNever || day <= OutlookMinutes.ToDateTime(r.Pattern.EndDate));
+            // The EXDATEs still without an RDATE, each with its neighbouring instances: the same for every RDATE, so found once.
+            List<(DateTime Ex, DateTime? Prev, DateTime? Next)> around = deleted.Select(d =>
+            {
+                DateTime ex = OutlookMinutes.ToDateTime(d) + offset;
+                DateTime prev = ex.Date, next = ex.Date;
+                for (int i = 0; i < 400 && !Live(prev = prev.AddDays(-1)) && prev.Year > 1601; i++)
+                {
+                }
+
+                for (int i = 0; i < 400 && !Live(next = next.AddDays(1)) && next.Year < 9000; i++)
+                {
+                }
+
+                return (ex, Live(prev) ? prev : (DateTime?)null, Live(next) ? next : (DateTime?)null);
+            }).ToList();
             foreach (DateTime rd in rdates.Distinct().Order())
             {
                 if (Live(rd.Date) && rd - rd.Date == offset)
@@ -778,24 +900,16 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
                 }
 
                 DateTime? best = null;
-                foreach (DateTime ex in free)
+                if (!usedDays.Contains(rd.Date))
                 {
-                    DateTime prev = ex.Date, next = ex.Date;
-                    for (int i = 0; i < 400 && !Live(prev = prev.AddDays(-1)) && prev.Year > 1601; i++)
+                    foreach ((DateTime ex, DateTime? prev, DateTime? next) in around)
                     {
-                    }
-
-                    for (int i = 0; i < 400 && !Live(next = next.AddDays(1)) && next.Year < 9000; i++)
-                    {
-                    }
-
-                    DateTime prevStart = prev + offset, nextStart = next + offset;
-                    bool ok = Live(prev) ? rd >= prevStart + length && rd.Date != prev : true;
-                    ok &= !Live(next) || (rd + length <= nextStart && rd.Date != next);
-                    ok &= !usedDays.Contains(rd.Date);
-                    if (ok && (best is null || Math.Abs((rd - ex).Ticks) < Math.Abs((rd - best.Value).Ticks)))
-                    {
-                        best = ex;
+                        bool ok = prev is not { } p || (rd >= p + offset + length && rd.Date != p);
+                        ok &= next is not { } n || (rd + length <= n + offset && rd.Date != n);
+                        if (ok && (best is null || Math.Abs((rd - ex).Ticks) < Math.Abs((rd - best.Value).Ticks)))
+                        {
+                            best = ex;
+                        }
                     }
                 }
 
@@ -805,7 +919,7 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
                     continue;
                 }
 
-                free.Remove(pair);
+                around.RemoveAll(x => x.Ex == pair);
                 usedDays.Add(rd.Date);
                 _moves.Add((pair, rd, rd + length));
             }
@@ -845,10 +959,11 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
             }
 
             list.Sort((a, b) => a.S.CompareTo(b.S));
+            HashSet<uint> gone = [.. r.Pattern.DeletedInstanceDates];
             foreach ((IcsComponent? o, DateTime orig, DateTime s, DateTime e) in list)
             {
                 uint origDay = OutlookMinutes.FromDateTime(orig.Date);
-                if (!r.Pattern.DeletedInstanceDates.Contains(origDay))
+                if (gone.Add(origDay))
                 {
                     r.Pattern.DeletedInstanceDates.Add(origDay);
                 }
@@ -1361,15 +1476,15 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
             {
                 p.EndType = RecurrencePattern.EndAfterCount;
                 p.OccurrenceCount = (uint)Math.Max(1, c);
-                p.EndDate = OutlookMinutes.FromDateTime(OutlookRecurrence.Days(p).LastOrDefault(day));
+                p.EndDate = OutlookRecurrence.CountDays(p, DateTime.MaxValue, p.OccurrenceCount, out DateTime lastDay) > 0 ? OutlookMinutes.FromDateTime(lastDay) : p.StartDate;
             }
             else if (r.Until is { } u)
             {
                 p.EndType = RecurrencePattern.EndAfterDate;
                 p.EndDate = OutlookMinutes.FromDateTime(u.Value.Date);
-                List<DateTime> days = OutlookRecurrence.Days(p).ToList();
-                p.OccurrenceCount = (uint)days.Count;
-                p.EndDate = days.Count > 0 ? OutlookMinutes.FromDateTime(days[^1]) : p.StartDate;
+                long days = OutlookRecurrence.CountDays(p, OutlookMinutes.ToDateTime(p.EndDate).Date, long.MaxValue, out DateTime lastDay);
+                p.OccurrenceCount = (uint)days;
+                p.EndDate = days > 0 ? OutlookMinutes.FromDateTime(lastDay) : p.StartDate;
             }
             else
             {

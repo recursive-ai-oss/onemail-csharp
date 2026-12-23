@@ -30,11 +30,13 @@ display HTML of a whole message; a caller composes the card above it.
 - **When**: "Mon, 30 Nov 2026 14:00–15:00 (Europe/Paris, UTC+01:00)", "All day, Mon, 30 Nov 2026" (DTEND of a date is exclusive), a range across days as
   "… to …". `CalendarCardOptions.DisplayTimeZone` converts through the `.Calendar` zone resolution (the calendar's own VTIMEZONE, then Windows names,
   then the runtime's IANA database); the event's own time is kept as `OriginalTime` ("Organizer's time") when the zones differ. Floating times and dates
-  are shown as written. An unresolvable TZID is shown as written with `UnresolvedZone`; an unknown display zone falls back to the event's zone with
+  are shown as written. An unresolvable TZID is shown as written with `UnresolvedZone`, which is also reported when the file's own definition of
+  a zone was too large to use and another source of that name may have stood in (at most ten such names on a card); an unknown display zone falls back to the event's zone with
   `DisplayZoneUnresolved`.
 - **Recurrence** in plain English (below) plus the first `NextOccurrences` (default 5, at most 50) from the library's expansion (`RecurrenceSet`), starting
   at the series start or at `After` (a UTC instant the caller supplies; the card never reads the clock). EXDATEs are noted (first five), changed
-  occurrences counted.
+  occurrences counted. All the cards of one call share the expansion limits of `docs/recurrence.md`, each series with its own reserve; a card whose
+  series was cut before it found its occurrences carries `ExpansionLimited`. A card caller cannot raise these limits.
 - **Where**: LOCATION; URLs from `CONFERENCE` (RFC 7986), `URL`, `X-MS-OLK-NETSHOWURL` (`PidLidNetShowUrl`, MS-OXOCAL 2.2.1.56.8),
   `X-MICROSOFT-ONLINEMEETINGCONFLINK`, `X-MICROSOFT-SKYPETEAMSMEETINGURL` and `X-GOOGLE-CONFERENCE`. Only absolute `http`, `https` and `mailto` URLs
   up to the field limit are kept (at most five); any other is dropped with `UrlRejected`. The Teams and Zoom values Outlook keeps in named properties

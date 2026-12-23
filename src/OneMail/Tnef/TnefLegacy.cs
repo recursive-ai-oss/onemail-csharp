@@ -479,7 +479,7 @@ internal static class AttachmentLegacy
             }
             else if (l.Missing(MapiPid.AttachDataBinary))
             {
-                att.Properties.Add(MapiProperty.CreateLazy(new MapiTag(MapiPid.AttachDataBinary, MapiType.Binary), new TnefValueSource(data.Source, data.DataOffset, data.AvailableLength)));
+                att.Properties.Add(MapiProperty.CreateLazy(new MapiTag(MapiPid.AttachDataBinary, MapiType.Binary), new TnefValueSource(data.Source, data.DataOffset, data.AvailableLength) { IsCut = data.IsTruncated }));
                 hasData = true;
             }
         }

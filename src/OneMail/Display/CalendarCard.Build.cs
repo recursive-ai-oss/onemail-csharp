@@ -17,6 +17,7 @@ public sealed partial class CalendarCard
     private const int MaxLinks = 5;
     private const int MaxAttachments = 10;
     private const int MaxExceptionDates = 5;
+    private const int MaxSetAsideZones = 10;
 
     /// <summary>Builds one card per event series in a calendar object (a VCALENDAR, or a bare VEVENT/VTODO).</summary>
     /// <remarks>
@@ -27,7 +28,11 @@ public sealed partial class CalendarCard
     /// <param name="calendar">The component.</param>
     /// <param name="options">Choices; null for the defaults.</param>
     /// <returns>The cards in document order; empty when there is no event.</returns>
-    public static IReadOnlyList<CalendarCard> CreateAll(IcsComponent calendar, CalendarCardOptions? options = null)
+    public static IReadOnlyList<CalendarCard> CreateAll(IcsComponent calendar, CalendarCardOptions? options = null) =>
+        CreateAll(calendar, options, new ExpansionBudget());
+
+    // One budget covers every card built in one call, however many events and calendar objects the input holds.
+    private static List<CalendarCard> CreateAll(IcsComponent calendar, CalendarCardOptions? options, ExpansionBudget budget)
     {
         ArgumentNullException.ThrowIfNull(calendar);
         options ??= new CalendarCardOptions();
@@ -36,13 +41,15 @@ public sealed partial class CalendarCard
             : [.. calendar.Children.Where(c => c.Component.IsNamed("VEVENT") || c.Component.IsNamed("VTODO"))];
         List<(IcsComponent Master, List<IcsComponent> Overrides)> groups = [];
         Dictionary<string, int> byUid = new(StringComparer.Ordinal);
+        HashSet<int> overrideMasters = []; // groups whose master is, so far, an override: asking the component each time searches it
         foreach (IcsComponent c in items)
         {
             if (c.Uid is { } uid && byUid.TryGetValue(uid, out int gi))
             {
                 // A master (no RECURRENCE-ID) found after an override takes the override's place as master.
-                if (groups[gi].Master.RecurrenceId is not null && c.RecurrenceId is null)
+                if (overrideMasters.Contains(gi) && c.RecurrenceId is null)
                 {
+                    overrideMasters.Remove(gi);
                     groups[gi].Overrides.Add(groups[gi].Master);
                     groups[gi] = (c, groups[gi].Overrides);
                 }
@@ -57,13 +64,18 @@ public sealed partial class CalendarCard
             if (c.Uid is { } u)
             {
                 byUid[u] = groups.Count;
+                if (c.RecurrenceId is not null)
+                {
+                    overrideMasters.Add(groups.Count);
+                }
             }
 
             groups.Add((c, []));
         }
 
-        TimeZoneResolver zones = new(calendar);
+        TimeZoneResolver zones = new(calendar) { Budget = budget };
         List<CalendarCard> cards = [];
+        List<Builder> builders = [];
         foreach ((IcsComponent master, List<IcsComponent> overrides) in groups)
         {
             if (cards.Count >= Math.Max(1, options.MaxCards))
@@ -72,7 +84,19 @@ public sealed partial class CalendarCard
                 break;
             }
 
-            cards.Add(new Builder(calendar, master, overrides, zones, options).Build());
+            Builder builder = new(calendar, master, overrides, zones, budget, options);
+            cards.Add(builder.Build());
+            builders.Add(builder);
+        }
+
+        // Which zones were over a limit is read from the report once, whatever the number of cards.
+        if (builders.Exists(b => b.StoodIn.Count > 0))
+        {
+            HashSet<string> limited = [.. zones.Report.Defects.Where(d => d.Kind == RecurrenceDefectKind.IterationLimit).Select(d => d.Detail ?? string.Empty)];
+            for (int i = 0; i < builders.Count; i++)
+            {
+                builders[i].ReportSetAside(cards[i], limited);
+            }
         }
 
         return cards;
@@ -88,10 +112,12 @@ public sealed partial class CalendarCard
     /// <param name="ics">The file content.</param>
     /// <param name="options">Choices; null for the defaults.</param>
     /// <returns>The cards; empty when there is no event. Parse defects are not card defects: a damaged file gives what could be read.</returns>
-    public static IReadOnlyList<CalendarCard> FromIcs(ReadOnlyMemory<byte> ics, CalendarCardOptions? options = null)
+    public static IReadOnlyList<CalendarCard> FromIcs(ReadOnlyMemory<byte> ics, CalendarCardOptions? options = null) => FromIcs(ics, options, new ExpansionBudget());
+
+    private static List<CalendarCard> FromIcs(ReadOnlyMemory<byte> ics, CalendarCardOptions? options, ExpansionBudget budget)
     {
         ContentDocument doc = ContentDocument.Parse(ics);
-        return [.. doc.Components.Where(c => c.IsNamed("VCALENDAR")).SelectMany(c => CreateAll(new IcsComponent(c), options))];
+        return [.. doc.Components.Where(c => c.IsNamed("VCALENDAR")).SelectMany(c => CreateAll(new IcsComponent(c), options, budget))];
     }
 
     /// <summary>Builds the cards of a <c>text/calendar</c> part (RFC 6047 iMIP) or an attached .ics.</summary>
@@ -120,6 +146,7 @@ public sealed partial class CalendarCard
         }
 
         ContentDocument doc = new MapiToIcsConverter().Convert(message).Value;
+        ExpansionBudget budget = new();
         string? netShow = message.Properties.Get(OutlookNames.NetShowUrl)?.AsString(message.String8Encoding);
         List<CalendarCard> cards = [];
         foreach (Component cal in doc.Components.Where(c => c.IsNamed("VCALENDAR")))
@@ -132,7 +159,7 @@ public sealed partial class CalendarCard
                 }
             }
 
-            cards.AddRange(CreateAll(new IcsComponent(cal), options));
+            cards.AddRange(CreateAll(new IcsComponent(cal), options, budget));
         }
 
         return cards;
@@ -145,9 +172,10 @@ public sealed partial class CalendarCard
     public static IReadOnlyList<CalendarCard> FromItem(IMailItem item, CalendarCardOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(item);
+        ExpansionBudget budget = new();
         return item switch
         {
-            MimeMailItem m => [.. m.CalendarParts.SelectMany(p => FromMime(p, options))],
+            MimeMailItem m => [.. m.CalendarParts.SelectMany(p => FromIcs(p.GetDecodedContent(), options, budget))],
             MapiMailItem a => FromMapi(a.Message, options),
             // An Outlook for Mac task becomes a VTODO, which the card builder handles like any to-do. A note has no time and is not a calendar object, so it gets no card.
             OlmItem { OlmKind: OlmItemKind.Appointment or OlmItemKind.Task } olm => CreateAll(new IcsComponent(new OlmToCalendarConverter().Convert(olm).Value), options),
@@ -157,7 +185,7 @@ public sealed partial class CalendarCard
 
     private readonly record struct Moment(DateTime Wall, DateTime? Utc, string? Label, IcsTimeZone? Zone, bool IsDate);
 
-    private sealed class Builder(IcsComponent calendar, IcsComponent master, List<IcsComponent> overrides, TimeZoneResolver zones, CalendarCardOptions o)
+    private sealed class Builder(IcsComponent calendar, IcsComponent master, List<IcsComponent> overrides, TimeZoneResolver zones, ExpansionBudget budget, CalendarCardOptions o)
     {
         private readonly List<CalendarCardDefect> _defects = [];
         private readonly HashSet<string> _zoneDefects = [];
@@ -201,8 +229,47 @@ public sealed partial class CalendarCard
             Where(c);
             People(c);
             Extras(c);
+            ZonesSetAside();
             c.Defects = [.. _defects];
             return c;
+        }
+
+        // A definition too large to use may have been answered by the runtime's zone of the same name, which shows in no time
+        // by itself, so every zone the series names is asked, those of excluded dates included.
+        private void ZonesSetAside()
+        {
+            foreach (ContentProperty p in overrides.Prepend(master).SelectMany(i => i.Component.Properties))
+            {
+                if (p.GetParameter("TZID")?.Trim() is { } id && zones.DefinedZones.Contains(id) && zones.Resolve(id)?.Source != ZoneSource.VTimeZone)
+                {
+                    StoodIn.Add(id);
+                }
+            }
+        }
+
+        /// <summary>The TZIDs the file defines that something other than its definition answered, in the order named.</summary>
+        internal List<string> StoodIn { get; } = [];
+
+        internal void ReportSetAside(CalendarCard card, HashSet<string> limited)
+        {
+            int named = 0; // a few say it; a file can define thousands
+            int before = _defects.Count;
+            foreach (string id in StoodIn)
+            {
+                if (limited.Contains(id) && One(id) is var label && _zoneDefects.Add(label))
+                {
+                    _defects.Add(new CalendarCardDefect(CalendarCardDefectKind.UnresolvedZone, label));
+                    if (++named == MaxSetAsideZones)
+                    {
+                        break;
+                    }
+                }
+            }
+
+            if (_defects.Count > before)
+            {
+                card.Defects = [.. card.Defects, .. _defects.Skip(before)];
+            }
         }
 
         private static CalendarCardMethod Map(IcsMethod m, string? text) => m switch
@@ -427,7 +494,7 @@ public sealed partial class CalendarCard
             try
             {
                 RecurrenceSet set = new(master, overrides, zones, eo, report);
-                foreach (Occurrence occ in set.Expand(window))
+                foreach (Occurrence occ in set.ExpandWith(window, budget))
                 {
                     result.Add(Format(occ.Start, occ.End.Equals(occ.Start) ? null : occ.End));
                     _data.Add(occ);

@@ -19,12 +19,16 @@ internal static class ViewMimeBuilder
     {
         MimePart? text = Body(item.TextBody, "plain");
         MimePart? html = Body(item.HtmlBody, "html");
-        List<IMailAttachment> inline = [];
-        List<IMailAttachment> other = [];
+        List<IMailAttachment> inlineSources = [];
+        List<IMailAttachment> otherSources = [];
         foreach (IMailAttachment a in item.Attachments)
         {
-            (a.IsInline && html is not null ? inline : other).Add(a);
+            (a.IsInline && html is not null ? inlineSources : otherSources).Add(a);
         }
+
+        // Parts are made before the structure around them, which depends on how many there are.
+        List<MimePart> inline = Parts(inlineSources, report);
+        List<MimePart> other = Parts(otherSources, report);
 
         string seed = item.MessageId ?? item.Subject ?? "message";
         int n = 0;
@@ -38,9 +42,9 @@ internal static class ViewMimeBuilder
             {
                 var related = MimeMultipart.WithOwnBoundary("related", Boundary());
                 related.Add(html);
-                foreach (IMailAttachment a in inline)
+                foreach (MimePart p in inline)
                 {
-                    related.Add(Attachment(a, report));
+                    related.Add(p);
                 }
 
                 htmlSide = related;
@@ -58,9 +62,9 @@ internal static class ViewMimeBuilder
             {
                 var related = MimeMultipart.WithOwnBoundary("related", Boundary());
                 related.Add(body);
-                foreach (IMailAttachment a in inline)
+                foreach (MimePart p in inline)
                 {
-                    related.Add(Attachment(a, report));
+                    related.Add(p);
                 }
 
                 body = related;
@@ -72,9 +76,9 @@ internal static class ViewMimeBuilder
         {
             var mixed = MimeMultipart.WithOwnBoundary("mixed", Boundary());
             mixed.Add(body);
-            foreach (IMailAttachment a in other)
+            foreach (MimePart p in other)
             {
-                mixed.Add(Attachment(a, report));
+                mixed.Add(p);
             }
 
             root = mixed;
@@ -217,14 +221,35 @@ internal static class ViewMimeBuilder
         return max;
     }
 
-    private static MimePart Attachment(IMailAttachment a, LossReport report)
+    private static List<MimePart> Parts(List<IMailAttachment> attachments, LossReport report)
+    {
+        List<MimePart> parts = [];
+        foreach (IMailAttachment a in attachments)
+        {
+            if (Attachment(a, report) is { } part)
+            {
+                parts.Add(part);
+            }
+        }
+
+        return parts;
+    }
+
+    // Null when there is no content to read (an archive that lacks the attachment's file): an empty part would pass for an empty file.
+    private static MimePart? Attachment(IMailAttachment a, LossReport report)
     {
         string type = FieldSyntax.IsMediaType(a.ContentType) ? a.ContentType : "application/octet-stream";
         string? name = a.FileName is null ? null : OneLine(a.FileName);
         var part = new MimePart(type + (name is null ? string.Empty : MimeHeaderValue.Parameter("name", name)));
-        using (Stream s = a.Open())
-        using (MemoryStream ms = new())
+        using (Stream? s = a is ICarriedAttachment known ? known.TryOpen(out _) : a.Open())
         {
+            if (s is null)
+            {
+                report.Add("view", a.FileName ?? "attachment", LossKind.Dropped, "AttachmentWithoutData", "The item has no content for this attachment; it is not written.");
+                return null;
+            }
+
+            using MemoryStream ms = new();
             s.CopyTo(ms);
             part.SetDecodedContent(ms.GetBuffer().AsSpan(0, (int)ms.Length), ContentTransferEncoding.Base64);
         }

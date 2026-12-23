@@ -50,6 +50,11 @@ Defects (`NdbDefectKind`), grouped:
 - **Allocation:** AllocationPageInvalid, AMapFreeSpaceMismatch, DensityListInvalid.
 - **DefectLimitReached:** the last slot of the list when `NdbOptions.MaxDefects` (100,000) is hit; later defects are only counted.
 
+A data tree may list a block more than once while the stream stays within what the file holds; past that a repeat is left out with
+`DataTreeTooLarge`. A child that adds nothing to a data tree is listed once. Every defect is reported when it is first found; a tree used again repeats its first 16 and says
+how many more there were. An SLBLOCK that an SIBLOCK lists again is read once (`SubnodeTooLarge`). A lookup in a B-tree whose page on the way to
+the key cannot be used fails without searching the pages after it.
+
 A block whose trailer checks fail is still returned (the defect says why), so a reader can show what it can; a block that cannot be read at all (outside the file, larger than a block can be, bad deflate data) yields nothing and a defect.
 
 ### Ambiguities (provisional resolutions)

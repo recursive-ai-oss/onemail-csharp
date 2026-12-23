@@ -9,15 +9,19 @@ using RecursiveAI.OneMail.Display;
 namespace RecursiveAI.OneMail.Render;
 
 /// <summary>
-/// Renders a message to PDF or PNG pages: the display HTML of the item (<see cref="MailItemDisplayExtensions.ToDisplayHtml"/>) is wrapped in a
-/// document and handed to OneRender. Nothing is fetched from the network: the engine is given a resource loader that decodes
+/// Renders a message to PDF or PNG pages: the display HTML of the item (<see cref="MailItemDisplayExtensions.ToDisplayHtml"/>) is laid out by
+/// OneRender, with the message body in a document and a band of the page of its own, apart from the header and the attachment list. Nothing is fetched from the network: the engine is given a resource loader that decodes
 /// <c>data:</c> URIs and otherwise asks only <see cref="RenderOptions.Resources"/>.
 /// </summary>
 public static class MessageRenderer
 {
     private const long MaxDataUriBytes = 64_000_000;
 
-    /// <summary>The HTML document that is laid out for an item: the display HTML inside a page with the item's subject as title.</summary>
+    /// <summary>
+    /// The display HTML of an item as one document, with the item's subject as title. <see cref="ToPdfAsync"/> and <see cref="ToPngAsync"/> do
+    /// not lay out this document: they lay out the message body apart from the header and the attachment list, so that the body cannot paint
+    /// over them. In one document it can: a host that prints this string, or renders it as paged output, lifts the box that holds the message in.
+    /// </summary>
     /// <param name="item">Any item from the shared view.</param>
     /// <param name="options">Null for the defaults.</param>
     /// <param name="display">The display layer's result, which carries the sanitiser's report.</param>
@@ -27,8 +31,21 @@ public static class MessageRenderer
     {
         ArgumentNullException.ThrowIfNull(item);
         options ??= RenderOptions.Default;
+        DisplayOptions effective = Effective(options);
+        display = item.ToDisplayHtml(effective);
+        var sb = new StringBuilder(display.Html.Length + 512);
+        sb.Append(Start(item, options)).Append("body{margin:0;font-family:sans-serif;font-size:14px;line-height:1.4;color:#000}"
+            // The display layer clips the message to its box so it cannot cover a page around it. A clipped block is cut at the first page
+            // break (its later pages come out blank), so it is lifted when printing; on screen it stays.
+            + "@media print{.omx-box{position:static!important;overflow:visible!important;contain:none!important;isolation:auto!important}}</style></head><body>")
+            .Append(display.Html).Append("</body></html>");
+        return sb.ToString();
+    }
+
+    private static DisplayOptions Effective(RenderOptions options)
+    {
         DisplayOptions d = options.Display;
-        var effective = new DisplayOptions
+        return new DisplayOptions
         {
             Sanitizer = d.Sanitizer,
             IncludeHeader = options.IncludeHeader,
@@ -41,17 +58,6 @@ public static class MessageRenderer
             CalendarCard = d.CalendarCard,
             StatusBanner = d.StatusBanner,
         };
-        display = item.ToDisplayHtml(effective);
-        string title = item.Subject ?? string.Empty;
-        var sb = new StringBuilder(display.Html.Length + 512);
-        sb.Append("<!DOCTYPE html><html lang=\"").Append(Escape(options.Language)).Append("\"><head><meta charset=\"utf-8\"><title>")
-            .Append(Escape(title)).Append("</title><style>body{margin:0;font-family:sans-serif;font-size:14px;line-height:1.4;color:#000}"
-            // The display layer clips the message to its box so it cannot cover a host page. On a page of its own that clip is not needed, and
-            // a clipped block is cut at the first page break (its later pages come out blank), so it is lifted here. A positioned or
-            // isolated box is painted after the in-flow content around it, which put the body after the attachment list in the PDF's content order.
-            + ".omx-box{position:static!important;overflow:visible!important;contain:none!important;isolation:auto!important}</style></head><body>")
-            .Append(display.Html).Append("</body></html>");
-        return sb.ToString();
     }
 
     /// <summary>Renders the item to a tagged PDF written to <paramref name="output"/>. The stream is left open.</summary>
@@ -116,20 +122,24 @@ public static class MessageRenderer
 
     private static RenderResult ToPdf(IMailItem item, Stream output, RenderOptions o, CancellationToken ct)
     {
-        string html = BuildDocument(item, o, out DisplayResult display);
+        MessageParts parts = Parts(item, o, out DisplayResult display);
         var loader = new Loader(o.Resources);
+        var images = new ImageStore(loader.Load);
         using CancellationTokenSource? timer = Timer(o, ct, out CancellationToken token);
-        var pdf = new HtmlPdfOptions
+        string? title = item.Subject?.Trim();
+        var pdf = new PdfOutputOptions
         {
-            Page = new PdfPageSetup(o.Page.Width, o.Page.Height, o.Page.MarginTop, o.Page.MarginRight, o.Page.MarginBottom, o.Page.MarginLeft),
-            Output = new PdfOutputOptions { Language = o.Language, Tagged = o.Tagged, Profile = o.Profile, LeaveOpen = true, MaxPages = o.MaxPdfPages },
-            Resources = loader.Load,
-            Fonts = o.Fonts,
+            Title = string.IsNullOrEmpty(title) ? null : title,
+            Language = o.Language,
+            Tagged = o.Tagged,
+            Profile = o.Profile,
+            LeaveOpen = true,
+            MaxPages = o.MaxPdfPages,
         };
         try
         {
-            HtmlPdfResult r = HtmlPdf.ToPdf(html, output, pdf, token);
-            return Finish(r.PageCount, r.PageCount, display, r.Diagnostics, loader, null);
+            (int pages, List<Diagnostic> diagnostics) = PdfPages.Write(parts, output, o.Page, pdf, images, o.Fonts ?? FontProviders.ForCurrentThread(), loader.Load, token);
+            return Finish(pages, pages, display, diagnostics, loader, null);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -144,32 +154,16 @@ public static class MessageRenderer
 
     private static RenderResult ToPng(IMailItem item, Func<int, Stream> openPage, RenderOptions o, CancellationToken ct)
     {
-        string html = BuildDocument(item, o, out DisplayResult display);
-        // The margins become padding on the body so one non-paged layout serves every strip.
-        html = html.Replace("<style>body{margin:0;", FormattableString.Invariant(
-            $"<style>body{{margin:0;padding:{o.Page.MarginTop}px {o.Page.MarginRight}px {o.Page.MarginBottom}px {o.Page.MarginLeft}px;"), StringComparison.Ordinal);
+        MessageParts parts = Parts(item, o, out DisplayResult display);
         var loader = new Loader(o.Resources);
         var store = new ImageStore(loader.Load);
         var fonts = o.Fonts ?? FontProviders.ForCurrentThread();
-        int w = (int)Math.Ceiling(o.Page.Width), h = (int)Math.Ceiling(o.Page.Height);
-        float dpr = (float)o.Scale;
         using CancellationTokenSource? timer = Timer(o, ct, out CancellationToken token);
         var defects = new List<RenderDefect>();
         try
         {
-            var pageOptions = new HtmlPageOptions(fonts)
-            {
-                Images = store,
-                Replaced = store,
-                DevicePixelRatio = dpr,
-                ViewportWidth = w,
-                ViewportHeight = h,
-                StylesheetBytes = loader.Load,
-            };
-            HtmlPage page = HtmlPage.Create(html, pageOptions, token);
-            ScrollRange range = ScrollState.GetViewportRange(page.Fragments, w, h);
-            double total = range.MaxY + h;
-            int pages = Math.Max(1, (int)Math.Ceiling((total - 0.01) / h));
+            var strips = new PngStrips(parts, o.Page, o.Scale, store, fonts, loader.Load, token);
+            int pages = strips.Pages;
             int last = o.LastPage == 0 ? pages : Math.Min(o.LastPage, pages);
             if (o.LastPage > pages || o.FirstPage > pages)
             {
@@ -183,25 +177,11 @@ public static class MessageRenderer
                 last = first + o.MaxPngPages - 1;
             }
 
-            var list = new DisplayList();
-            var painter = new Painter();
-            var raster = new RasterOptions { DevicePixelRatio = dpr, Background = PaintColor.White, Images = store };
-            int pxW = (int)Math.Ceiling(w * dpr), pxH = (int)Math.Ceiling(h * dpr);
             int written = 0;
             for (int p = first; p <= last; p++)
             {
                 token.ThrowIfCancellationRequested();
-                double want = (p - 1) * (double)h;
-                double actual = Math.Min(want, range.MaxY);
-                page.Scroll.SetViewportOffset(0, want);
-                page.Paint(list, painter, token);
-                RgbaImage img = DisplayListRasterizer.Render(list, pxW, pxH, raster, token);
-                if (want > actual)
-                {
-                    // The last strip cannot scroll past the end of the content, so it shows the previous strip's tail; move that tail out.
-                    img = DropRepeatedRows(img, (int)Math.Round((want - actual) * dpr));
-                }
-
+                RgbaImage img = strips.Strip(p, token);
                 Stream s = openPage(p);
                 ArgumentNullException.ThrowIfNull(s);
                 byte[] png = img.ToPng();
@@ -218,16 +198,15 @@ public static class MessageRenderer
         }
     }
 
-    // Moves the bottom rows of the image to the top and clears the rest to white, so the strip holds only the content not shown before.
-    private static RgbaImage DropRepeatedRows(RgbaImage img, int shiftRows)
+    private static MessageParts Parts(IMailItem item, RenderOptions o, out DisplayResult display)
     {
-        shiftRows = Math.Clamp(shiftRows, 0, img.Height);
-        byte[] px = new byte[img.Pixels.Length];
-        int stride = img.Width * 4;
-        Array.Fill(px, (byte)255);
-        Buffer.BlockCopy(img.Pixels, shiftRows * stride, px, 0, (img.Height - shiftRows) * stride);
-        return new RgbaImage(img.Width, img.Height, px);
+        DisplayOptions effective = Effective(o);
+        display = item.ToDisplayHtml(effective);
+        return MessageParts.Split(display, effective, Start(item, o));
     }
+
+    private static string Start(IMailItem item, RenderOptions o) =>
+        "<!DOCTYPE html><html lang=\"" + Escape(o.Language) + "\"><head><meta charset=\"utf-8\"><title>" + Escape(item.Subject ?? string.Empty) + "</title><style>";
 
     private static CancellationTokenSource? Timer(RenderOptions o, CancellationToken ct, out CancellationToken token)
     {

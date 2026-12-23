@@ -91,7 +91,8 @@ public enum MsgWriteDefectKind
     TooManyRecipients,
     /// <summary>A message has more attachments than <see cref="MsgWriterOptions.MaxAttachments"/>. Error.</summary>
     TooManyAttachments,
-    /// <summary>Embedded messages nest deeper than <see cref="MsgWriterOptions.MaxEmbeddingDepth"/>, or an embedded message contains itself. Error.</summary>
+    /// <summary>Embedded messages nest deeper than <see cref="MsgWriterOptions.MaxEmbeddingDepth"/>, or an embedded message contains itself, or
+    /// copies of one message object pass 1,024 repeats (or 256 MiB from third and later copies). Error.</summary>
     EmbeddingTooDeep,
     /// <summary>A multi-valued property has more values than <see cref="MsgWriterOptions.MaxMultiValueCount"/>. Error.</summary>
     TooManyValues,

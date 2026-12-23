@@ -11,6 +11,7 @@ namespace RecursiveAI.OneMail.Calendar.Recurrence;
 public sealed class RecurrenceSet
 {
     private readonly IcsComponent _master;
+    private readonly string? _uid; // read once: it is searched for among the properties, and every rule names it
     private readonly TimeZoneResolver _zones;
     private readonly ExpansionOptions _options;
     private readonly ExpansionReport _report;
@@ -37,6 +38,7 @@ public sealed class RecurrenceSet
         ArgumentNullException.ThrowIfNull(master);
         ArgumentNullException.ThrowIfNull(zones);
         _master = master;
+        _uid = Named(master.Uid);
         _zones = zones;
         _options = options ?? new ExpansionOptions();
         _report = report ?? zones.Report;
@@ -92,6 +94,10 @@ public sealed class RecurrenceSet
             }
         }
     }
+
+    // Every rule cut for want of work names its event, and the report hashes that name each time, so a very long UID is shortened.
+    private static string? Named(string? uid) =>
+        uid is { Length: > 1000 } ? uid[..(char.IsHighSurrogate(uid[999]) ? 999 : 1000)] : uid;
 
     private sealed record RDate(Inst Inst, SpanSpec? Span);
 
@@ -242,11 +248,28 @@ public sealed class RecurrenceSet
             return [];
         }
 
-        return ExpandCore(window);
+        return ExpandCore(window, null);
     }
 
-    private IEnumerable<Occurrence> ExpandCore(OccurrenceWindow window)
+    /// <summary>
+    /// As <see cref="Expand"/>, spending from a budget that other expansions spend from too, so that the work over many series of one input
+    /// is bounded as a whole.
+    /// </summary>
+    /// <param name="window">The window.</param>
+    /// <param name="budget">The shared budget; not null. Once it is spent, rules beyond their own small allowance end with an iteration-limit defect.</param>
+    /// <returns>The occurrences, as <see cref="Expand"/> gives them.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="budget"/> is null.</exception>
+    public IEnumerable<Occurrence> ExpandWith(OccurrenceWindow window, ExpansionBudget budget)
     {
+        ArgumentNullException.ThrowIfNull(budget);
+        return _frame is null || window.End <= window.Start ? [] : ExpandCore(window, budget);
+    }
+
+    private IEnumerable<Occurrence> ExpandCore(OccurrenceWindow window, ExpansionBudget? shared)
+    {
+        // Made here, not above, so that enumerating a second time starts afresh.
+        ExpansionBudget budget = shared ?? new ExpansionBudget(_options.MaxIterationsWithoutHit);
+        ExpansionBudget.Allowance allowance = budget.NewAllowance();
         SeriesFrame frame = _frame!;
         long ws = window.Start.Ticks;
         long we = window.End.Ticks;
@@ -294,7 +317,7 @@ public sealed class RecurrenceSet
         bool startIsDate = _rdates.Exists(r => r.Inst.Key == _start.Key);
         foreach ((RecurrenceRule rule, string text) in _rules)
         {
-            RuleStream? s = MakeStream(rule, text, frame, _report);
+            RuleStream? s = MakeStream(rule, text, frame, _report, allowance);
             if (s is null)
             {
                 continue;
@@ -302,7 +325,7 @@ public sealed class RecurrenceSet
 
             if (!synchronized)
             {
-                RuleStream probe = MakeStream(rule, text, frame, new ExpansionReport())!;
+                RuleStream probe = MakeStream(rule, text, frame, new ExpansionReport(), allowance)!;
                 synchronized = (probe.Next(out Inst first) && first.Key == _start.Key) || startIsDate;
             }
 
@@ -322,9 +345,10 @@ public sealed class RecurrenceSet
 
         // EXRULE streams and then the sources, each queued by its next instant so one instance does not cost a look at all of them.
         PriorityQueue<RuleStream, long> exQueue = new();
+        bool exruleCut = false;
         foreach ((RecurrenceRule rule, string text) in _exrules)
         {
-            RuleStream? s = MakeStream(rule, text, frame, _report);
+            RuleStream? s = MakeStream(rule, text, frame, _report, allowance);
             if (s is null)
             {
                 continue;
@@ -335,6 +359,8 @@ public sealed class RecurrenceSet
             {
                 exQueue.Enqueue(s, first.Key);
             }
+
+            exruleCut |= s.Cut;
         }
 
         // Ties go to the earlier source, so the source's position is part of the priority.
@@ -430,7 +456,12 @@ public sealed class RecurrenceSet
 
             // Every instance that is looked at and not yielded counts against MaxInstancesScanned, wherever it falls: before the window,
             // excluded, replaced by an override, or outside the window because its own length puts it there (a DTEND before DTSTART).
-            bool excluded = Excluded(inst, exQueue, ref passedOver);
+            bool excluded = Excluded(inst, exQueue, ref passedOver, ref exruleCut);
+            if (exruleCut)
+            {
+                break; // an EXRULE ran out of budget (already reported): what follows cannot be judged
+            }
+
             if (passedOver > _options.MaxInstancesScanned)
             {
                 // An EXRULE far denser than the series, or very many rules naming the same instants, would otherwise be walked
@@ -474,6 +505,7 @@ public sealed class RecurrenceSet
                     yield break;
                 }
 
+                allowance.Credit();
                 yield return occ;
             }
             else if (++scanned > _options.MaxInstancesScanned)
@@ -542,7 +574,7 @@ public sealed class RecurrenceSet
     }
 
     // True when EXDATE or an EXRULE names the instant. <paramref name="steps"/> counts the EXRULE instants passed over.
-    private bool Excluded(Inst inst, PriorityQueue<RuleStream, long> exQueue, ref long steps)
+    private bool Excluded(Inst inst, PriorityQueue<RuleStream, long> exQueue, ref long steps, ref bool cut)
     {
         long key = inst.Key;
         if (_exKeys.Contains(key) || (_exDays.Count > 0 && _exDays.Contains(inst.Wall.Ticks / TimeSpan.TicksPerDay)))
@@ -568,6 +600,7 @@ public sealed class RecurrenceSet
             }
             else
             {
+                cut |= stream.Cut;
                 exQueue.Dequeue();
             }
         }
@@ -575,7 +608,7 @@ public sealed class RecurrenceSet
         return false;
     }
 
-    private RuleStream? MakeStream(RecurrenceRule rule, string text, SeriesFrame frame, ExpansionReport report)
+    private RuleStream? MakeStream(RecurrenceRule rule, string text, SeriesFrame frame, ExpansionReport report, ExpansionBudget.Allowance allowance)
     {
         RuleEngine? engine = RuleEngine.Create(rule, _start.Wall, frame.Kind == IcsTimeKind.Date, _options.MaxIterationsWithoutHit, report, text);
         if (engine is null)
@@ -583,6 +616,7 @@ public sealed class RecurrenceSet
             return null;
         }
 
+        engine.Share(allowance);
         if (rule.Until is { } u)
         {
             bool mismatch = frame.Kind switch
@@ -597,7 +631,7 @@ public sealed class RecurrenceSet
             }
         }
 
-        return new RuleStream(engine, rule, text, frame, _options, report);
+        return new RuleStream(engine, rule, text, frame, _options, report, _uid);
     }
 
     /// <summary>One ordered supply of instants: a list, or a rule.</summary>

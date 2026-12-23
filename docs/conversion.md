@@ -100,6 +100,13 @@ composite type on flat data (`multipart/*`, `message/*`) becomes `application/oc
 message becomes a `message/rfc822` part holding the converted message (limit `MaxEmbeddedDepth`). Attachments by reference, OLE
 objects without flat data and attachments without data are not written and are reported.
 
+**Messages attached in a loop or many times over.** A model built in memory can attach a message to itself, or one message object
+in many places. Every writer of embedded messages (to Internet messages, TNEF, MSG and PST, and `CreateForward`) stops at a message
+that contains itself, and writes again at most 1,024 copies of messages it has already written, of which third and later copies add
+at most 256 MiB of values. What is left out is reported like a message nested too deep (`EmbeddedMessageTooDeep`,
+`PstEmbeddingTooDeep`, a TNEF warning, `AttachmentSkipped` in a forward); the MSG writer refuses the message
+(`EmbeddingTooDeep`). Messages read from files are not affected.
+
 **Everything else** a message, recipient or attachment holds is reported: `NoInternetMapping` for a property MS-OXCMAIL maps nowhere,
 `StoreBookkeeping` for the store-internal ones. `PidTagMessageClass` other than `IPM.Note` is `MessageClassNotCarried`.
 
@@ -217,6 +224,7 @@ Codes added by these two converters:
 | `StatusNotExported` | Dropped | ICS to item | STATUS other than CANCELLED only stands in for a missing busy status and is never written back (MS-OXCICAL 2.1.3.1.1.20.23); `CANCELLED` is kept in the appointment state flags |
 | `StatusNotCarried` | Approximated | ICS to item | a VTODO STATUS that is not one of the four RFC 5545 values: the task is complete or not started |
 | `DtstampAsLastModified` | Approximated | ICS to item | DTSTAMP stands in for the last-modified time |
+| `TimeZoneRulesNotFollowed` | Approximated | ICS to item | one `ConvertAll` follows a zone's later rule changes through at most 10,000 zone-years across its series (a century for a hundred zones); a series past that keeps the rules read so far; also a VTIMEZONE too large to use, for which another zone of that name stood in |
 | `TaskCancelledAsDeferred` | Approximated | ICS to item | a cancelled VTODO is stored as deferred |
 
 ### Recurrence rules Outlook cannot hold

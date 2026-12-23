@@ -25,7 +25,8 @@ public static class CalendarRecurrence
 
     private static IEnumerable<Occurrence> ExpandCore(IcsComponent calendar, OccurrenceWindow window, ExpansionOptions options, ExpansionReport report)
     {
-        TimeZoneResolver zones = new(calendar, options.TimeZones, report);
+        ExpansionBudget budget = new(options.MaxIterationsWithoutHit);
+        TimeZoneResolver zones = new(calendar, options.TimeZones, report) { Budget = budget };
         List<RecurrenceSet> sets = [];
         Dictionary<string, List<IcsComponent>> overridesByUid = new(StringComparer.Ordinal);
         List<IcsComponent> masters = [];
@@ -81,7 +82,7 @@ public static class CalendarRecurrence
         {
             foreach (RecurrenceSet set in sets)
             {
-                IEnumerator<Occurrence> e = set.Expand(window).GetEnumerator();
+                IEnumerator<Occurrence> e = set.ExpandWith(window, budget).GetEnumerator();
                 if (e.MoveNext())
                 {
                     queue.Enqueue((e, e.Current), Key(e.Current));

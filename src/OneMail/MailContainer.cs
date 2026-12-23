@@ -202,6 +202,7 @@ public sealed class MailContainer : IAsyncEnumerable<IMailItem>, IDisposable, IA
                 // Normal messages of every folder, depth-first. Folder-associated messages (rules, views, settings) are not mail and are
                 // reached through PstStore. Search folders only list messages that live in other folders, so they are skipped.
                 int at = 0;
+                var walk = new Pst.Messaging.PstWalkState();
                 foreach (Pst.Messaging.PstFolder folder in _pst!.EnumerateFolders())
                 {
                     if (folder.IsSearchFolder)
@@ -210,7 +211,7 @@ public sealed class MailContainer : IAsyncEnumerable<IMailItem>, IDisposable, IA
                     }
 
                     string path = folder.Path;
-                    foreach (Pst.Messaging.PstMessage m in folder.EnumerateMessages())
+                    foreach (Pst.Messaging.PstMessage m in folder.WalkMessages(Pst.Messaging.PstMessageSet.Normal, walk, default))
                     {
                         ThrowIfDisposed();
                         yield return new MapiMailItem(m, new MailProvenance(Format, Location, path.Length == 0 ? null : path, -1, -1, at++));

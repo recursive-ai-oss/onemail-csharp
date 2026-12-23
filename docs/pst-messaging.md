@@ -56,7 +56,41 @@ PST, OST and MSG files.
 | Attachments of a message | `MaxAttachments` | 65,536 |
 | Embedded-message depth | `MaxEmbeddingDepth` | 32 |
 | Named properties | `MaxNamedProperties` | 32,768 |
+| Bytes of values one message may load, embedded messages included, plus 512 bytes for each recipient, attachment and embedded message | `MaxExpandedBytes` | 64 MiB, 4 times the file, or a quarter more than its compressed blocks expand to (at most 40 times the file) |
+| Embedded messages under one message, every level together | `MaxEmbeddedMessages` | 4,096, or one per 256 bytes the file holds (at most 16 times its length) |
+| Recipients, attachments and embedded messages the messages of one enumeration or walk load together | `MaxWalkObjects` | 2,097,152, or one per 64 bytes the file holds (at most 32 times its length) |
 | Defects kept (the rest are counted in `DroppedDefects`) | `MaxDefects` | 10,000 |
+
+The format lets a small file name the same block, node, string or table any number of times, so it can describe far more than it holds.
+Reading is bounded so that its cost follows the size of the file:
+
+- **A data tree** may list a block again only while the stream stays within what the file holds (for compressed blocks, what they expand to,
+  at most 32 times the length, or 64 MiB). Past that the repeat is left out (`DataTreeTooLarge`, and `LimitReached` on the object whose
+  value it cut). A subnode tree reads an SLBLOCK listed again once.
+- **A B-tree on a heap** is read only as far as its nodes add up to the size of the heap, and for a property context to 1 MiB, which no
+  well-formed one reaches (`BthTooManyNodes`).
+- **What was listed last** (data trees, subnode trees) is kept, so that many nodes naming one tree list it once. The length and block count of every data tree listed stay
+  known for as long as the file is open, so that counting a value never lists its tree again.
+- **Names** of the name-to-ID map are decoded once per string, up to 4,096 characters each and together no more than the string stream
+  holds; an entry past that stays without a name.
+- **A message** counts its values, objects (512 bytes each), properties beyond 32 per object (64 bytes each) and heaps beyond 16 KiB per object
+  against `MaxExpandedBytes`. The cells of a wide table row are not charged as properties while each has a byte of the row to itself (up to
+  2,097,152 cells beyond the first 32 of each row, or four for each byte of the file). A value held outside the message's heap is counted when
+  it is first read or its length asked for, from the blocks its data tree lists, and one that does not fit reads as empty. A message is cut
+  only when what it loads, these charges for objects, properties and heaps included, passes 64 MiB, 4 times the file and what its compressed
+  blocks expand to.
+- **A folder and the store** read up to 4,096 properties, and hold values no larger together than their heap, and no more than 1 MiB.
+- **A folder's text.** A folder name or container class over 64 KiB is left out. A name that would take a folder's path past 32,768
+  characters or 512 folders is left out of the path (not of `Name`).
+- **Lists.** A child listed by two rows of a table is returned once (`DuplicateListing`). Walks over every folder
+  (`PstStore.EnumerateMessages`, `ReadEverything`, `MailContainer` and what is built on it) also return a message listed by several folders
+  once, and read the tables of all folders only up to twice the file's content, 64 MiB or `MaxExpandedBytes`, whichever is most, which
+  only folders whose tables share blocks exceed.
+- **Objects of a walk** are bounded by `MaxWalkObjects`, so that many messages naming the same attachments cannot each load them all.
+- **Defects** of one object are at most 1,000, and 16 once the store's list is full.
+
+The limits on values are per message: many messages that share large values cost up to the limit for each, and converting such a store can
+write many times its size. Give an untrusted store a disk and time budget.
 
 Reading never throws on malformed content. Beyond the limits, what is within them is kept, the rest is skipped and `LimitReached` is raised (`DefectLimitReached` when the defect list itself is full).
 `TryOpen` returns false with defects only when no usable header or root exists.
@@ -65,7 +99,7 @@ Reading never throws on malformed content. Beyond the limits, what is within the
 
 `MapiDefect` carries a kind, a message, the node where known, and an offset when the lower layer gave one. Added by this layer:
 `NodeMissing`, `ContextUnreadable`, `ValueUnreadable`, `LowerLayerDefect` (a node database or LTP defect met while reading an
-object), `FolderLoop`, `RowIdMismatch`, and the two ambiguities `AmbiguousAttachmentTableMissing` and
+object), `FolderLoop`, `DuplicateListing`, `LimitReached`, `RowIdMismatch`, and the two ambiguities `AmbiguousAttachmentTableMissing` and
 `AmbiguousObjectReference` (P1, P2 in `docs/ambiguities.md`). Store-wide node database defects are on `DatabaseDefects`.
 
 ## How it is checked

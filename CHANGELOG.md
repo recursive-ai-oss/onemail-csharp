@@ -4,6 +4,38 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-23
+
+### Security
+
+- Rendering to PDF and PNG: a crafted message body could paint a subject, sender and date of its author's choosing over the header OneMail writes, or cover or move the calendar card and attachment list. The header, card and list are now laid out apart from the body, which can't reach them. Affects `RecursiveAI.OneMail.Render` 1.0.0 to 1.0.2.
+- `.Client`: when `SaslCredentials.AuthorizationId` names an identity other than the user, only mechanisms that can send it are used, and authentication fails if the server offers none. Before, the connection could be signed in as the user instead, without an error. OAUTHBEARER now sends the identity. Affects 1.0.0 to 1.0.2.
+- PST and OST: a small crafted store could take minutes, exhaust memory or fill the disk when it was opened, read, converted or repaired, by listing the same blocks, folders, messages, objects or names many times over. The cost now stays in proportion to the file. What a limit cuts is reported as a defect, and the main limits can be raised in `PstReaderOptions` and `PstRecoveryOptions`. Converting a store in which many messages share the same data can still write many times its size, so give untrusted stores a disk and time budget. Affects 0.2.0-preview.2 to 1.0.2.
+- Calendar: a small crafted file with costly recurrence rules or time zone definitions could take gigabytes of memory or run for minutes. Limits now cover each expansion, conversion and card-building call as a whole. Converting a calendar to Outlook items also takes time in proportion to its size. Affects `.Calendar` up to 1.0.2, and conversion and calendar cards from 0.3.0-preview.2 to 1.0.2.
+- Display HTML: a crafted message could restyle the text of the page around it through `@font-face`, or put content outside its box when the page placed it inside a `ruby` element. `@font-face` is now removed, and `rp` and `rt` outside `ruby` are unwrapped. An attachment referenced thousands of times is read once. Affects 0.3.0-preview.2 to 1.0.2.
+
+### Fixed
+
+- Forwarding and replying: an attachment that can't be read in full (missing from an Outlook for Mac archive or a partial Apple Mail message, or damaged or cut short in a PST, TNEF or MSG file) is left out and reported as `AttachmentSkipped`, instead of being sent empty or cut. One case is not seen yet, see `docs/composition.md`.
+- Forwarding an Outlook message carries its embedded messages, which were sent empty, and forwarding an Outlook for Mac item as an attachment keeps its attachments.
+- Converting an Outlook for Mac item whose attachment file is missing from the archive reports `AttachmentWithoutData` and writes no attachment, instead of an empty file.
+- Calendar to Outlook: a series with an `UNTIL` date at the end of year 9999, or in a time zone with two one-way changes in a year (for example America/Indiana/Winamac), no longer throws.
+- Messages built in memory that attach themselves, or attach one message object very many times, are converted, written and forwarded in bounded time and memory, and what is left out is reported. `MapiMailItem.Defects` no longer overflows the stack on such a message, and putting a MIME entity inside itself throws `ArgumentException` instead of never returning.
+
+### Added
+
+- PST and OST: `PstReaderOptions.MaxExpandedBytes`, `MaxEmbeddedMessages` and `MaxWalkObjects`, `PstRecoveryOptions.MaxRepairBytes`, `MapiDefectKind.DuplicateListing` and `PstRecoveryDefectKind.LimitReached`.
+- Calendar: `ExpansionBudget`, `RecurrenceSet.ExpandWith`, `TimeZoneResolver.Budget` and the loss code `TimeZoneRulesNotFollowed`.
+- Display HTML: `DisplayResult.BodyRange`, the part of the document that holds the message body.
+
+### Changed
+
+- Display HTML: a sender's web fonts are no longer loaded, even with remote content allowed.
+- Rendering: the attachment list may start on a new page, and body content pulled above the start of the body is not shown.
+- Forwarding: attached Outlook messages count against `MaxCarriedBytes`, so in a very large forward a later attachment that was sent before can be left out (it is reported).
+- Recurrence: a calendar with a great many costly rules can end some series with `IterationLimit`, whose detail is then the event's `UID`. Each event keeps a share of the work that others can't use, and `ExpansionOptions.MaxIterationsWithoutHit` raises the shared part.
+- A calendar card, and a conversion to Outlook items, says when a file's own time zone definition was too large to use.
+
 ## [1.0.2] - 2026-12-22
 
 ### Security

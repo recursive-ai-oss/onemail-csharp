@@ -26,11 +26,25 @@ CRAM-MD5 and NTLMv2 are defined on HMAC-MD5, and SCRAM-SHA-1 on HMAC-SHA-1. The 
 `SaslMechanisms.Select(offered, credentials, connection, service, host, port)` returns the mechanisms to try, strongest first, from what the server offered and what `SaslCredentials` holds:
 
 1. SCRAM-SHA-256-PLUS, SCRAM-SHA-1-PLUS (password and a TLS connection)
-2. OAUTHBEARER, XOAUTH2 (a user name and an `AccessToken`)
+2. OAUTHBEARER, XOAUTH2 (a user name and an `AccessToken`; see below for `AuthorizationId`)
 3. SCRAM-SHA-256, SCRAM-SHA-1
 4. GSSAPI, GSS-SPNEGO (`UsePlatformCredentials`)
 5. NTLM, CRAM-MD5 (legacy; `AllowLegacy`, default true)
 6. PLAIN, LOGIN
+
+### Acting as another identity
+
+`SaslCredentials.AuthorizationId` names the identity to act as (RFC 4422 §3.4.1).
+
+| Value | Meaning |
+|---|---|
+| null or empty | no request; nothing is left out and no identity is sent |
+| equal to `UserName`, character for character | no other identity is asked for; nothing is left out, and PLAIN, SCRAM, OAUTHBEARER and GSSAPI send it |
+| anything else | only mechanisms that send it are used: SCRAM, OAUTHBEARER (RFC 7628 §3.1), GSSAPI (RFC 4752 §3.1), PLAIN (RFC 4616) |
+
+XOAUTH2, NTLM, CRAM-MD5, LOGIN and GSS-SPNEGO cannot send it. GSS-SPNEGO signs in with the platform identity, so it compares the value with the user name of `PlatformCredential` when that has one, and with `UserName` otherwise. OAUTHBEARER sends the `AuthorizationId`, or `UserName` without one.
+
+When nothing is left, authentication fails: `SmtpClient` throws `SmtpAuthenticationException` saying why, without sending `AUTH`. With IMAP and POP3 the caller runs `Select` itself and must treat an empty list as failure; `ImapClient.AuthenticateAsync(preferences)` throws `NotSupportedException` for one. `LoginAsync` (IMAP, POP3) and `ApopAsync` take only a user name and password and sign in as that user. A `MechanismSelector` or a mechanism you construct yourself is run as given.
 
 A mechanism that needs encryption is left out on an unencrypted connection unless `AllowInsecure` is set. If the list is empty the caller gets an error naming what the server offered. Token acquisition and refresh are the caller's job.
 
