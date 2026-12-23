@@ -229,7 +229,11 @@ block containers), and the sanitiser's fuzz targets assert it.
 
 A second engineer, who did not write the sanitiser, reviewed it on 2026-10-31 as an attacker and a reader of the code: the threat model above, 134 new vectors
 (`review.txt`), 12 encoded-body messages, 30 hostile callback results through every URL-bearing place, 40,000 generated tag-soup documents (80,000 outputs, each parsed four ways in both browsers), 32 hostile-size
-inputs, a read of every file in `src/OneMail/Display/`, and fuzzing of the final code (`sanitizer` 7.4 million executions, `sanitizer-reparse` 7.5 million and `sanitizer-display` 6.2 million, 600 s each, no findings). Chrome 155 and Firefox 158 were run headless on Linux x64. Verdict: **no open exploitable finding**.
+inputs, a read of every file in `src/OneMail/Display/`, and fuzzing of the final code (`sanitizer` 7.4 million executions, `sanitizer-reparse` 7.5 million and `sanitizer-display` 6.2 million, 600 s each, no findings). Chrome 155 and Firefox 158 were run headless on Linux x64. The review ended with no exploitable finding left open.
+
+**Correction, 2026-12-23:** the review missed a fault. In the code it looked at, and in every release up to 1.0.1, a crafted message could put
+part of its content outside `omx-box`. 1.0.2 fixes that (see the changelog). A review shows what was looked for and found, not that nothing
+is left, so keep the frame described under *What the output assumes*.
 
 | # | Severity | Finding | Status |
 |---|---|---|---|

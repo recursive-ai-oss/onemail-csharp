@@ -50,9 +50,10 @@ faster but allocates more memory than MimeKit does. Every row, with allocations 
 - **Clients included.** SMTP, IMAP (with IDLE) and POP3, with SASL (SCRAM,
   OAuth, NTLM, GSSAPI and more) and a raw protocol layer for driving a
   server by hand.
-- **Safe to show.** Display HTML is sanitised, with remote content blocked
-  unless you allow it ([threat model](docs/display-html.md)); the `.Render`
-  package turns a message into a tagged PDF or PNG pages without a browser.
+- **HTML for display.** Message bodies are sanitised, and remote content is
+  blocked unless you allow it. Still show the result in a sandboxed frame
+  ([threat model](docs/display-html.md)). The `.Render` package turns a
+  message into a tagged PDF or PNG pages without a browser.
 - **Low-level access when you need it.** The one-line `Mail.*` calls sit
   on public, documented layers (the MIME reader and writer, the PST
   structures, the protocol layer) for repair, forensics and tools.

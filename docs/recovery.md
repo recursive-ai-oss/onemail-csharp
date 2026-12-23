@@ -70,7 +70,7 @@ its parent folder, 2.3.1 heap-on-node headers) and from files in the corpus.
 
 | Tag | When |
 |---|---|
-| `Live` | the node tree's own walk reaches the node, its folder's contents table lists it (or that table cannot be read: `ListingUnknown`), and every block it needs reads back whole |
+| `Live` | the node tree's own walk reaches the node, its folder's contents table lists it (or that table cannot be read: `ListingUnknown`), and the blocks found for it read back whole. It can still have lost content without a defect: see *Known faults* below |
 | `SoftDeleted` | (forensic) the node tree reaches the node, but its folder's contents table (read cleanly) does not list it (`NotListedByFolder`), or its folder is not in the folder hierarchy (`FolderNotInHierarchy`) |
 | `Orphaned` | the node tree does not reach it. With a damaged tree: the entry was rebuilt from the newest leaf page (`IndexEntryRebuilt`), and a repaired copy files the item in its folder; a deleted node whose page survived looks the same, which cannot be told once the tree's root is gone. With an intact tree (forensic): the node is only named by an older page (stale), or an earlier version of a live node's data (`SupersededVersion`, only with `IncludeSuperseded`), or a message block no node names that the block tree still lists. Stale and superseded items are filed under `Recovered` |
 | `FreeSpace` | (forensic) a message block no node names and the block tree no longer lists, so the space is free (`SubnodesNotFound`) |
