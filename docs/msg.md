@@ -166,7 +166,15 @@ as `PropertyAdjusted` with the property named in the detail; with the option off
 | "Cannot read the item" for a message that mixes Unicode and 8-bit strings (written as given) | the 8-bit strings are written as Unicode; a model with only 8-bit strings stays as it is, with the store support mask 0 |
 | a recipient without `PidTagRowid` cannot be saved | `PidTagRowid` = the recipient's number |
 | an attachment without `PidTagAttachNumber` cannot be opened | `PidTagAttachNumber` = the attachment's number |
+| an attached message with no `PidTagMessageFlags` cannot be saved ("Cannot save the attachment") | the property is added: `mfHasAttach` (0x10) when the message has attachments, else 0 (top-level and embedded messages) |
+| no attachments on a message with neither `mfHasAttach` in `PidTagMessageFlags` nor `PidTagHasAttachments` | `mfHasAttach` is set on a message that has attachments |
 | a PST item's U+0001 subject marker shows as two stray characters | the subject is split into `PidTagSubject`, `PidTagSubjectPrefix` and `PidTagNormalizedSubject` |
+
+The last two rows apply to messages that are built or converted. A message read from an MSG or OFT file (a `MsgMessage`) is written back with its
+flags as they are, or without them.
+
+Not repaired: a template with only a plain text body shows characters outside the Windows code page as `?` when Outlook opens it as a template. A
+template that also has a compressed RTF body (`PidTagRtfCompressed`) or an HTML body keeps them.
 
 Found by bisecting variants (`MsgTool props|prune|embedded|required`): a single property per file for the error type, groups of properties of an Outlook-made embedded
 message for the store support mask. Not needed, tried: attachment rendering position, access, object type and the `7FFx` properties; the code page and locale of an embedded message.

@@ -1,6 +1,6 @@
 ; Profile with one Unicode PST store (the default store) and one inert local POP3 account. The account exists only because Outlook
 ; refuses to start on a profile with no mail account (it shows the account wizard); it points at a closed local port and has no credentials.
-; %PROFILE%, %PST% are replaced by make-profile.ps1.
+; %PROFILE%, %PST% are replaced by Initialize-OutlookProfile (Oracle.psm1).
 [General]
 Custom=1
 ProfileName=%PROFILE%

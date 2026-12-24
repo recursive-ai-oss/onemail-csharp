@@ -137,9 +137,7 @@ MSG); the Outlook-item path is checked on generated items only, and Outlook-prod
 
 ## Outlook's repair tool on files written by 1.0.4, 2026-12-24
 
-`scanpst.exe` 16.0.20625.20254 (Microsoft 365, Windows 11), check only, never repair. **Outlook itself has not yet opened files written by 1.0.4**: the
-comparison of what Outlook shows with what OneMail reads, and MSG and OFT files, are still to be run; the Outlook results below this section are
-from an earlier build. All files are generated or made from the open-source test files.
+`scanpst.exe` 16.0.20625.20254 (Microsoft 365, Windows 11), check only, never repair. What Outlook itself shows of files written by 1.0.4 is in the next section. All files are generated or made from the open-source test files.
 
 | Files | Checked | `scanpst.exe` |
 |---|---|---|
@@ -158,6 +156,55 @@ from an earlier build. All files are generated or made from the open-source test
 such names itself), the tool reports each such folder as `Missing PR_DISPLAY_NAME`, before any edit and after one: 1.0.4 leaves the name as it is.
 Version 1.0.3 relabelled the name as UTF-16 without converting it when it edited the folder; the tool accepts that, but the name is unreadable.
 How Outlook shows either has not been checked.
+
+## Outlook on files written by 1.0.4 and by the source after it, 2026-12-24
+
+Outlook 16.0.20625.20254 (Microsoft 365, Windows 11), through its object model (`tools/outlook`), and `scanpst.exe` of the same build, check only. Two
+sets of the same shape: one written by 1.0.4, one by the source at commit 8b9aa5a (1.0.5 in development). In every PST the folders and item counts are
+compared in full, and up to 25 items per folder (subject, class, bodies, recipients, attachments): 2,074 and 2,068 items.
+
+| Files | 1.0.4 | 8b9aa5a |
+|---|---|---|
+| PSTs opened with no dialog | 72 / 72 | 71 / 71 |
+| PSTs that agree with OneMail's reader | 49 | 48 |
+| Messages added to a copy of a store Outlook made (opened; `scanpst.exe` minor only) | 1 | 1 |
+| MSG and OFT files written by the library, opened | 33 / 33 | 33 / 33 |
+| of these, agreeing with OneMail's reader | 27 | 27 |
+| `scanpst.exe` on the PSTs | see above | 68 minor only, 3 with errors (below) |
+
+What differs in the PSTs: for messages with an HTML body Outlook derives the plain body from the HTML (most of the files); attachments whose data was
+already missing in a damaged source cannot be saved, as reported when they were written; and one unedited control with hand-altered 8-bit folder names
+(Outlook shows the old names). The three `scanpst.exe` errors are the stores with those hand-altered names (`Missing PR_DISPLAY_NAME`). Additions to the
+Outlook-made store differ only where the untouched store does, or in a derived plain body.
+
+**What Outlook showed differently in MSG and OFT files written by 1.0.4 and by 8b9aa5a (both sets):**
+
+- **An attached message without `PidTagMessageFlags` cannot be opened or saved** ("Cannot save the attachment"). This includes mail with an attached
+  message converted to MSG. Adding the property to the attached message cures it.
+- **A message with neither `PidTagMessageFlags` nor `PidTagHasAttachments` shows no attachments**, although they are in the file. Either property cures
+  it. Messages converted from mail or copied from a store have one of them; a message built by hand may not.
+- **A template (OFT) with only a plain text body, opened as a template, shows characters outside the Windows code page as `?`.** A template Outlook saved kept them,
+  and lost them once its compressed RTF body was removed; with that body put into one of ours, ours showed them.
+- A message written with 8-bit strings (`Strings = Ansi`) and an HTML body was shown as plain text.
+
+Smaller: the plain body of one template with an HTML body read as empty at first, and messages with an HTML body have their plain body derived from it.
+Of the seven test files in `testdata/msg/generated`, which a test-side builder writes, Outlook refuses four; rewritten by the library all seven open.
+Not checked here: the appearance on screen, and calendar and contact fields beyond those named above.
+
+### After the attachment fixes (1.0.5 in development)
+
+The same Outlook opened a smaller set written by the fixed writer on 2026-12-24: 4 mails from the Mime4j test messages and 1 made-up mail, each with
+attached mails, converted to MSG; 3 MSG and 1 OFT built by hand with no `PidTagMessageFlags`; the 7 rewritten test files; 4 files that had agreed
+before; and one PST converted from the mail with an attached mail. All opened with no dialog. Every attached message opened and saved, down to three
+levels, and the built files showed their attachments. The 4 Mime4j files as the writer made them before the fix (8b9aa5a), opened in the same run, failed with "Cannot save the
+attachment". The PST agreed with OneMail's reader and `scanpst.exe` found minor inconsistencies only.
+
+- Fixed: the attached message without `PidTagMessageFlags`, and the built or converted message with attachments and neither flag.
+- Kept on purpose: an MSG file that is read and written back keeps its own flags. Two of the seven test files have neither property; Outlook refuses
+  the originals, and opens the rewritten ones showing no attachments.
+- Not fixed: the template with only a plain text body, and the HTML body of a message written with 8-bit strings.
+
+The full sets have not been run again with the fixed writer.
 
 ## Outlook and its repair tool, 2026-11-04
 

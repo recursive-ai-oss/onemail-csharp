@@ -8,7 +8,8 @@
 param([Parameter(Mandatory)][string]$Set, [Parameter(Mandatory)][string]$Out, [switch]$TrustRoot, [string]$Profile = "OneMailOracle", [string]$Dir = "$env:USERPROFILE\onemail")
 $ErrorActionPreference = "Continue"
 Import-Module "$PSScriptRoot\Oracle.psm1" -Force
-New-Item -ItemType Directory -Force $Out, "$Dir\work" | Out-Null
+New-OracleWork $Dir
+New-Item -ItemType Directory -Force $Out | Out-Null
 $AE = [System.Windows.Automation.AutomationElement]
 function Dump($w, [string]$tag) {
     foreach ($e in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {

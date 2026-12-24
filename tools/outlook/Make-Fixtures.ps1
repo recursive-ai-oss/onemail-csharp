@@ -20,7 +20,8 @@ $ErrorActionPreference = "Stop"
 trap { Write-Output ("failed at line " + $_.InvocationInfo.ScriptLineNumber + ": " + $_.InvocationInfo.Line.Trim() + " :: " + $_.Exception.Message); exit 1 }
 Import-Module "$PSScriptRoot\Oracle.psm1" -Force
 $dialogLog = "$Dir\work\dialogs.log"
-New-Item -ItemType Directory -Force (Split-Path $Out), "$Dir\work" | Out-Null
+New-OracleWork $Dir
+New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null
 Remove-Item $Out -ErrorAction SilentlyContinue
 $watcher = Start-DialogWatcher -Log $dialogLog
 $app = Start-OutlookSession -Profile $Profile -Dir $Dir

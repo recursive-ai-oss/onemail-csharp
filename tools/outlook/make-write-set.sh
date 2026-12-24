@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Generates the files the Outlook checks open: builder output of several item kinds, items written back through the writable store, the in-place durability scenarios' edited files (both table
-# modes) with the files they started from, compactions, written MSG/OFT files and, with ONEMAIL_LARGE=1, a 100,000-row folder before and after row-by-row edits.
+# modes) with the files they started from, compactions, written MSG/OFT files, additions to stores Outlook wrote and, with ONEMAIL_LARGE=1, a 100,000-row folder before and after row-by-row edits.
 #
 #   bash tools/outlook/make-write-set.sh <out-dir>
 #
@@ -60,13 +60,21 @@ if [ -n "${ONEMAIL_LARGE:-}" ]; then
   done
 fi
 
-# 5. MSG and OFT: converted from MIME and Outlook items, plus the committed generated MSGs.
-cp "$here"/testdata/msg/generated/*.msg "$out/msg/"
+# 5. MSG and OFT: converted from MIME and Outlook items, plus the committed generated MSGs rewritten by the library.
+cli convert --to msg "$here/testdata/msg/generated" "$out/msg/from-fixtures" > "$out/msg/from-fixtures.log" 2>&1
 cli convert --to msg "$corpus/pst/tika/testPST.pst" "$out/msg/from-tika-pst" > "$out/msg/from-tika-pst.log" 2>&1
 cli convert --to msg "$out/eml" "$out/msg/from-eml" > "$out/msg/from-eml.log" 2>&1
 cli convert --to msg "$out/builder/items-libical.pst" "$out/msg/from-calendar" > "$out/msg/from-calendar.log" 2>&1
 
-# 6. Stores edited through the writable store's view, a folder with an 8-bit name, copies from damaged stores, and MSG/OFT of those items.
+# 6. Messages added to copies of stores that Outlook wrote: the test PSTs, and any store made by Outlook for this run
+# (ONEMAIL_OUTLOOK_PST, one from Make-Fixtures.ps1).
+mkdir -p "$out/append"
+for f in "$corpus"/pst/tika/*.pst ${ONEMAIL_OUTLOOK_PST:+"$ONEMAIL_OUTLOOK_PST"}; do
+  target="$out/append/appended-$(basename "$f")"
+  dur outlookappend "$f" "$out/eml" "$target" > "$target.log" 2>&1 || { tail -20 "$target.log"; exit 1; }
+done
+
+# 7. Stores edited through the writable store's view, a folder with an 8-bit name, copies from damaged stores, and MSG/OFT of those items.
 dur outlookset "$out/changed" > "$out/changed.log" 2>&1 || { tail -20 "$out/changed.log"; exit 1; }
 
 ls -R "$out" | grep -c '\.pst$' | sed 's/^/pst files: /'

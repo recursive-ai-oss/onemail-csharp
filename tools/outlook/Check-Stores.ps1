@@ -13,7 +13,8 @@ param(
 )
 $ErrorActionPreference = "Continue"
 Import-Module "$PSScriptRoot\Oracle.psm1" -Force
-New-Item -ItemType Directory -Force $Out, "$Dir\work" | Out-Null
+New-OracleWork $Dir
+New-Item -ItemType Directory -Force $Out | Out-Null
 $dialogLog = "$Dir\work\dialogs.log"
 $watcher = Start-DialogWatcher -Log $dialogLog
 $app = Start-OutlookSession -Profile $Profile -Dir $Dir

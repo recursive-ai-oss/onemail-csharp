@@ -26,27 +26,6 @@ function Stop-OurOutlook {
     }
 }
 
-# The Outlook settings of this user: registry keys and value names, the default profile, the profiles and the files in Outlook's folders.
-function Get-OutlookState {
-    $root = "HKCU:\Software\Microsoft\Office\16.0\Outlook"
-    $keys = @(); $values = @(); $saved = @()
-    if (Test-Path $root) {
-        foreach ($k in @(Get-Item $root) + @(Get-ChildItem $root -Recurse -ErrorAction SilentlyContinue)) {
-            $keys += $k.Name
-            foreach ($n in $k.GetValueNames()) {
-                $values += "$($k.Name)|$n"
-                $saved += [ordered]@{ id = "$($k.Name)|$n"; kind = "$($k.GetValueKind($n))"; data = $k.GetValue($n, $null, 'DoNotExpandEnvironmentNames') }
-            }
-        }
-    }
-    [ordered]@{
-        defaultProfile = (Get-ItemProperty $root -ErrorAction SilentlyContinue).DefaultProfile
-        profiles = @(Get-ChildItem "$root\Profiles" -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
-        keys = $keys; values = $values; saved = $saved
-        files = @("$env:APPDATA\Microsoft\Outlook", "$env:LOCALAPPDATA\Microsoft\Outlook", "$env:USERPROFILE\Documents\Outlook Files" | ForEach-Object { Get-ChildItem $_ -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName } })
-    }
-}
-
 function Get-Digest([string]$Text) {
     $hash = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))
     "{0}:{1}" -f $Text.Length, ((($hash | ForEach-Object { $_.ToString("x2") }) -join '').Substring(0, 16))
@@ -126,6 +105,15 @@ function Stop-OutlookGracefully($App) {
     Clear-OutlookResiliency
 }
 
+
+# The work folder of a run. A folder that these scripts create gets a marker file; Cleanup.ps1 removes no folder without it.
+function New-OracleWork([string]$Dir) {
+    if (-not (Test-Path -LiteralPath $Dir)) {
+        New-Item -ItemType Directory -Force $Dir | Out-Null
+        Set-Content -LiteralPath "$Dir\.onemail-oracle" "made by the OneMail Outlook checks"
+    }
+    New-Item -ItemType Directory -Force "$Dir\work" | Out-Null
+}
 
 # Replaces the profile with a fresh one from profile.prf.template. The store in the profile is only a placeholder; checks add their own, and a
 # profile that kept a store from an earlier run (after a crash) makes Outlook ask for the missing file again and again.

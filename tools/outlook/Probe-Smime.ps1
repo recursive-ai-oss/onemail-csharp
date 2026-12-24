@@ -13,7 +13,8 @@ param(
 )
 $ErrorActionPreference = "Continue"
 Import-Module "$PSScriptRoot\Oracle.psm1" -Force
-New-Item -ItemType Directory -Force $Out, "$Dir\work" | Out-Null
+New-OracleWork $Dir
+New-Item -ItemType Directory -Force $Out | Out-Null
 $secure = ConvertTo-SecureString $Password -AsPlainText -Force
 $imported = @()
 $watcher = $null

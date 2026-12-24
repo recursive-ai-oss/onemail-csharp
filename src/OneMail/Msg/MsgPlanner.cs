@@ -62,6 +62,7 @@ internal sealed class MsgPlanner
     private const uint AttachObjectTag = 0x3701000D;
     private const int StoreUnicodeOk = 0x00040000;
     private const int MsgFlagUnsent = 0x8;
+    private const int MsgFlagHasAttach = 0x10;
 
     // A readable and writable property (MS-OXMSG 2.4.2.1 PROPATTR_READABLE | PROPATTR_WRITABLE).
     private const uint DefaultFlags = 6;
@@ -819,6 +820,11 @@ internal sealed class MsgPlanner
                 }
             }
 
+            if (_o.AddRequiredProperties && obj is MapiMessage message && message is not MsgMessage)
+            {
+                AddMessageFlags(list, byTag, dir, message);
+            }
+
             if (_o.Template && kind == Kind.Message && ((IntOf(list, byTag, MessageFlagsTag) ?? 0) & MsgFlagUnsent) == 0)
             {
                 SetInt(list, byTag, MessageFlagsTag, (IntOf(list, byTag, MessageFlagsTag) ?? 0) | MsgFlagUnsent, dir, "PidTagMessageFlags got MSGFLAG_UNSENT for a template");
@@ -827,6 +833,23 @@ internal sealed class MsgPlanner
         else if (ansi && byTag.ContainsKey(MessageCodepageTag) && IntOf(list, byTag, MessageCodepageTag) != _ansi!.CodePage)
         {
             SetInt(list, byTag, MessageCodepageTag, _ansi.CodePage, dir, $"PidTagMessageCodepage was set to {_ansi.CodePage}");
+        }
+    }
+
+    // Outlook cannot save an attached message that has no PidTagMessageFlags, and shows no attachments on a message that has neither
+    // MSGFLAG_HASATTACH there nor PidTagHasAttachments (MS-OXCMSG 2.2.1.6): found with Outlook 16. A message the PST writer makes gets the same.
+    // A message read from a message file is written back as it is: its flags are the file's own.
+    private void AddMessageFlags(List<Prep> list, Dictionary<uint, int> byTag, string dir, MapiMessage message)
+    {
+        int has = message.Attachments.Count > 0 ? MsgFlagHasAttach : 0;
+        int? flags = IntOf(list, byTag, MessageFlagsTag);
+        if (flags is null)
+        {
+            SetInt(list, byTag, MessageFlagsTag, has, dir, "PidTagMessageFlags was missing; added");
+        }
+        else if ((flags.Value & has) != has)
+        {
+            SetInt(list, byTag, MessageFlagsTag, flags.Value | has, dir, "PidTagMessageFlags got MSGFLAG_HASATTACH on a message with attachments");
         }
     }
 
