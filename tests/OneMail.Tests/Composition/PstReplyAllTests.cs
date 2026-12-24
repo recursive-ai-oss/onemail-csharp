@@ -44,6 +44,12 @@ public sealed class PstReplyAllTests
         }
 
         NodeEntry node = PstSurgery.Node(file, nid);
+        if (what == "attachments")
+        {
+            Lose(file, node.Sub);
+            return;
+        }
+
         SubnodeEntry table = PstSurgery.Read(file, f => f.OpenSubnodes(node.Sub)!.Entries.Single(x => x.Nid.Value == 0x692));
         switch (what)
         {
@@ -88,5 +94,64 @@ public sealed class PstReplyAllTests
         Assert.Equal(what != "none", SaysDamaged(item));
     }
 
+    [Fact]
+    public void AttachmentsLostWithTheSubnodeTreeAreReported()
+    {
+        byte[] file = new PstFixtureBuilder(NdbFormat.Unicode).Build(new FxFolder
+        {
+            Children = [new FxFolder { Name = "in", Messages = [new FxMessage { Subject = "target", Body = "text", Attachments = [new FxAttachment { Data = [1, 2, 3] }] }] }],
+        }).Bytes;
+        Harm(file, "attachments");
+        using PstStore store = PstMessagingTests.Open(file);
+        var item = new MapiMailItem(store.EnumerateMessages(PstMessageSet.Normal, Ct).Single(), default);
+
+        Assert.Empty(item.Attachments);
+        Assert.NotEmpty(item.Defects);
+        Assert.Contains(item.Message.Defects, static d => d.Detail.Contains("the attachments are lost", StringComparison.Ordinal));
+        Assert.True(SaysDamaged(item));
+    }
+
     private static bool SaysDamaged(MapiMailItem item) => new MapiToMimeConverter().Convert(item.Message).Report.Any(static e => e.Code == "SourceDamaged");
+
+    // MS-PST 2.4.5.3 requires a recipient table and 2.4.6.1 an attachment table where mfHasAttach is set. What the case gives the message
+    // says whether someone or something should be in the table it does not have.
+    [Theory]
+    [InlineData("IPM.Note", 0x0E04, "Ann", true, false)]
+    [InlineData("IPM.Note", 0x0E03, "Cy", true, false)]
+    [InlineData("IPM.Note", 0x0E02, "Dee", true, false)]
+    [InlineData("IPM.Appointment", 0x0E04, "Ann; Bob", true, false)]
+    [InlineData("IPM.Note", 0x0E07, "17", false, true)]
+    [InlineData("IPM.Note", 0x0E1B, "true", false, true)]
+    [InlineData("IPM.Note", 0x0E04, "", false, false)]
+    [InlineData("IPM.Note", 0x0E04, "; ", false, false)]
+    [InlineData("IPM.Note", 0x0E07, "8", false, false)]
+    [InlineData("IPM.Note", 0x0E1B, "false", false, false)]
+    [InlineData("IPM.Contact", 0x0E04, "", false, false)]
+    [InlineData("IPM.StickyNote", 0x0E07, "1", false, false)]
+    [InlineData("IPM.Appointment", 0x0E03, "", false, false)]
+    public void AnAbsentTableIsALossOnlyWhenTheMessageSaysSomethingIsInIt(string messageClass, int id, string value, bool recipientsLost, bool attachmentsLost)
+    {
+        (ushort, ushort, byte[]) property = id switch
+        {
+            0x0E07 => ((ushort)id, 0x0003, BitConverter.GetBytes(int.Parse(value, System.Globalization.CultureInfo.InvariantCulture))),
+            0x0E1B => ((ushort)id, 0x000B, [value == "true" ? (byte)1 : (byte)0]),
+            _ => ((ushort)id, 0x001F, System.Text.Encoding.Unicode.GetBytes(value)),
+        };
+
+        // Once in a message with no subnode tree at all, once in one whose tree holds a large body and no table.
+        foreach (string body in new[] { "text", new string('b', 4_000) })
+        {
+            byte[] file = new PstFixtureBuilder(NdbFormat.Unicode).Build(new FxFolder
+            {
+                Children = [new FxFolder { Name = "in", Messages = [new FxMessage { Subject = "target", MessageClass = messageClass, Body = body, Extra = [property] }] }],
+            }).Bytes;
+            using PstStore store = PstMessagingTests.Open(file);
+            var item = new MapiMailItem(store.EnumerateMessages(PstMessageSet.Normal, Ct).Single(), default);
+
+            MapiDefectKind[] expected = recipientsLost ? [MapiDefectKind.RecipientCountMismatch] : attachmentsLost ? [MapiDefectKind.AttachmentCountMismatch] : [];
+            Assert.Equal(expected.Select(static k => k.ToString()), item.Defects.Select(static d => d.Code));
+            Assert.Equal(recipientsLost, item.CreateReplyAll().Defects.Any(static d => d.Kind == CompositionDefectKind.OriginalIncomplete));
+            Assert.Equal(recipientsLost || attachmentsLost, SaysDamaged(item));
+        }
+    }
 }

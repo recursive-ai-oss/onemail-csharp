@@ -114,6 +114,13 @@ object), `FolderLoop`, `DuplicateListing`, `LimitReached`, `RowIdMismatch`, and 
 `AmbiguousObjectReference` (P1, P2 in `docs/ambiguities.md`). An object for which a block was read that fails its checks also gets a `LowerLayerDefect`
 (`BlockChecksFailed`) when it is read, so it shows in the item's own defects. Store-wide node database defects are on `DatabaseDefects`.
 
+A message does not pass for complete when its recipients or attachments cannot be had. Recipient rows that cannot be read give
+`ContextUnreadable`, and a subnode tree that cannot be read gives `LowerLayerDefect` for both lists. A recipient table that is not there
+(MS-PST 2.4.5.3 requires one) gives `RecipientCountMismatch` only when `PidTagDisplayTo`, `Cc` or `Bcc` names someone, since writers leave
+the table out when there is nobody to list. An attachment table that is not there, with no attachment subnode either, gives
+`AttachmentCountMismatch` only when `PidTagMessageFlags` has `mfHasAttach` or `PidTagHasAttachments` is true. A table that is there and
+simply has fewer rows than the message's other properties suggest is not reported.
+
 ## How it is checked
 
 x64 test machine, libpff `pffexport` 20180714 (black box), `tests/PstOracle`:

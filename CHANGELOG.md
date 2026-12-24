@@ -13,7 +13,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - Calendar: someone acting for the organizer or for an answering attendee, named only by the standard `SENT-BY`, was lost and the calendar user became the sender. `SENT-BY` is now read and written for events; one that can't be kept is reported.
 - vCard to contact: of two home, work or postal addresses the first took the contact's fields even when the other was marked preferred. The preferred one takes them now.
 - Replying to all or forwarding a TNEF message whose recipient list is cut off now says the original is incomplete, and no longer says the body is missing when it was read whole.
-- PST and OST: a message whose recipient rows, or whose whole subnode tree with the recipients and attachments, could not be read looked complete. It now has a defect, and a reply to all and a conversion to EML report it.
+- PST: a message whose recipient rows, or whose whole subnode tree with the recipients and attachments, could not be read, or whose recipient or attachment table is missing although the message says it has them, looked complete. It now has a defect, and a reply to all and a conversion to EML report it.
 
 ## [1.0.4] - 2026-12-24
 

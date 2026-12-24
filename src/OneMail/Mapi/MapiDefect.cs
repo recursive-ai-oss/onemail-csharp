@@ -60,9 +60,9 @@ public enum MapiDefectKind
     NestedNamedPropertyMap,
 
     // ---- children
-    /// <summary>The recipient count in the property stream header differs from the recipient storages found.</summary>
+    /// <summary>The recipients found do not match what the message says: an MSG property stream header counts another number of recipient storages, or a PST message names recipients and has no recipient table.</summary>
     RecipientCountMismatch,
-    /// <summary>The attachment count in the property stream header differs from the attachment storages found.</summary>
+    /// <summary>The attachments found do not match what the message says: an MSG property stream header counts another number of attachment storages, or a PST message says it has attachments and has neither an attachment table nor an attachment.</summary>
     AttachmentCountMismatch,
     /// <summary>A recipient or attachment storage name is not <c>__recip_version1.0_#XXXXXXXX</c> with hexadecimal digits; it is ignored.</summary>
     StorageNameInvalid,
