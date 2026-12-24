@@ -378,7 +378,8 @@ public static class SmimeProcessor
         {
             // RFC 8551 §3.1.1: the signature is over the canonical (CRLF) form; a store that kept LF endings changed the bytes, not the content.
             SignedDataReport retry = Verify(sd, canonical, options);
-            if (retry.IsValid)
+            // A good signature whose certificate's revocation is unsettled is still the one these bytes were signed as.
+            if (retry.Outcome is VerificationOutcome.Valid or VerificationOutcome.RevocationUnknown)
             {
                 report = retry;
                 layer.CoveredBytes = canonical;
@@ -753,6 +754,8 @@ public static class SmimeProcessor
             {
                 CmsCheckStatus.Passed => SmimeChainStatus.Passed,
                 CmsCheckStatus.Warning => SmimeChainStatus.Warning,
+                // Nothing supplied says whether the certificate is revoked: a warning, unless the caller requires an answer (the path is then undecided).
+                CmsCheckStatus.RevocationUnknown => r.Chain?.Verdict == ValidationVerdict.Valid ? SmimeChainStatus.Warning : SmimeChainStatus.Undecided,
                 CmsCheckStatus.Unsupported => SmimeChainStatus.Undecided,
                 CmsCheckStatus.Failed => SmimeChainStatus.Failed,
                 _ => SmimeChainStatus.NotChecked,
@@ -774,6 +777,8 @@ public static class SmimeProcessor
             {
                 CmsCheckStatus.Passed => SmimeChainStatus.Passed,
                 CmsCheckStatus.Warning => SmimeChainStatus.Warning,
+                // Nothing supplied says whether the certificate is revoked: a warning, unless the caller requires an answer (the path is then undecided).
+                CmsCheckStatus.RevocationUnknown => r.Chain?.Verdict == ValidationVerdict.Valid ? SmimeChainStatus.Warning : SmimeChainStatus.Undecided,
                 CmsCheckStatus.Unsupported => SmimeChainStatus.Undecided,
                 CmsCheckStatus.Failed => SmimeChainStatus.Failed,
                 _ => SmimeChainStatus.NotChecked,

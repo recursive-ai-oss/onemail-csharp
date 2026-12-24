@@ -371,7 +371,7 @@ OneCrypto 0.1.0-preview.1 for Ed25519; dkimpy 1.1.8 and mailauth 8.0.4 (with Nod
 
 See the note under DKIM and ARC: `.Cryptography` is not part of 1.0.
 
-PGP/MIME (RFC 3156), inline OpenPGP and Autocrypt headers on OneCrypto 0.4.0-preview.2. Oracles, run as released programs: GnuPG 2.4.4 (Ubuntu package), GnuPG 2.5.24 (a release build pinned by OneCrypto; informational only, see the known issue in `openpgp.md`), Sequoia `sqop` 0.38.0. Rules and method: [`openpgp.md`](openpgp.md), ambiguities PG1-PG13; the checks are `tools/openpgp/` and the committed vectors in `testdata/openpgp/vectors`. The package has not had an independent security review.
+PGP/MIME (RFC 3156), inline OpenPGP and Autocrypt headers on OneCrypto 0.4.0-preview.2 (the committed vectors are also read with 1.1.1). Oracles, run as released programs: GnuPG 2.4.4 (Ubuntu package), GnuPG 2.5.24 (a release build pinned by OneCrypto; informational only, see the known issue in `openpgp.md`), Sequoia `sqop` 0.38.0. Rules and method: [`openpgp.md`](openpgp.md), ambiguities PG1-PG13; the checks are `tools/openpgp/` and the committed vectors in `testdata/openpgp/vectors`. The package has not had an independent security review.
 
 | Area | Cases | Result | Gap |
 |---|---|---|---|

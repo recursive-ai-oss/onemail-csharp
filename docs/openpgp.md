@@ -97,6 +97,18 @@ A text body (`text/*` except `text/html`, or `application/pgp`) that holds `----
 
 `IPgpKeySource.FindAsync(address)` is what a caller implements over its keyring, a GnuPG home read by OneCrypto, or WKD. `PgpKeySource.FromCertificates` is a list source that matches the address in each user ID (candidates only); `ResolveRecipientsAsync` returns, per address, a certificate that can encrypt at the reference time **and whose own key certified a User ID naming the address**, and the addresses with none; `RecipientAddresses` reads `To`, `Cc` and `Bcc`.
 
+## Copies of one key
+
+A key is often held more than once: an old export beside a newer one, a directory's answer, an Autocrypt header, an attached key. Certificates with the same primary key (the same fingerprint; never merely the same address or key ID) count as one, whatever their order:
+
+* A revocation of the key, a subkey or a user ID in any copy counts, so an old copy does not keep it in use. The newest valid self-signature decides expiry and key flags, so a newer copy extends an expired key.
+* **Opening** joins `Certificates` and the public parts of `SecretKeys`; each secret key also gains what the other copies hold, and still decrypts what was sent to it. `PgpSignerResult.Certificate` is the joined certificate.
+* **Recipients.** `FromCertificates` joins its list; `ResolveRecipientsAsync` joins what all its lookups return, across addresses; `PgpWkdKeySource` joins a directory's answer before cutting it to the address.
+* **Encrypting** joins `Recipients`, with what the signers' certificates say about the same keys. **Signing** is refused (`PgpException`) when the certificates of the call, the signers' own and the recipients', leave a signing key not valid.
+* **Listing** does not join: `AttachedKeys` and Autocrypt headers give each certificate as it arrived. Pass all of them on. A `PgpCertificate` judged alone (`StateAt`, `FindSigningKey`) knows only what it holds; join copies with `PgpKeyEditor.Merge` first.
+
+Only what is passed to a call counts: a revocation held nowhere in its lists cannot be known.
+
 ## Safety defaults
 
 New signatures and encryption go through OneCrypto's standard policy: SHA-1, MD5 and short RSA keys are refused (tested). Reading accepts and flags them (`WeakAlgorithms`, `Policy`). Old Symmetrically Encrypted Data (no integrity check) is refused unless `AllowUnauthenticatedEncryption`, then flagged (`UnauthenticatedEncryption`, `Protection = None`). Decryption failures are one status. Decrypted output is bounded by `MaxPlaintextBytes` (default 256 MiB, `LimitExceeded`); OneCrypto bounds decompression (a ceiling of 1 MiB plus 1032 times the compressed octets read), key-derivation work, session-key packets and nesting. An inline body larger than `MaxInlineBytes` (64 MiB) is not searched. MIME depth is bounded by the MIME reader (64) and layers by `MaxDepth`.

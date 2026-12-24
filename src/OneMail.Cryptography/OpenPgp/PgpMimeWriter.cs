@@ -39,7 +39,7 @@ public sealed class PgpMimeEncryptOptions
     /// <summary>The reference time for key validity and for any signatures. Required: the library never reads a clock.</summary>
     public required DateTimeOffset Now { get; init; }
 
-    /// <summary>The recipients' certificates. At least one, unless <see cref="Passwords"/> are given. A recipient without a usable encryption key at <see cref="Now"/> is an error.</summary>
+    /// <summary>The recipients' certificates. At least one, unless <see cref="Passwords"/> are given. A recipient without a usable encryption key at <see cref="Now"/> is an error. Copies of one key count together.</summary>
     public IReadOnlyList<PgpCertificate> Recipients { get; init; } = [];
 
     /// <summary>Passwords (UTF-8 octets) for password-only recipients, in addition to <see cref="Recipients"/>.</summary>
@@ -250,7 +250,7 @@ public static class PgpMimeSigner
     /// <returns>The new entity, whose first child holds exactly the bytes that were signed.</returns>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentException">No signers, or <see cref="PgpMimeSignOptions.Boundary"/> occurs in the content.</exception>
-    /// <exception cref="PgpException">A key cannot sign, or the policy refuses the hash or key (<see cref="PgpFailure.PolicyViolation"/>).</exception>
+    /// <exception cref="PgpException">A key cannot sign or is not valid once the copies of its certificate among the signers are counted, or the policy refuses the hash or key (<see cref="PgpFailure.PolicyViolation"/>).</exception>
     public static MimeMultipart SignDetached(MimeEntity content, PgpMimeSignOptions options)
     {
         ArgumentNullException.ThrowIfNull(content);
@@ -260,6 +260,7 @@ public static class PgpMimeSigner
             throw new ArgumentException("At least one signer is required.", nameof(options));
         }
 
+        PgpKeyCopies.RefuseSigners(options.Signers, [], options.Now);
         byte[] signedBytes = PgpCanonical.Canonicalise(options.ProtectedHeaders is { } ph ? ph.ApplyTo(content) : content);
         var armored = new MemoryStream();
         IReadOnlyList<PgpHashAlgorithm> hashes = PgpMessageWriter.SignDetached(new MemoryStream(signedBytes, writable: false), armored, new PgpWriteOptions
@@ -308,7 +309,7 @@ public static class PgpMimeEncryptor
     /// <returns>The new entity.</returns>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="ArgumentException">Neither recipients nor passwords, or <see cref="PgpMimeEncryptOptions.Boundary"/> occurs in the encrypted data.</exception>
-    /// <exception cref="PgpException">A recipient has no usable encryption key, a signer cannot sign, or the policy refuses the choice.</exception>
+    /// <exception cref="PgpException">A recipient has no usable encryption key, a signer cannot sign (also when a recipient's copy of its certificate revokes the key), or the policy refuses the choice.</exception>
     public static MimeMultipart Encrypt(MimeEntity content, PgpMimeEncryptOptions options)
     {
         ArgumentNullException.ThrowIfNull(content);
@@ -336,10 +337,13 @@ public static class PgpMimeEncryptor
         }
 
         var armored = new MemoryStream();
+        List<PgpCertificate> signerCertificates = [.. options.Signers.Select(static s => s.Key.Certificate)];
+        List<PgpCertificate> recipients = [.. PgpKeyCopies.Join(options.Recipients).Select(r => PgpKeyCopies.With(r, signerCertificates))];
+        PgpKeyCopies.RefuseSigners(options.Signers, options.Recipients, options.Now);
         PgpMessageWriter.Write(new MemoryStream(plain, writable: false), armored, new PgpWriteOptions
         {
             Now = options.Now,
-            Recipients = options.Recipients,
+            Recipients = recipients,
             Passwords = options.Passwords,
             Signers = options.Signers,
             SignatureHash = options.Hash,
