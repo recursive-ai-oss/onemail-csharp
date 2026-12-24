@@ -498,6 +498,18 @@ public sealed class PstMessage : MapiMessage
         return false;
     }
 
+    // A subnode tree that cannot be read takes the recipient and attachment tables with it; an empty list must not pass for the whole.
+    private void ReportLostSubnodes(HeapNode heap, string location, string what)
+    {
+        foreach (LtpDefect d in heap.Defects)
+        {
+            if (d.Kind == LtpDefectKind.SubnodesUnreadable)
+            {
+                _ctx.Report(this, MapiDefectKind.LowerLayerDefect, location, d.Offset, d.Kind + ": " + d.Detail + "; the " + what + " are lost");
+            }
+        }
+    }
+
     private bool TakeHeap(HeapNode heap, string location, string what)
     {
         if (Budget.TryTakeHeap(heap.Length))
@@ -546,7 +558,13 @@ public sealed class PstMessage : MapiMessage
 
         using (heap)
         {
-            if (heap.Subnodes is not { } subs || !subs.TryGet(new Nid(NidRecipientTable), out SubnodeEntry entry))
+            if (heap.Subnodes is not { } subs)
+            {
+                ReportLostSubnodes(heap, _location + " recipients", "recipients");
+                return list;
+            }
+
+            if (!subs.TryGet(new Nid(NidRecipientTable), out SubnodeEntry entry))
             {
                 return list;
             }
@@ -578,6 +596,7 @@ public sealed class PstMessage : MapiMessage
                     PstNode tnode = _ctx.AsRead(PstNode.Of(entry));
                     byte[] row = new byte[Math.Max(4, tc.RowSize)];
                     int rows = tc.RowCount;
+                    int unread = 0;
                     for (uint r = 0; r < rows; r++)
                     {
                         if (list.Count >= _ctx.Options.MaxRecipients)
@@ -593,12 +612,19 @@ public sealed class PstMessage : MapiMessage
 
                         if (!tc.TryReadRow(r, row))
                         {
+                            unread++;
                             continue;
                         }
 
                         var rcp = new PstRecipient(this);
                         FillFromRow(tc, tnode, th, row, rcp, loc + " " + r);
                         list.Add(rcp);
+                    }
+
+                    // What the table layer says is about rows and blocks; this says what was lost with them.
+                    if (unread > 0)
+                    {
+                        _ctx.Report(this, MapiDefectKind.ContextUnreadable, loc, 0, $"{unread} of {rows} rows of the recipient table cannot be read");
                     }
 
                     _ctx.ReportHeap(this, loc, th);
@@ -650,6 +676,7 @@ public sealed class PstMessage : MapiMessage
         {
             if (heap.Subnodes is not { } subs)
             {
+                ReportLostSubnodes(heap, _location + " attachments", "attachments");
                 return list;
             }
 
