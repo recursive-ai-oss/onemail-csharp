@@ -67,6 +67,9 @@ internal sealed class OlmEntrySpool : Stream
         }
     }
 
+    /// <summary>True when the copy holds all <paramref name="expected"/> bytes.</summary>
+    public bool Holds(long expected) => _store.Length == expected;
+
     public override bool CanRead => true;
 
     public override bool CanSeek => false;

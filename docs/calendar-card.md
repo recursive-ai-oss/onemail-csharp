@@ -44,6 +44,8 @@ display HTML of a whole message; a caller composes the card above it.
 - **People**: organizer, attendees with role (required, optional, chair, for information), participation status (accepted, declined, tentative,
   no reply yet, delegated) and a non-person kind (room, resource, group). The first 50 are listed, the rest counted (`AttendeesTruncated`).
 - **Description**: truncated to 1,000 characters and 30 lines (`DescriptionTruncated`); attachments: at most ten file names or URLs, as text.
+- An address over the field limit is cut before the `@`, so the whole domain shows (a domain over 255 characters shows its end); an attachment
+  name or URL is cut in the middle, so its start and extension show.
 - Every one-line field is cut at 200 characters (`FieldTruncated`); the cards of one calendar object stop at 20 (`EventsTruncated` on the first).
 
 All words are in `CalendarCardStrings`, one internal class, in English; dates use a fixed English layout and the invariant culture, so output does not
@@ -74,8 +76,9 @@ the rule leaves out taken from DTSTART.
 
 The HTML is built from escaped text with fixed markup: `div`, `p`, `ul`, `li`, `span`, `strong` and, only when `ToHtml(linkUrls: true)` is asked, `a`.
 Attributes are `class` and `style` with constant values, plus `href` and `rel="noopener noreferrer"` on links, where `href` is the normalised absolute
-URL of an `http`, `https` or `mailto` link. Event text enters only through HTML encoding after control characters, bidirectional overrides and isolates,
-zero-width characters and the line and paragraph separators are replaced by spaces. By default URLs are plain text. The card passes
+URL of an `http`, `https` or `mailto` link. Event text enters only through HTML encoding after the cleaning described in
+[`display-html.md`](display-html.md) (*Sender text*). Right-to-left fields are wrapped in `bdi` (`bdi dir="ltr"` around an address or file name);
+in the card's strings and `ToText` the same isolation is the characters U+2066, U+2068 and U+2069. By default URLs are plain text. The card passes
 `HtmlSanitizer.Sanitize` with no change and no reference other than its own links (a test over every fixture, with and without links).
 
 ## How it is checked

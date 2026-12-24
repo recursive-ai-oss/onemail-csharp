@@ -52,6 +52,13 @@ public sealed partial class ImapResponse
         }
 
         fetch = ImapDecoders.Fetch(n, Data[0].Items);
+
+        // What the reader gave up on, such as a literal it skipped, goes with the message data too.
+        if (Defects.Count > 0)
+        {
+            fetch.Defects = [.. Defects, .. fetch.Defects];
+        }
+
         return true;
     }
 
@@ -412,7 +419,9 @@ internal static class ImapDecoders
         if (message && v.Count > 9 && v[7].IsList && v[8].IsList)
         {
             b.Envelope = Envelope(v[7].Items);
-            b.EmbeddedBody = BodyStructure(v[8], b.Section, depth + 1);
+            // RFC 9051 §6.4.5: the parts of an embedded multipart are n.1, n.2 …; an embedded message that is a single part is n.1.
+            bool multipart = v[8].IsList && v[8].Items.Count > 0 && v[8].Items[0].IsList;
+            b.EmbeddedBody = BodyStructure(v[8], multipart ? b.Section : b.Section + ".1", depth + 1);
             if (v[9].TryGetNumber(out long ml)) { b.Lines = ml; }
             next = 10;
         }

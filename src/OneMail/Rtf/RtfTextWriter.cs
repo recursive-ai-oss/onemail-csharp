@@ -6,10 +6,17 @@ namespace RecursiveAI.OneMail.Rtf;
 // Plain-text rendering of an RtfDocument: one line per paragraph, built from the same model as the HTML.
 internal static class RtfTextWriter
 {
-    internal static string Write(RtfDocument doc)
+    internal static string Write(RtfDocument doc, int max, out bool cut)
     {
         var sb = new StringBuilder();
         WriteBlocks(doc, doc.Blocks, sb);
+        cut = sb.Length > max;
+        if (cut)
+        {
+            // Not in the middle of a line ending or a surrogate pair.
+            sb.Length = max > 0 && (sb[max - 1] == '\r' || char.IsHighSurrogate(sb[max - 1])) ? max - 1 : max;
+        }
+
         return sb.ToString();
     }
 

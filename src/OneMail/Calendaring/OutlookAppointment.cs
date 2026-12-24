@@ -322,6 +322,10 @@ public sealed class OutlookAppointment
     /// <summary>PidLidRecurring: this item is a recurring series.</summary>
     public bool IsRecurring => Bool(OutlookNames.Recurring) == true || Message.Properties.Get(OutlookNames.AppointmentRecur, MapiType.Binary) is not null && Bool(OutlookNames.Recurring) != false;
 
+    internal string? SenderSmtp => Smtp(MapiPid.SenderAddressType, MapiPid.SenderEmailAddress, MapiPid.SenderSmtpAddress);
+
+    internal string? SentRepresentingSmtp => Smtp(MapiPid.SentRepresentingAddressType, MapiPid.SentRepresentingEmailAddress, MapiPid.SentRepresentingSmtpAddress);
+
     /// <summary>The organizer: PidTagSentRepresenting* of the item, else PidTagSender*, else the recipient flagged as organizer.</summary>
     public (string? Name, string? Address)? Organizer
     {

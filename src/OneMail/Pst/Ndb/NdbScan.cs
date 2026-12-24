@@ -76,12 +76,14 @@ public sealed partial class NdbFile
             long unit = start;             // next page unit to examine
             long fileLength = Length;
             var results = new List<NdbScanItem>(16);
-            while (unit + pageSize <= fileLength)
+            // The file may end inside a unit (a truncated copy): no page fits there, but a whole block can end in it.
+            while (unit < fileLength)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                int unitLength = (int)Math.Min(pageSize, fileLength - unit);
 
                 // Make sure the buffer holds this unit and enough before it to find the start of a block that ends in it.
-                if (unit + pageSize > bufStart + bufLen)
+                if (unit + unitLength > bufStart + bufLen)
                 {
                     long keepFrom = Math.Max(start, unit - carry);
                     keepFrom -= keepFrom % pageSize;
@@ -96,14 +98,14 @@ public sealed partial class NdbFile
                     int want = (int)Math.Min(ScanChunk, fileLength - (bufStart + keep));
                     int got = want > 0 ? ReadRaw(bufStart + keep, buf.AsSpan(keep, want)) : 0;
                     bufLen = keep + got;
-                    if (unit + pageSize > bufStart + bufLen)
+                    if (unit + unitLength > bufStart + bufLen)
                     {
                         yield break;
                     }
                 }
 
                 results.Clear();
-                ScanUnit(buf, bufStart, bufLen, unit, start, options.IncludeDamaged, results);
+                ScanUnit(buf, bufStart, bufLen, unit, unitLength, start, options.IncludeDamaged, results);
                 foreach (NdbScanItem r in results)
                 {
                     yield return r;
@@ -119,11 +121,11 @@ public sealed partial class NdbFile
     }
 
     // Spans cannot live across a yield, so the per-unit work is done here and handed back as a list.
-    private void ScanUnit(byte[] buf, long bufStart, int bufLen, long unit, long regionStart, bool includeDamaged, List<NdbScanItem> results)
+    private void ScanUnit(byte[] buf, long bufStart, int bufLen, long unit, int unitLength, long regionStart, bool includeDamaged, List<NdbScanItem> results)
     {
         ReadOnlySpan<byte> all = buf.AsSpan(0, bufLen);
         int unitAt = (int)(unit - bufStart);
-        if (TryPage(unit, all.Slice(unitAt, Layout.PageSize), includeDamaged, out NdbScanItem pageHit))
+        if (unitLength == Layout.PageSize && TryPage(unit, all.Slice(unitAt, Layout.PageSize), includeDamaged, out NdbScanItem pageHit))
         {
             results.Add(pageHit);
             if (pageHit.Check.SignatureValid && pageHit.Check.CrcValid)
@@ -135,7 +137,7 @@ public sealed partial class NdbFile
             // the unit and the old trailer is all that is left of the page), so blocks are looked for in the unit too.
         }
 
-        for (int e = unitAt + Layout.BlockAlignment; e <= unitAt + Layout.PageSize; e += Layout.BlockAlignment)
+        for (int e = unitAt + Layout.BlockAlignment; e <= unitAt + unitLength; e += Layout.BlockAlignment)
         {
             if (TryBlock(bufStart, all, e, regionStart, includeDamaged, out NdbScanItem blockHit))
             {

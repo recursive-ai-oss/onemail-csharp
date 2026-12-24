@@ -199,7 +199,7 @@ public sealed class SmtpClient : IAsyncDisposable, IDisposable
             }
             catch (SaslException ex)
             {
-                // The server is waiting for a response we cannot give; the session cannot be resynchronised.
+                // The server is waiting for a response we cannot give, or takes the session as signed in when it is not.
                 _broken = true;
                 throw new SmtpAuthenticationException(m.Name + ": " + ex.Message, null, ex);
             }
@@ -436,6 +436,27 @@ public sealed class SmtpClient : IAsyncDisposable, IDisposable
         bool has8 = caps.Has("8BITMIME");
         bool chunking = caps.Has("CHUNKING") && _options.UseChunking;
         bool binaryOk = chunking && caps.Has("BINARYMIME");
+
+        // Bytes have a tree and take the same path as a tree. A stream is looked through ahead of sending when it can be rewound:
+        // its binary content goes as it is with BINARYMIME, and without it the send is refused if a line end in it would be changed.
+        List<(int Start, int End)> verbatim = [];
+        if (message.Entity is null && message.Stream is null)
+        {
+            facts.HasBinaryPart = SmtpContent.HasBinaryPart(tree!);
+        }
+        else if (message.Stream is { } seekable && CanLookAhead(message) && (binaryOk || _options.NormalizeLineEndings))
+        {
+            (verbatim, bool wouldChange) = BinaryContent.Find(seekable, message.StreamLength);
+            if (binaryOk)
+            {
+                facts.HasBinaryPart = verbatim.Count > 0;
+            }
+            else if (wouldChange)
+            {
+                throw new SmtpDowngradeRefusedException("The message has binary content with a bare CR or LF, the server lacks BINARYMIME, and a stream "
+                    + "cannot be re-encoded; give the message as bytes or as a tree, or set NormalizeLineEndings to false.");
+            }
+        }
         bool headerTrouble = facts.HeaderNonAscii && !utf8Param && !has8;
         bool downgrade = (facts.BodyNonAscii && !has8) || (facts.HasBinaryPart && !binaryOk) || headerTrouble;
         if (downgrade)
@@ -502,7 +523,7 @@ public sealed class SmtpClient : IAsyncDisposable, IDisposable
                 throw new SmtpMessageTooLargeException(size.Value, limit);
             }
 
-            var result = await Transact(sync, message, toWrite, sender, recipients, body, utf8Param, size, chunking || body == SmtpBodyType.BinaryMime, ct).ConfigureAwait(false);
+            var result = await Transact(sync, message, toWrite, verbatim, sender, recipients, body, utf8Param, size, chunking || body == SmtpBodyType.BinaryMime, ct).ConfigureAwait(false);
             result.Downgraded = downgrade;
             result.UsedSmtpUtf8 = utf8Param;
             result.Size = size;
@@ -525,7 +546,7 @@ public sealed class SmtpClient : IAsyncDisposable, IDisposable
         return counter.Count;
     }
 
-    private async ValueTask<SmtpSendResult> Transact(bool sync, SmtpMessage message, MimeEntity? toWrite, string sender, List<string> recipients, SmtpBodyType body, bool utf8, long? size, bool bdat, CancellationToken ct)
+    private async ValueTask<SmtpSendResult> Transact(bool sync, SmtpMessage message, MimeEntity? toWrite, List<(int Start, int End)> verbatim, string sender, List<string> recipients, SmtpBodyType body, bool utf8, long? size, bool bdat, CancellationToken ct)
     {
         SmtpCapabilities caps = _caps;
         if (_dirty)
@@ -608,13 +629,13 @@ public sealed class SmtpClient : IAsyncDisposable, IDisposable
             if (bdat)
             {
                 await using var sink = new BdatSink(Raw, Math.Clamp(_options.ChunkSize, 1024, 16 * 1024 * 1024), _options.NormalizeLineEndings);
-                if (body == SmtpBodyType.BinaryMime && _options.NormalizeLineEndings && toWrite is not null)
+                if (body == SmtpBodyType.BinaryMime && _options.NormalizeLineEndings && message.Stream is null)
                 {
-                    await WriteBinaryMime(sync, toWrite, size, sink, ct).ConfigureAwait(false);
+                    await WriteBinaryMime(sync, message.Bytes, toWrite, size, sink, ct).ConfigureAwait(false);
                 }
                 else
                 {
-                    await WriteBody(sync, message, toWrite, sink, ct).ConfigureAwait(false);
+                    await WriteNormalized(sync, message, toWrite, verbatim, sink, ct).ConfigureAwait(false);
                 }
 
                 final = sync ? sink.Complete() : await sink.CompleteAsync(ct).ConfigureAwait(false);
@@ -641,7 +662,7 @@ public sealed class SmtpClient : IAsyncDisposable, IDisposable
 
                 await using (stream.ConfigureAwait(false))
                 {
-                    await WriteBody(sync, message, toWrite, stream, ct).ConfigureAwait(false);
+                    await WriteNormalized(sync, message, toWrite, verbatim, stream, ct).ConfigureAwait(false);
                     final = sync ? stream.Complete() : await stream.CompleteAsync(ct).ConfigureAwait(false);
                 }
             }
@@ -661,11 +682,16 @@ public sealed class SmtpClient : IAsyncDisposable, IDisposable
 
     // RFC 3030 §3: binary content goes as it is, so line ends are normalised only around it. Which bytes are binary content is read from
     // the written message, so it is held whole for this.
-    private static async ValueTask WriteBinaryMime(bool sync, MimeEntity entity, long? size, BdatSink sink, CancellationToken ct)
+    private static async ValueTask WriteBinaryMime(bool sync, ReadOnlyMemory<byte> given, MimeEntity? entity, long? size, BdatSink sink, CancellationToken ct)
     {
-        using var written = new MemoryStream(size is > 0 and <= int.MaxValue / 2 ? (int)size.Value : 0);
-        if (sync) { entity.WriteTo(written); } else { await entity.WriteToAsync(written, ct).ConfigureAwait(false); }
-        ReadOnlyMemory<byte> bytes = written.GetBuffer().AsMemory(0, (int)written.Length);
+        using var written = new MemoryStream(entity is not null && size is > 0 and <= int.MaxValue / 2 ? (int)size.Value : 0);
+        ReadOnlyMemory<byte> bytes = given;
+        if (entity is not null)
+        {
+            if (sync) { entity.WriteTo(written); } else { await entity.WriteToAsync(written, ct).ConfigureAwait(false); }
+            bytes = written.GetBuffer().AsMemory(0, (int)written.Length);
+        }
+
         int done = 0;
         foreach ((int start, int end) in BinaryContent.Find(bytes))
         {
@@ -690,7 +716,25 @@ public sealed class SmtpClient : IAsyncDisposable, IDisposable
         if (sync) { sink.Write(bytes.Span[done..]); } else { await sink.WriteAsync(bytes[done..], ct).ConfigureAwait(false); }
     }
 
-    private static async ValueTask WriteBody(bool sync, SmtpMessage message, MimeEntity? entity, Stream sink, CancellationToken ct)
+    // Whether a stream can be read for binary content and then again to send it; the offsets of that content are 32-bit.
+    private static bool CanLookAhead(SmtpMessage message) => message.Stream is { CanSeek: true } && message.StreamLength <= int.MaxValue;
+
+    private async ValueTask WriteNormalized(bool sync, SmtpMessage message, MimeEntity? entity, List<(int Start, int End)> verbatim, Stream sink, CancellationToken ct)
+    {
+        if (_options.NormalizeLineEndings && message.Stream is not null && !CanLookAhead(message))
+        {
+            await using var guard = new BinaryGuardStream(sink);
+            await WriteBody(sync, message, entity, verbatim, guard, ct).ConfigureAwait(false);
+            guard.Finish();
+        }
+        else
+        {
+            await WriteBody(sync, message, entity, verbatim, sink, ct).ConfigureAwait(false);
+        }
+    }
+
+    // verbatim: ranges of a stream, from where it starts, that are binary content; the sink is a BdatSink when there are any to honour.
+    private static async ValueTask WriteBody(bool sync, SmtpMessage message, MimeEntity? entity, List<(int Start, int End)> verbatim, Stream sink, CancellationToken ct)
     {
         if (entity is not null)
         {
@@ -702,6 +746,9 @@ public sealed class SmtpClient : IAsyncDisposable, IDisposable
             byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(64 * 1024);
             try
             {
+                long position = 0;
+                int next = 0;
+                bool inside = false;
                 while (remaining > 0)
                 {
                     int want = (int)Math.Min(buffer.Length, remaining);
@@ -711,7 +758,23 @@ public sealed class SmtpClient : IAsyncDisposable, IDisposable
                         break;
                     }
 
-                    if (sync) { sink.Write(buffer, 0, n); } else { await sink.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false); }
+                    for (int done = 0; done < n;)
+                    {
+                        // Up to where the next range of binary content starts or ends.
+                        long edge = sink is BdatSink && next < verbatim.Count ? (inside ? verbatim[next].End : verbatim[next].Start) : long.MaxValue;
+                        int take = (int)Math.Min(n - done, edge - position);
+                        if (sync) { sink.Write(buffer, done, take); } else { await sink.WriteAsync(buffer.AsMemory(done, take), ct).ConfigureAwait(false); }
+                        done += take;
+                        position += take;
+                        if (position == edge)
+                        {
+                            var bdat = (BdatSink)sink;
+                            next += inside ? 1 : 0;
+                            inside = !inside;
+                            if (sync) { bdat.SetVerbatim(inside); } else { await bdat.SetVerbatimAsync(inside, ct).ConfigureAwait(false); }
+                        }
+                    }
+
                     remaining -= n;
                 }
             }

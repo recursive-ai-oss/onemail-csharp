@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using RecursiveAI.OneMail.Calendar;
 using RecursiveAI.OneMail.Calendar.ContentLines;
@@ -13,8 +12,9 @@ namespace RecursiveAI.OneMail.Tests.Calendar;
 
 /// <summary>
 /// Cost stays in proportion to the input. Where the work shows up as memory the bound is on bytes allocated; where it only shows
-/// up as time the input is large enough that a per-item scan would take minutes, and the bound is very wide.
+/// up as time the input is large enough that a per-item scan would take minutes, and the bound, on processor time, is very wide.
 /// </summary>
+[Collection(ProcessorTimeTests.Name)]
 public class LargeInputTests
 {
     // The browser runtime interprets, so the same bounded work takes many times as long there.
@@ -159,7 +159,7 @@ public class LargeInputTests
     [Fact]
     public void ManyPropertyGroupsAreReadInOnePass()
     {
-        Stopwatch watch = Stopwatch.StartNew();
+        ProcessorClock watch = ProcessorClock.StartNew();
         VCardView card = new(ContentDocument.Parse("BEGIN:VCARD\r\n" + Lines(100_000, i => $"g{i}.TEL:1\r\n") + "END:VCARD\r\n").Components.First());
         Assert.Equal(100_000, card.Phones.Count(p => p.Value == "1"));
         Assert.Equal(100_000, card.Groups.Sum(g => card.GetGroup(g).Count()));
@@ -195,7 +195,7 @@ public class LargeInputTests
     public void ManyParametersReadAndWriteInOnePass(string root)
     {
         string json = $"[\"{root}\",[[\"x\",{{" + Lines(200_000, i => $"\"p{i}\":\"v\",") + "\"q\":1,\"p7\":\"w\"},\"text\",\"a\"]],[]]";
-        Stopwatch watch = Stopwatch.StartNew();
+        ProcessorClock watch = ProcessorClock.StartNew();
         FormReadResult read = JsonForms.FromJson(json);
         Assert.Contains(read.Defects, d => d.Kind == FormDefectKind.DuplicateKey);
         Assert.NotEmpty(read.Document.ToArray(new ContentLineWriterOptions()));
@@ -219,7 +219,7 @@ public class LargeInputTests
     {
         string xml = "<icalendar xmlns=\"urn:ietf:params:xml:ns:icalendar-2.0\"><vcalendar><components><vevent><properties><rrule><recur><freq>DAILY</freq>"
             + Lines(100_000, i => $"<x{i}>1</x{i}>") + "<byday>MO</byday><byday>TU</byday></recur></rrule></properties></vevent></components></vcalendar></icalendar>";
-        Stopwatch watch = Stopwatch.StartNew();
+        ProcessorClock watch = ProcessorClock.StartNew();
         ContentDocument doc = XmlForms.FromXml(xml).Document;
         Assert.EndsWith(";BYDAY=MO,TU", doc.Components.First().Components.First().FindProperty("RRULE")!.Value, StringComparison.Ordinal);
         Assert.True(watch.Elapsed < Wide, watch.Elapsed.ToString());
@@ -229,15 +229,15 @@ public class LargeInputTests
         Lines(count, i => $"BEGIN:VEVENT\r\nUID:{i}\r\n{lines}\r\nEND:VEVENT\r\n");
 
     [Theory]
-    [InlineData("RRULE:FREQ=SECONDLY;BYMONTH=2;BYMONTHDAY=30")]
-    [InlineData("RRULE:FREQ=YEARLY;BYDAY=MO;BYYEARDAY=1;BYMONTH=6")]
+    [InlineData("RRULE:FREQ=SECONDLY;BYHOUR=23;BYMINUTE=59;BYSECOND=59;COUNT=2000000000")]
+    [InlineData("RRULE:FREQ=DAILY\r\nEXRULE:FREQ=DAILY")]
     [InlineData("RRULE:FREQ=SECONDLY;COUNT=2000000000")]
     [InlineData("RRULE:FREQ=YEARLY;COUNT=5\r\nEXRULE:FREQ=SECONDLY")]
     public void FruitlessRulesInManyEventsShareOneBudget(string rule)
     {
         IcsComponent cal = RecurrenceTestKit.Calendar(Events(2000, "DTSTART:20010514T090000Z\r\n" + rule));
         ExpansionReport report = new();
-        Stopwatch watch = Stopwatch.StartNew();
+        ProcessorClock watch = ProcessorClock.StartNew();
         // A rule with COUNT has to be walked up to a late window, so instants are looked at without being handed out.
         OccurrenceWindow? window = rule.Contains("EXRULE", StringComparison.Ordinal) ? null : new OccurrenceWindow(new DateTime(9000, 1, 1), new DateTime(9001, 1, 1));
         List<Occurrence> o = RecurrenceTestKit.Expand(cal, report: report, window: window);
@@ -249,11 +249,12 @@ public class LargeInputTests
     [Fact]
     public void ASpentBudgetLeavesStartDatesAndQuickRulesAlone()
     {
-        string body = Events(50, "DTSTART:20260105T090000Z\r\nRRULE:FREQ=SECONDLY;BYMONTH=2;BYMONTHDAY=30")
+        // Each rule walks a day of seconds for an instance that UNTIL then refuses.
+        string body = Events(200, "DTSTART:20260105T090000Z\r\nRRULE:FREQ=SECONDLY;BYMONTH=12;BYMONTHDAY=31;BYHOUR=23;BYMINUTE=59;BYSECOND=59;UNTIL=20261231T000000Z")
             + "BEGIN:VEVENT\r\nUID:good\r\nDTSTART:20260106T090000Z\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\nEND:VEVENT\r\n";
         ExpansionReport report = new();
         List<Occurrence> o = RecurrenceTestKit.Expand(RecurrenceTestKit.Calendar(body), report: report);
-        Assert.Equal(53, o.Count);
+        Assert.Equal(203, o.Count);
         Assert.Equal(3, o.Count(x => x.Component.Uid == "good"));
         Assert.True(report.CountOf(RecurrenceDefectKind.IterationLimit) >= 50);
     }
@@ -273,10 +274,10 @@ public class LargeInputTests
     [Fact]
     public void ZonesThatNeverChangeShareOneBudget()
     {
-        const string Observance = "BEGIN:STANDARD\r\nDTSTART:20010101T000000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYDAY=MO;BYYEARDAY=1;BYMONTH=6\r\nEND:STANDARD\r\n";
+        const string Observance = "BEGIN:STANDARD\r\nDTSTART:20010101T000000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0100\r\nRRULE:FREQ=SECONDLY;BYHOUR=23;BYMINUTE=59;BYSECOND=59\r\nEND:STANDARD\r\n";
         IcsComponent cal = RecurrenceTestKit.Calendar(string.Empty, Lines(2000, i => $"BEGIN:VTIMEZONE\r\nTZID:z{i}\r\n{Observance}END:VTIMEZONE\r\n"));
         TimeZoneResolver zones = new(cal);
-        Stopwatch watch = Stopwatch.StartNew();
+        ProcessorClock watch = ProcessorClock.StartNew();
         // Once the budget is gone a zone is not used rather than used half expanded.
         int unusable = Enumerable.Range(0, 2000).Count(i => zones.Resolve("z" + i) is null);
         Assert.True(unusable > 1000, $"{unusable}");

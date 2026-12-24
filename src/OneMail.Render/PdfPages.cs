@@ -34,6 +34,9 @@ internal static class PdfPages
         public bool Covers(int page) => page >= FirstPage && page < FirstPage + Document.PageCount;
 
         public double StartOn(int page) => page == FirstPage ? Start : 0;
+
+        /// <summary>How far down the content area of <paramref name="page"/>, its last, the part reaches from where it starts.</summary>
+        public float LastUsed(int page) => (float)Used(Document, List);
     }
 
     public static (int Pages, List<Diagnostic> Diagnostics) Write(
@@ -53,6 +56,9 @@ internal static class PdfPages
         var placed = new List<Placed>(3);
         var painter = new Painter();
         double height = page.ContentHeight;
+        // The rule beside the message stands in the left margin; a margin too narrow for it moves the message over.
+        double outdent = parts.Marked ? Math.Min(MessageParts.RuleSpace, page.MarginLeft) : 0;
+        double indent = parts.Marked ? MessageParts.RuleSpace - outdent : 0;
         int at = 0;
         double y = 0;
         foreach (MessageParts.Part? part in new[] { parts.Top, parts.Body, parts.Tail })
@@ -69,6 +75,11 @@ internal static class PdfPages
             }
 
             string first = y > 0 ? "@page :first{margin-top:" + (page.MarginTop + y).ToString("0.###", CultureInfo.InvariantCulture) + "px}" : string.Empty;
+            if (indent > 0 && ReferenceEquals(part, parts.Body))
+            {
+                first = "@page{margin-left:" + (page.MarginLeft + indent).ToString("0.###", CultureInfo.InvariantCulture) + "px}" + first;
+            }
+
             PagedDocument doc = PagedDocument.Create(parts.Document(part, first), pagedOptions, ct);
             if (doc.Truncated)
             {
@@ -102,7 +113,7 @@ internal static class PdfPages
             ct.ThrowIfCancellationRequested();
             onPage.Clear();
             onPage.AddRange(placed.Where(p => p.Covers(n)));
-            if (onPage is [{ IsBody: true } only] && !HasTextAbove(only.List, only.Document.GetPage(n - only.FirstPage).ContentRegion))
+            if (!parts.Marked && onPage is [{ IsBody: true } only] && !HasTextAbove(only.List, only.Document.GetPage(n - only.FirstPage).ContentRegion))
             {
                 PageInfo info = only.Document.GetPage(n - only.FirstPage);
                 PageGeometry g = info.Geometry;
@@ -110,8 +121,9 @@ internal static class PdfPages
             }
             else
             {
-                Compose(composed, onPage, n, page);
-                writer.AddPage(composed, setup, new RectF(0, 0, (float)page.ContentWidth, (float)height), ct);
+                Compose(composed, onPage, n, page, (float)outdent, (float)indent);
+                var wide = new PdfPageSetup(page.Width, page.Height, page.MarginTop, page.MarginRight, page.MarginBottom, page.MarginLeft - outdent);
+                writer.AddPage(composed, wide, new RectF(0, 0, (float)(page.ContentWidth + outdent), (float)height), ct);
             }
 
             if (body.Covers(n))
@@ -160,7 +172,8 @@ internal static class PdfPages
         return Math.Clamp(used, 0, region.Height);
     }
 
-    private static void Compose(DisplayList target, List<Placed> parts, int page, RenderPage setup)
+    // The composed page starts <paramref name="outdent"/> left of the content area, where the rule beside the body stands.
+    private static void Compose(DisplayList target, List<Placed> parts, int page, RenderPage setup, float outdent, float indent)
     {
         target.Clear();
         float width = (float)setup.ContentWidth;
@@ -177,11 +190,23 @@ internal static class PdfPages
 
             // Ids tell the writer which structure element a tag belongs to; the parts are separate documents whose ids would collide.
             ulong salt = p.IsBody ? 0 : (ulong)(p.Start == 0 && p.FirstPage == 0 ? 1 : 2) << 62;
-            target.PushClipRect(ItemId.Of(uint.MaxValue, 0, (ushort)k), new RectF(0, top, width, bottom - top));
-            target.PushTransform(ItemId.Of(uint.MaxValue, 1, (ushort)k), Matrix3x2.CreateTranslation(-region.X, top - region.Y));
+            float left = p.IsBody ? outdent + indent : outdent;
+            target.PushClipRect(ItemId.Of(uint.MaxValue, 0, (ushort)k), new RectF(left, top, p.IsBody ? width - indent : width, bottom - top));
+            target.PushTransform(ItemId.Of(uint.MaxValue, 1, (ushort)k), Matrix3x2.CreateTranslation(left - region.X, top - region.Y));
             Copy(p.List, target, region, salt);
             target.PopTransform();
             target.PopClip();
+
+            // Down every page the body is on, as far as the body goes; nothing of the body can reach it.
+            float end = page == p.FirstPage + p.Document.PageCount - 1 && k + 1 == parts.Count ? Math.Min(bottom, top + p.LastUsed(page)) : bottom;
+            if (p.IsBody && indent + outdent > 0 && end > top)
+            {
+                byte gray = MessageParts.RuleGray;
+                target.FillRect(
+                    ItemId.Of(uint.MaxValue, 2, (ushort)k),
+                    new RectF(0, top, (float)MessageParts.RuleWidth, end - top),
+                    PaintColor.FromBytes(gray, gray, gray, 255));
+            }
         }
     }
 

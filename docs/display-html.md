@@ -138,10 +138,14 @@ in all) or what `AttachmentUrl` returns (`ReferenceForm.Callback`). A part is re
 `MaxInlineTotalBytes`, since each puts the bytes into the output again. Resolved attachments leave the attachment list. Unresolved references are listed in
 `UnresolvedReferences` and removed.
 
+Only references that load content in the body reach the parts: image sources, backgrounds and CSS `url(...)`. A link to a part (`<a href="cid:…">`)
+loses its address. `AttachmentUrl` is therefore asked only about parts the body uses in this way, never about the other attachments.
+
 ## Display HTML
 
 `ToDisplayHtml` writes `omx-display`: a small stylesheet for its own chrome, an optional header block (subject, From, To, Cc, Bcc, date, all escaped), the
-`CalendarCard` hook's HTML if the caller supplied one (written as given, not sanitised), the body, and the attachment list (name, type, size).
+`CalendarCard` hook's HTML if the caller supplied one (written as given, not sanitised), the body, and the attachment list (name, type, size). The list is text: it has no download links, so a host that offers downloads builds them
+from the item's `Attachments`. It names at most 1,000 attachments and ends with a line that counts the others; `Attachments` holds them all.
 
 - The **HTML body** is used unless there is none, or `PreferText` is set and there is a **text body**; otherwise the text body.
   `UsedTextBody` says which.
@@ -151,6 +155,36 @@ in all) or what `AttachmentUrl` returns (`ReferenceForm.Callback`). A part is re
 - **Links in text** are only `http://` and `https://` addresses, with sentence punctuation and an unbalanced closing bracket left outside; each goes through the
   policy as a `Link`. `www.` and bare addresses are not linked. A run of address characters longer than 4,096 is not considered for a link.
 - A body that cannot be decoded is shown as empty.
+- **The boundary.** When anything of OneMail's own stands above or below the body (status banner, header block, card, attachment list), a grey
+  rule runs down the left side of the body. It is a border of a `div.omx-body` around `.omx-box`, with 8 px of padding between them, so the
+  message's styles can neither select it nor paint on it, on the gap, or left of either (the box clips everything the message draws). What stands
+  beside the rule is the sender's, whatever it is made to look like. `DisplayResult.BodyRange` and the sanitised body are unchanged; a host that
+  restyles `omx-body` or `omx-box`, or takes the body out by `BodyRange`, has to keep a boundary of its own.
+
+## Sender text in the header block, attachment list and card
+
+Subjects, display names, addresses, file names, content types and the card's strings are written without the characters that reorder or hide
+text. This changes the view only: the item, conversions and the sanitised body keep every character. A status banner is written as the
+caller's hook returns it.
+
+| Characters | Shown |
+|---|---|
+| Embeddings, overrides and isolates (U+202A..U+202E, U+2066..U+2069), deprecated format characters, interlinear annotation anchors, noncharacters, controls | removed; controls that are white space become a space |
+| A run of white space other than plain spaces | its first character (in the card, one space) |
+| Default_Ignorable_Code_Point (zero width and soft hyphen, fillers, tags, ...) | removed, except as below |
+| ZWJ, ZWNJ | one, next to a letter of a script that spells with them (Arabic, Syriac, N'Ko, the scripts of India and South-East Asia, Mongolian and others); ZWJ between emoji |
+| Variation selectors | one, after a base that takes one (emoji and symbols, ideographs, Myanmar, Mongolian, keycaps) |
+| Emoji tag characters | in a flag sequence: U+1F3F4, two to seven tags, U+E007F |
+| LRM, RLM, ALM | one, in a subject or name that has right-to-left letters; never in an address or file name |
+| Combining marks | at most eight stacked |
+
+The ignorable list is `DerivedCoreProperties.txt` of Unicode 16.0; the joiner, selector and emoji ranges above are OneMail's own, wider than the
+exact properties. The limit on marks follows UTS #39 §5.4 (with more room than its four).
+
+**Direction** (UAX #9). A field that holds right-to-left text is isolated (`bdi`), so it takes its direction from its own first strong letter and
+cannot reorder the label, punctuation or address beside it. In an address or file name with right-to-left letters, each part between dots and
+at signs is isolated inside a left-to-right whole (UAX #9 §4.3, HL3), so the domain or extension stays at the end. Text with no right-to-left
+character is written with no extra markup.
 
 ## Limits
 

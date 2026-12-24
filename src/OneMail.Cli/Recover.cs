@@ -81,8 +81,22 @@ internal static class RecoverCommand
             return 2;
         }
 
+        // Recovery writes many files; none that is already there is replaced.
+        if (File.Exists(dest) || (Directory.Exists(dest) && Directory.EnumerateFileSystemEntries(dest).Any()))
+        {
+            error.WriteLine("recover: the output directory is not empty: " + dest);
+            return 1;
+        }
+
+        bool isPst = File.Exists(input) && (pst || IsPst(input));
+        if (!isPst && !IsOlmOrDbx(input))
+        {
+            error.WriteLine("recover: not a DBX, OLM, PST or OST: " + input);
+            return 1;
+        }
+
         Directory.CreateDirectory(dest);
-        if (File.Exists(input) && (pst || IsPst(input)))
+        if (isPst)
         {
             return RecoverPst(input, dest, forensic, output, error);
         }
@@ -101,6 +115,11 @@ internal static class RecoverCommand
                     format = "olm";
                     w.WriteString("format", format);
                     written = RecoverOlm(input, dest, msg, w, error);
+                    if (written < 0)
+                    {
+                        error.WriteLine("recover: not an Outlook for Mac archive: " + input);
+                        return 1;
+                    }
                 }
                 else
                 {
@@ -163,6 +182,28 @@ internal static class RecoverCommand
         using FileSource s = FileSource.Open(path);
         Span<byte> head = stackalloc byte[4];
         return s.ReadFully(0, head) == 4 && head.SequenceEqual("PK\x03\x04"u8);
+    }
+
+    private static bool IsOlmOrDbx(string input)
+    {
+        if (File.Exists(input) && IsOlm(input))
+        {
+            return true;
+        }
+
+        IEnumerable<string> files = Directory.Exists(input)
+            ? Directory.EnumerateFiles(input, "*.dbx", new EnumerationOptions { MatchCasing = MatchCasing.CaseInsensitive })
+            : [input];
+        foreach (string file in files)
+        {
+            using FileSource s = FileSource.Open(file);
+            if (new DbxReader(s).Kind != DbxFileKind.Unknown)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // ---- DBX ----
@@ -265,6 +306,17 @@ internal static class RecoverCommand
         }
 
         w.WriteEndArray();
+
+        // A zip that yields nothing, shows no damage and has none of an archive's folders is some other zip.
+        if (n == 0 && olm.Damage.Count == 0)
+        {
+            using FileSource source = FileSource.Open(input);
+            if (!OlmArchive.IsOlm(source))
+            {
+                return -1;
+            }
+        }
+
         w.WriteStartArray("damage");
         foreach (OlmDamage d in olm.Damage)
         {

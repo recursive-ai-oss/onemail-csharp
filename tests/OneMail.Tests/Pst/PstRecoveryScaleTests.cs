@@ -212,7 +212,7 @@ public sealed class PstRecoveryScaleTests : IDisposable
 
         using (file)
         {
-            var shared = new Dictionary<(ulong, bool), PstNodeWalker.Tree>();
+            var shared = new PstNodeWalker.Shared(long.MaxValue);
             foreach (NodeEntry e in file!.Nodes.Concat(file.Nodes))
             {
                 var alone = new PstNodeWalker(file, 1 << 20);

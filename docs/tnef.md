@@ -21,6 +21,11 @@ Normative notes for `RecursiveAI.OneMail.Tnef`, written from MS-OXTNEF (v2025052
 - Legacy attributes (subject, dates, body, recipients, sender, priority, ...) become properties per MS-OXTNEF 2.1.3.3. The writer emits
   the legacy attributes old readers look for, but only for text the code page can hold; the rest stays in the Unicode property.
 
+## Sources that do not read whole
+
+The list `TnefMessageWriter.Write` returns also says what the message's source did not give whole. A value of a PST or OST item that is known to be cut is left out,
+never written short.
+
 ## Defects
 
 Typed, in `TnefMessage.TnefDefects` (kind, byte offset in the stream concerned, detail) and mirrored as `LowerLayerDefect` in the MAPI

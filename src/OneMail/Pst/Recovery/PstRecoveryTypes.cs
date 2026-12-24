@@ -17,7 +17,7 @@ public enum PstRecoveryDefectKind
     /// <summary>A leaf page of the node tree failed its checksum or signature. Entries that agree with blocks found elsewhere in the file were kept; the others were dropped.</summary>
     DamagedPageEntriesKept,
 
-    /// <summary>A block failed its checksum or signature and was left out. Anything that needed it is missing.</summary>
+    /// <summary>A block failed its checksum or signature. It gives no value its bytes; where it holds structure and still reads, it is used, and the item is <see cref="RecoveryStatus.Partial"/>.</summary>
     BlockDamaged,
 
     /// <summary>A block the item needs is not in the file (or was left out as damaged). The item is <see cref="RecoveryStatus.Partial"/>.</summary>
@@ -48,7 +48,8 @@ public enum PstRecoveryDefectKind
     NodeUnreadable,
 
     /// <summary>
-    /// A limit cut something: a value, recipients, attachments or an embedded message were left out of a repaired copy
+    /// A limit cut something: a value, recipients, attachments or an embedded message of an item were not read or checked (the reader's limits,
+    /// <see cref="PstRecoveryOptions.MaxBlocksPerItem"/>) or were left out of a repaired copy
     /// (<see cref="PstRecoveryOptions.MaxRepairBytes"/>), or a folder path, folder name or list of byte ranges was shortened. The detail says which.
     /// </summary>
     LimitReached,
@@ -80,7 +81,10 @@ public sealed class PstRecoveryOptions
     /// <summary>The most items to return. Default 10 million.</summary>
     public int MaxItems { get; init; } = 10_000_000;
 
-    /// <summary>The most blocks (data tree and subnode tree) read for one item. Default 1,048,576.</summary>
+    /// <summary>
+    /// The most blocks (data tree and subnode tree) walked to check one item and list its byte ranges. Default 1,048,576. An item with more is
+    /// <see cref="RecoveryStatus.Partial"/> with <see cref="PstRecoveryDefectKind.LimitReached"/>, since not all of it was checked; its content is still read.
+    /// </summary>
     public int MaxBlocksPerItem { get; init; } = 1 << 20;
 
     /// <summary>
@@ -102,7 +106,7 @@ public sealed class PstRecoveryOptions
 /// <summary>Counts from opening a store for recovery.</summary>
 /// <param name="Pages">Pages the scan found whole.</param>
 /// <param name="Blocks">Blocks the scan found whole.</param>
-/// <param name="DamagedBlocks">Blocks whose trailer was plausible but whose signature or checksum failed (left out).</param>
+/// <param name="DamagedBlocks">Blocks whose trailer was plausible but whose signature or checksum failed.</param>
 /// <param name="DamagedPages">Pages of the node tree's leaf level or the block tree that failed a check.</param>
 /// <param name="Nodes">Entries in the node index recovery works from.</param>
 /// <param name="ReachedNodes">Of those, the entries the node tree reaches from its root.</param>

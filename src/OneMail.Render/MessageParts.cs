@@ -20,8 +20,17 @@ internal sealed class MessageParts
 
     private readonly string _start;
 
-    private MessageParts(string start, Part? top, Part body, Part? tail)
+    /// <summary>The margin, outside the message's band, that carries the rule down its side: its width, the rule's width and colour.</summary>
+    public const double RuleSpace = 11, RuleWidth = 3;
+
+    public const byte RuleGray = 0xBB;
+
+    // The display layer's element around the body, which carries the rule in HTML (DisplayHtmlBuilder writes exactly this).
+    private const string RuleOpen = "<div class=\"omx-body\">", RuleClose = "</div>";
+
+    private MessageParts(string start, Part? top, Part body, Part? tail, bool marked)
     {
+        Marked = marked;
         _start = start;
         Top = top;
         Body = body;
@@ -30,6 +39,9 @@ internal sealed class MessageParts
 
     /// <summary>One part: its own style rules and the content of its body element.</summary>
     public sealed record Part(string Css, string Content);
+
+    /// <summary>True when the message has anything of OneMail's own around it, and so has the rule beside it on every page.</summary>
+    public bool Marked { get; }
 
     public Part? Top { get; }
 
@@ -50,6 +62,13 @@ internal sealed class MessageParts
         string wrapper = html[..open];
         string above = html[open..from];
         string below = html[(from + length)..close];
+        // The display HTML's own rule beside the body is not laid out: here it is drawn in the page margin, outside the body's band.
+        bool marked = above.EndsWith(RuleOpen, StringComparison.Ordinal);
+        if (marked)
+        {
+            above = above[..^RuleOpen.Length];
+            below = below[RuleClose.Length..];
+        }
 
         // In one document the last margin above the body collapses with the body's first one. The same happens here by taking that margin off
         // the upper part and giving it to an empty block at the start of the body's document.
@@ -63,7 +82,7 @@ internal sealed class MessageParts
             wrapper + (gap == 0 ? string.Empty : "<div style=\"margin-bottom:" + gap.ToString(CultureInfo.InvariantCulture) + "px\"></div>")
             + html.Substring(from, length) + "</div>" + End(below.Length == 0 ? 0 : 8));
         Part? tail = below.Length == 0 ? null : new Part(".omx-attachments{margin-top:0!important}", wrapper + below + "</div>" + End(0));
-        return new MessageParts(start, top, body, tail);
+        return new MessageParts(start, top, body, tail, marked);
     }
 
     private static string End(int margin) =>

@@ -15,4 +15,9 @@
     <PackageReference Include="RecursiveAI.OneRender.Image" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The same cleaning the display layer gives sender text, for the PDF's title. -->
+    <Compile Include="../OneMail/Display/DisplayText.cs" Link="DisplayText.cs" />
+  </ItemGroup>
+
 </Project>

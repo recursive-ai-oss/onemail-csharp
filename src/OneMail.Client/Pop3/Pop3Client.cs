@@ -262,11 +262,32 @@ public sealed class Pop3Client : IAsyncDisposable, IDisposable
     /// <summary>Lists messages with their sizes (<c>LIST</c>); deleted messages are not listed.</summary>
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>The messages; <see cref="Pop3MessageInfo.Uid"/> is null.</returns>
+    /// <exception cref="MailProtocolViolationException">A line of the listing could not be read (the raw layer returns the lines that could).</exception>
     public async ValueTask<IReadOnlyList<Pop3MessageInfo>> ListAsync(CancellationToken cancellationToken = default)
     {
         (Pop3Response r, IReadOnlyList<Pop3ListEntry> entries) = await _raw.ListAsync(false, cancellationToken).ConfigureAwait(false);
         Check(r);
-        return entries.Select(e => new Pop3MessageInfo(e.Number, long.TryParse(e.Value, NumberStyles.None, CultureInfo.InvariantCulture, out long s) ? s : -1, null)).ToList();
+        CheckListing(r);
+        return entries.Select(e => new Pop3MessageInfo(e.Number, Size(e.Value), null)).ToList();
+    }
+
+    // A list of messages has nowhere to say that some are missing, so a listing that was not read whole is an error.
+    private static void CheckListing(Pop3Response r)
+    {
+        foreach (ProtocolDefect d in r.Defects)
+        {
+            if (d.Kind == ProtocolDefectKind.Malformed)
+            {
+                throw new MailProtocolViolationException(d.Message);
+            }
+        }
+    }
+
+    // RFC 1939 §5: whatever follows the size in a scan listing is not part of it.
+    private static long Size(string value)
+    {
+        int space = value.IndexOf(' ', StringComparison.Ordinal);
+        return long.TryParse(value.AsSpan(0, space < 0 ? value.Length : space), NumberStyles.None, CultureInfo.InvariantCulture, out long size) ? size : -1;
     }
 
     /// <summary>Synchronous twin of <see cref="ListAsync"/>.</summary>
@@ -277,10 +298,12 @@ public sealed class Pop3Client : IAsyncDisposable, IDisposable
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>The messages; <see cref="Pop3MessageInfo.Size"/> is -1.</returns>
     /// <exception cref="Pop3CommandException">The server does not support UIDL.</exception>
+    /// <exception cref="MailProtocolViolationException">A line of the listing could not be read (the raw layer returns the lines that could).</exception>
     public async ValueTask<IReadOnlyList<Pop3MessageInfo>> UidlAsync(CancellationToken cancellationToken = default)
     {
         (Pop3Response r, IReadOnlyList<Pop3ListEntry> entries) = await _raw.ListAsync(true, cancellationToken).ConfigureAwait(false);
         Check(r);
+        CheckListing(r);
         return entries.Select(e => new Pop3MessageInfo(e.Number, -1, e.Value)).ToList();
     }
 

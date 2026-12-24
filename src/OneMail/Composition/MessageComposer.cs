@@ -142,6 +142,7 @@ public static class MessageComposer
                 report = r.Report;
             }
 
+            ReportIncompleteOriginal();
             return new ComposedMessage(root, mapi, report, subject, to, cc, _unaddressable, _defects);
         }
 
@@ -486,6 +487,12 @@ public static class MessageComposer
             bool delsp = false;
             if (quote)
             {
+                // A body the source cannot give whole is quoted as far as it goes, and said so.
+                if (BodyIsDamaged())
+                {
+                    _defects.Add(new CompositionDefect(CompositionDefectKind.BodyNotAvailable, "incomplete"));
+                }
+
                 if (fmt != QuoteBodyFormat.HtmlOnly && parent.TextBody is { } tb)
                 {
                     pText = ReadBody(tb);
@@ -621,6 +628,156 @@ public static class MessageComposer
             return "=_onemail_" + Convert.ToHexStringLower(r);
         }
 
+        // What the original did not give whole and nothing above has named. A body, or a value inside an embedded message, is
+        // BodyNotAvailable; an attachment left out has its own entry; anything else is OriginalIncomplete.
+        private void ReportIncompleteOriginal()
+        {
+            bool bodySaid = _defects.Exists(static d => d is { Kind: CompositionDefectKind.BodyNotAvailable, Detail: "incomplete" });
+            bool skipped = _defects.Exists(static d => d.Kind == CompositionDefectKind.AttachmentSkipped);
+            if (parent is MimeMailItem mime)
+            {
+                if (intent == Intent.Forward && mime.Entity.IsTruncated && !bodySaid && !skipped)
+                {
+                    Incomplete();
+                }
+
+                return;
+            }
+
+            if (parent is not MapiMailItem mapi)
+            {
+                return;
+            }
+
+            if (intent != Intent.Forward)
+            {
+                // A reply carries only the quote; a reply to all also goes to whoever could still be read.
+                if (intent == Intent.ReplyAll && (mapi.Message.Recipients.Any(static r => r.Defects.Any(d => SourceLosses.IsLoss(d)))
+                    || mapi.Message.Defects.Any(static d => d.Kind == MapiDefectKind.RecipientCountMismatch
+                        || (SourceLosses.IsLoss(d) && d.Detail.Contains("recipient", StringComparison.Ordinal)))))
+                {
+                    Incomplete();
+                }
+
+                return;
+            }
+
+            var lost = new LossReport();
+            SourceLosses.Add(mapi.Message, lost);
+            List<LossEntry> entries = lost.Where(static e => e.Name != SourceLosses.DamagedBlocks).ToList();
+            bool asAttachment = options.ForwardStyle == ForwardStyle.Attachment;
+            if (!bodySaid && ((asAttachment && BodyIsDamaged()) || entries.Exists(static e => InsideEmbedded(e.Path))))
+            {
+                _defects.Add(new CompositionDefect(CompositionDefectKind.BodyNotAvailable, "incomplete"));
+                bodySaid = true;
+            }
+
+            bool Named(LossEntry e)
+            {
+                if (InsideEmbedded(e.Path))
+                {
+                    return true;
+                }
+
+                if (e.Path.Length > 0 && e.Path.StartsWith("attachment[", StringComparison.Ordinal))
+                {
+                    // Within an embedded message the export reports what it leaves out; at the top the attachment's data says so.
+                    return skipped && (e.Path.Contains("/message/", StringComparison.Ordinal) || entries.Exists(x => x.Path == e.Path && x.Code == "AttachmentIncomplete"));
+                }
+
+                // A stream cut short is covered by what it took with it.
+                return (IsCutStream(e.Reason) && (bodySaid || skipped)) || (bodySaid && NamesBody(e.Reason));
+            }
+
+            if (!entries.TrueForAll(Named))
+            {
+                Incomplete();
+            }
+        }
+
+        private void Incomplete() => _defects.Add(new CompositionDefect(CompositionDefectKind.OriginalIncomplete, string.Empty));
+
+        private static bool InsideEmbedded(string path) =>
+            path.EndsWith("/message", StringComparison.Ordinal) || path.EndsWith("/message/recipient", StringComparison.Ordinal);
+
+        private static bool IsCutStream(string reason) =>
+            reason.Contains("AttributeTruncated", StringComparison.Ordinal) || reason.Contains("PropertyListTruncated", StringComparison.Ordinal);
+
+        // PidTagBody, PidTagHtml and PidTagRtfCompressed, as a defect names a property or an MSG stream.
+        private static bool NamesBody(string text) => BodyNames.Any(n => text.Contains(n, StringComparison.Ordinal));
+
+        private static readonly string[] BodyNames =
+            ["property 0x1000", "property 0x1013", "property 0x1009", "__substg1.0_1000", "__substg1.0_1013", "__substg1.0_1009"];
+
+        // Asked before the bodies are read for quoting: asking a value for its length is what finds missing blocks.
+        private bool BodyIsDamaged()
+        {
+            if (parent is MimeMailItem mime)
+            {
+                if (!mime.Entity.IsTruncated)
+                {
+                    return false;
+                }
+
+                // The reader stopped at its size limit, so what is short is the last part it read.
+                MimeEntity last = mime.Entity;
+                while (true)
+                {
+                    if (last is MimeMultipart { Children.Count: > 0 } multipart)
+                    {
+                        last = multipart.Children[^1];
+                    }
+                    else if (last is MimeMessagePart { Message: { } inner })
+                    {
+                        last = inner;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                MimeEntity? text = (parent.TextBody as MimeMailItem.MimeMailBody)?.Part;
+                MimeEntity? html = (parent.HtmlBody as MimeMailItem.MimeMailBody)?.Part;
+                return (text is null && html is null) || ReferenceEquals(last, text) || ReferenceEquals(last, html);
+            }
+
+            if (parent is not MapiMailItem mapi)
+            {
+                return false;
+            }
+
+            MapiMessage m = mapi.Message;
+            bool any = false;
+            foreach (MapiProperty p in m.Properties)
+            {
+                if (p.Id is MapiPid.Body or MapiPid.Html or MapiPid.RtfCompressed)
+                {
+                    any = true;
+                    if (p.Source switch
+                    {
+                        Pst.Messaging.PstLazyValue pst => p.GetByteLength(0) >= 0 && pst.IsIncomplete,
+                        Msg.MsgStreamValue msg => msg.IsCut,
+                        Tnef.TnefValueSource tnef => tnef.IsCut || p.GetBytes(0).Length < p.GetByteLength(0),
+                        _ => false,
+                    })
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            // A TNEF stream has the message's properties before its attachments: cut with none read, it may have lost the body.
+            if (m is Tnef.TnefMessage && m.Attachments.Count == 0 && m.Defects.Any(static d => IsCutStream(d.Detail)))
+            {
+                return true;
+            }
+
+            return m.Defects.Any(d => (SourceLosses.IsLoss(d) && (NamesBody(d.Detail) || NamesBody(d.Location)))
+                || (!any && (d.Kind is MapiDefectKind.PropertyStreamMissing or MapiDefectKind.PropertyStreamTruncated
+                    || (d.Kind == MapiDefectKind.ContextUnreadable && m.Properties.Count == 0))));
+        }
+
         private string ReadBody(MailBody body)
         {
             string s = body.ReadText();
@@ -716,7 +873,8 @@ public static class MessageComposer
                 {
                     foreach (string l in Lines(original))
                     {
-                        sb.Append(Stuff(l, flowed)).Append("\r\n");
+                        // A flowed original is already stuffed and quoted as flowed text needs; only "From " may still be bare.
+                        sb.Append(flowed && !l.StartsWith("From ", StringComparison.Ordinal) ? l : Stuff(l, flowed)).Append("\r\n");
                     }
                 }
 
@@ -734,7 +892,9 @@ public static class MessageComposer
                 foreach (string l in Lines(original))
                 {
                     // RFC 3676 §4.5: in format=flowed a quoted line is ">" plus the line, with no space when the line is itself quoted.
-                    sb.Append(l.Length == 0 ? ">" : flowed && l[0] == '>' ? ">" + l : "> " + l).Append("\r\n");
+                    // The original's own stuffing space goes: the space after the quote mark takes its place.
+                    string line = flowed && l.StartsWith(' ') ? l[1..] : l;
+                    sb.Append(line.Length == 0 ? ">" : flowed && l[0] == '>' ? ">" + line : "> " + line).Append("\r\n");
                 }
             }
 
@@ -1012,6 +1172,12 @@ public static class MessageComposer
                     _carried += bytes.Length;
 
                     // The original goes as its own bytes; an attachment those bytes do not hold is still one the reader will not get.
+                    if (m.Entity.IsTruncated)
+                    {
+                        _defects.Add(new CompositionDefect(CompositionDefectKind.AttachmentSkipped, "original"));
+                        return null;
+                    }
+
                     foreach (IMailAttachment a in m.Attachments)
                     {
                         if (a is ICarriedAttachment known)

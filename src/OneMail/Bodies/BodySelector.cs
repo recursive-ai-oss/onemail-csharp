@@ -1,3 +1,4 @@
+using RecursiveAI.OneMail.Pst.Messaging;
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -272,7 +273,7 @@ public static class BodySelector
         {
             return body.ReadText();
         }
-        catch (Exception e) when (e is System.IO.IOException or InvalidOperationException or FormatException or ArgumentException or NotSupportedException)
+        catch (Exception e) when (!PstContentGoneException.Matches(e) && e is System.IO.IOException or InvalidOperationException or FormatException or ArgumentException or NotSupportedException)
         {
             return null;
         }
@@ -318,7 +319,7 @@ public static class BodySelector
                     return false;
             }
         }
-        catch (Exception e) when (e is System.IO.IOException or InvalidOperationException or ArgumentException)
+        catch (Exception e) when (!PstContentGoneException.Matches(e) && e is System.IO.IOException or InvalidOperationException or ArgumentException)
         {
             return false;
         }

@@ -25,7 +25,7 @@ public sealed class ImapCommand
 {
     internal enum PartKind { Atom, Raw, Quoted, Astring, Mailbox, Open, Close, LiteralBytes, LiteralStream }
 
-    internal readonly record struct Part(PartKind Kind, string? Text, ReadOnlyMemory<byte> Bytes, Stream? Stream, long Length, ImapLiteralMode Mode, bool Secret);
+    internal readonly record struct Part(PartKind Kind, string? Text, ReadOnlyMemory<byte> Bytes, Stream? Stream, long Length, ImapLiteralMode Mode, bool Secret, bool Literal8 = false);
 
     private readonly List<Part> _parts = [];
 
@@ -206,6 +206,19 @@ public sealed class ImapCommand
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentOutOfRangeException.ThrowIfNegative(length);
         _parts.Add(new Part(PartKind.LiteralStream, null, default, stream, length, mode, false));
+        return this;
+    }
+
+    // RFC 3516 §4.4: literal8, "~{n}", the one literal that may hold NUL; only for a server with BINARY.
+    internal ImapCommand BinaryLiteral(ReadOnlyMemory<byte> data)
+    {
+        _parts.Add(new Part(PartKind.LiteralBytes, null, data, null, data.Length, ImapLiteralMode.Auto, false, Literal8: true));
+        return this;
+    }
+
+    internal ImapCommand BinaryLiteral(Stream stream, long length)
+    {
+        _parts.Add(new Part(PartKind.LiteralStream, null, default, stream, length, ImapLiteralMode.Auto, false, Literal8: true));
         return this;
     }
 

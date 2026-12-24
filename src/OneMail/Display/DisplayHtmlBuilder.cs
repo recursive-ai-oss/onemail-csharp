@@ -1,3 +1,4 @@
+using RecursiveAI.OneMail.Pst.Messaging;
 using System.Globalization;
 using System.Text;
 
@@ -10,9 +11,12 @@ internal static class DisplayHtmlBuilder
         + ".omx-header{border-bottom:1px solid #ccc;margin-bottom:8px;padding-bottom:6px}"
         + ".omx-subject{font-size:1.2em;font-weight:bold;margin-bottom:4px;overflow-wrap:anywhere}"
         + ".omx-field{overflow-wrap:anywhere}.omx-label{color:#555;margin-right:4px}"
+        // The rule down the side of the message: what stands beside it is the sender's, whatever it looks like. It is on an element of its
+        // own around the box that clips the message, so the gap beside it is outside everything the message can paint.
+        + ".omx-body{border-left:3px solid #bbb;padding-left:8px}"
         + ".omx-q{margin:0 0 0 .5em;padding-left:.7em;border-left:2px solid #ccc}"
         + ".omx-attachments{border-top:1px solid #ccc;margin-top:8px;padding-top:6px}"
-        + ".omx-attachments ul{margin:4px 0;padding-left:1.4em}";
+        + ".omx-attachments ul{margin:4px 0;padding-left:1.4em}.omx-attachments li{overflow-wrap:anywhere}";
 
     public static DisplayResult Build(IMailItem item, DisplayOptions o)
     {
@@ -25,6 +29,7 @@ internal static class DisplayHtmlBuilder
 
         StringBuilder sb = new();
         sb.Append("<div class=\"omx-display\"><style>").Append(Chrome).Append("</style>");
+        int ownStart = sb.Length;
         if (o.StatusBanner is { } banner)
         {
             string? status = null;
@@ -106,9 +111,18 @@ internal static class DisplayHtmlBuilder
         }
 
         Range bodyRange = bodyStart..sb.Length;
+        int bodyEnd = sb.Length;
         if (o.IncludeAttachmentList)
         {
             AttachmentList(item, resolver, sb);
+        }
+
+        // The body is marked off whenever anything of OneMail's own stands above or below it.
+        if (bodyEnd > bodyStart && (bodyStart > ownStart || sb.Length > bodyEnd))
+        {
+            const string Open = "<div class=\"omx-body\">";
+            sb.Insert(bodyEnd, "</div>").Insert(bodyStart, Open);
+            bodyRange = (bodyStart + Open.Length)..(bodyEnd + Open.Length);
         }
 
         sb.Append("</div>");
@@ -136,7 +150,7 @@ internal static class DisplayHtmlBuilder
         {
             return b.ReadText();
         }
-        catch (Exception)
+        catch (Exception e) when (!PstContentGoneException.Matches(e))
         {
             return null;
         }
@@ -147,7 +161,7 @@ internal static class DisplayHtmlBuilder
     {
         sb.Append("<div class=\"omx-header\">");
         sb.Append("<div class=\"omx-subject\">");
-        HtmlSanitizer.EscapeText(item.Subject ?? string.Empty, sb);
+        Sender(DisplayText.Field(item.Subject), sb);
         sb.Append("</div>");
         Field(sb, "From", item.From);
         Field(sb, "To", item.ToRecipients);
@@ -163,6 +177,21 @@ internal static class DisplayHtmlBuilder
         }
 
         sb.Append("</div>");
+    }
+
+    // Escaped text from DisplayText, its isolates written as bdi elements.
+    private static void Sender(string text, StringBuilder sb)
+    {
+        ReadOnlySpan<char> rest = text;
+        int at;
+        while ((at = rest.IndexOfAny(DisplayText.Fsi, DisplayText.Lri, DisplayText.Pdi)) >= 0)
+        {
+            HtmlSanitizer.EscapeText(rest[..at], sb);
+            sb.Append(rest[at] == DisplayText.Pdi ? "</bdi>" : rest[at] == DisplayText.Lri ? "<bdi dir=\"ltr\">" : "<bdi>");
+            rest = rest[(at + 1)..];
+        }
+
+        HtmlSanitizer.EscapeText(rest, sb);
     }
 
     private static string FormatOffset(TimeSpan t) => (t < TimeSpan.Zero ? "-" : "+") + Math.Abs(t.Hours).ToString("00", CultureInfo.InvariantCulture)
@@ -183,7 +212,9 @@ internal static class DisplayHtmlBuilder
                 sb.Append(", ");
             }
 
-            HtmlSanitizer.EscapeText(list[i].ToString(), sb);
+            string address = DisplayText.Segmented(DisplayText.Clean(list[i].Address, marks: false));
+            string name = DisplayText.Field(list[i].Name);
+            Sender(name.Length == 0 ? address : name + " <" + address + ">", sb);
         }
 
         if (list.Count > 200)
@@ -194,6 +225,9 @@ internal static class DisplayHtmlBuilder
         sb.Append("</div>");
     }
 
+    // The list names this many attachments and counts the rest.
+    private const int MaxListedAttachments = 1000;
+
     private static void AttachmentList(IMailItem item, Resolver resolver, StringBuilder sb)
     {
         IReadOnlyList<IMailAttachment> atts;
@@ -202,19 +236,29 @@ internal static class DisplayHtmlBuilder
             atts = item.Attachments;
         }
 #pragma warning disable CA1031 // The list is decoration; the message is shown without it.
-        catch (Exception)
+        catch (Exception e) when (!PstContentGoneException.Matches(e))
 #pragma warning restore CA1031
         {
             return;
         }
 
         bool any = false;
-        for (int i = 0; i < atts.Count && i < 1000; i++)
+        int listed = 0;
+        int left = 0;
+        for (int i = 0; i < atts.Count; i++)
         {
             if (resolver.WasUsed(atts[i]))
             {
                 continue;
             }
+
+            if (listed >= MaxListedAttachments)
+            {
+                left++;
+                continue;
+            }
+
+            listed++;
 
             if (!any)
             {
@@ -224,10 +268,16 @@ internal static class DisplayHtmlBuilder
 
             IMailAttachment a = atts[i];
             sb.Append("<li>");
-            HtmlSanitizer.EscapeText(a.FileName ?? "(unnamed)", sb);
+            Sender(a.FileName is { } file ? DisplayText.Segmented(DisplayText.Clean(file, marks: false)) : "(unnamed)", sb);
             sb.Append(" <span class=\"omx-label\">");
-            HtmlSanitizer.EscapeText(a.ContentType + ", " + FormatSize(Size(a)), sb);
+            Sender(DisplayText.Field(a.ContentType) + ", " + FormatSize(Size(a)), sb);
             sb.Append("</span></li>");
+        }
+
+        if (left > 0)
+        {
+            sb.Append("<li><span class=\"omx-label\">and ").Append(left.ToString(CultureInfo.InvariantCulture))
+                .Append(left == 1 ? " more attachment, not listed" : " more attachments, not listed").Append("</span></li>");
         }
 
         if (any)
@@ -243,7 +293,7 @@ internal static class DisplayHtmlBuilder
         {
             return a.Size;
         }
-        catch (Exception)
+        catch (Exception e) when (!PstContentGoneException.Matches(e))
         {
             return 0;
         }
@@ -276,7 +326,7 @@ internal static class DisplayHtmlBuilder
                     {
                         _atts = item.Attachments;
                     }
-                    catch (Exception)
+                    catch (Exception e) when (!PstContentGoneException.Matches(e))
                     {
                         _atts = [];
                     }
@@ -326,7 +376,7 @@ internal static class DisplayHtmlBuilder
             {
                 return read();
             }
-            catch (Exception)
+            catch (Exception e) when (!PstContentGoneException.Matches(e))
             {
                 return null;
             }
@@ -488,7 +538,7 @@ internal static class DisplayHtmlBuilder
                 string? type = SniffImage(data);
                 return type is null ? (null, 0) : ("data:" + type + ";base64," + Convert.ToBase64String(data), data.Length);
             }
-            catch (Exception)
+            catch (Exception e) when (!PstContentGoneException.Matches(e))
             {
                 return (null, 0);
             }

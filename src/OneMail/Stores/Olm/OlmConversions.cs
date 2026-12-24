@@ -290,7 +290,8 @@ public sealed class OlmToCalendarConverter : IItemConversion<OlmItem, Component>
             return null;
         }
 
-        ContentDocument doc = ContentDocument.Parse(ics);
+        // XML leaves bare LF line ends, and the component is copied out with its own; iCalendar asks for CRLF (RFC 5545 §3.1).
+        ContentDocument doc = ContentDocument.Parse(ics.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal));
         foreach (Component root in doc.Components)
         {
             foreach (Component tz in root.FindComponents("VTIMEZONE"))

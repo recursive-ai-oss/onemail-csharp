@@ -13,16 +13,49 @@ public readonly record struct ImapSet
 
     /// <summary>Wraps a sequence-set text, validated against the grammar.</summary>
     /// <param name="text">For example <c>1:10,15</c>; <c>*</c> is the largest number in use; <c>$</c> is the saved search result (RFC 5182).</param>
-    /// <exception cref="ArgumentException">The text is empty or contains characters outside digits, <c>: , * $</c>.</exception>
+    /// <exception cref="ArgumentException">The text is not a sequence set of RFC 9051 §9: a comma list of numbers (1 to 4294967295, no leading zero, or <c>*</c>) and ranges of two, or <c>$</c> alone.</exception>
     public ImapSet(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
-        if (text.Length == 0 || text.Any(c => !(c is >= '0' and <= '9' or ':' or ',' or '*' or '$')))
+        if (text != "$" && !IsSequenceSet(text))
         {
             throw new ArgumentException("Not a sequence set: " + text, nameof(text));
         }
 
         _text = text;
+    }
+
+    // What a server sends is taken as before the grammar check: a stray 0 in a VANISHED set must not stop the session, and a
+    // set with other characters is still refused.
+    internal static ImapSet FromServer(string text) =>
+        text.Length > 0 && text.All(static c => c is >= '0' and <= '9' or ':' or ',' or '*' or '$')
+            ? new ImapSet(text, checkedByCaller: true)
+            : new ImapSet(text);
+
+    private ImapSet(string text, bool checkedByCaller)
+    {
+        _ = checkedByCaller;
+        _text = text;
+    }
+
+    // RFC 9051 §9: sequence-set is a comma list of numbers and ranges, a number being "*" or an nz-number (1 to 4294967295,
+    // no leading zero); "$" (the saved search result, RFC 5182) stands alone.
+    private static bool IsSequenceSet(ReadOnlySpan<char> text)
+    {
+        foreach (Range item in text.Split(','))
+        {
+            ReadOnlySpan<char> one = text[item];
+            int colon = one.IndexOf(':');
+            if (colon < 0 ? !IsNumber(one) : !IsNumber(one[..colon]) || !IsNumber(one[(colon + 1)..]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+
+        static bool IsNumber(ReadOnlySpan<char> n) =>
+            n is "*" || (n.Length > 0 && n[0] != '0' && uint.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out _));
     }
 
     /// <summary>The set in wire syntax. Empty for <c>default</c>.</summary>

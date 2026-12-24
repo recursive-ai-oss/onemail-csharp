@@ -377,6 +377,7 @@ internal static class MimeWriterSupport
         bool first = true;
         int gapStart = 0;
         int gapLength = 0;
+        bool encodedLine = false;
         while (i < v.Length)
         {
             int j = i;
@@ -386,14 +387,32 @@ internal static class MimeWriterSupport
             }
 
             int wordLen = j - i;
-            if (!first)
+            // RFC 2047 §2: a line holding an encoded word is at most 76 characters.
+            ReadOnlySpan<byte> word = v.AsSpan(i, wordLen);
+            bool encoded = word.IndexOf("=?"u8) >= 0 && word.IndexOf("?="u8) >= 0;
+            int width = encoded || encodedLine ? Math.Min(foldWidth, 76) : foldWidth;
+            if (first)
+            {
+                if (encoded && col + wordLen > 76 && wordLen < 76)
+                {
+                    // The fold replaces the space after the colon, so the field unfolds to what it was.
+                    w.ResetWrittenCount();
+                    w.Write(Encoding.ASCII.GetBytes(name));
+                    w.Write(":"u8);
+                    w.Write(newline);
+                    w.Write(" "u8);
+                    col = 1;
+                }
+            }
+            else
             {
                 // The white space between two words is written as it is, so unfolding gives back the value given. A fold goes in front
                 // of it: the line break is removed on unfolding and the white space stays (RFC 5322 §2.2.3).
-                if (col + gapLength + wordLen > foldWidth)
+                if (col + gapLength + wordLen > width)
                 {
                     w.Write(newline);
                     col = 0;
+                    encodedLine = false;
                 }
 
                 w.Write(v.AsSpan(gapStart, gapLength));
@@ -402,6 +421,7 @@ internal static class MimeWriterSupport
 
             w.Write(v.AsSpan(i, wordLen));
             col += wordLen;
+            encodedLine |= encoded;
             first = false;
             gapStart = j;
             while (j < v.Length && v[j] is (byte)' ' or (byte)'\t')

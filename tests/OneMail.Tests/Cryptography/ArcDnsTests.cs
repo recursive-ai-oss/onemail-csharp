@@ -293,7 +293,9 @@ public class DnsTests
 
         public int Port => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
 
-        public DnsTxtClient Client(int attempts = 1) => new(new DnsTxtClientOptions { Servers = [new IPEndPoint(IPAddress.Loopback, Port)], Timeout = TimeSpan.FromMilliseconds(400), Attempts = attempts });
+        // A reply the test expects may be slow on a busy machine, so the default wait is long. Tests in which no usable reply
+        // ever comes pass a short one, since they wait all of it.
+        public DnsTxtClient Client(int attempts = 1, int timeoutMs = 30_000) => new(new DnsTxtClientOptions { Servers = [new IPEndPoint(IPAddress.Loopback, Port)], Timeout = TimeSpan.FromMilliseconds(timeoutMs), Attempts = attempts });
 
         public void Dispose()
         {
@@ -381,7 +383,7 @@ public class DnsTests
         foreach (Func<byte[], byte[]> b in bad)
         {
             stub.Respond = (q, _) => b(q);
-            TxtLookupResult r = await stub.Client().LookupTxtAsync("x.example.com", TestContext.Current.CancellationToken);
+            TxtLookupResult r = await stub.Client(timeoutMs: 400).LookupTxtAsync("x.example.com", TestContext.Current.CancellationToken);
             Assert.NotEqual(TxtLookupStatus.Success, r.Status);
         }
 
@@ -404,7 +406,7 @@ public class DnsTests
     public async Task SilentServerIsATemporaryFailureAndCancellationThrows()
     {
         using var stub = new Stub();
-        TxtLookupResult r = await stub.Client(attempts: 2).LookupTxtAsync("x.example.com", TestContext.Current.CancellationToken);
+        TxtLookupResult r = await stub.Client(attempts: 2, timeoutMs: 400).LookupTxtAsync("x.example.com", TestContext.Current.CancellationToken);
         Assert.Equal(TxtLookupStatus.TemporaryFailure, r.Status);
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();

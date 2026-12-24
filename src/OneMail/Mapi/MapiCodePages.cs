@@ -74,6 +74,22 @@ public static class MapiCodePages
         }
     }
 
+    // A terminator is a whole zero code unit (or the lone byte that leaves an odd length); the zero byte inside the last character is not one.
+    internal static ReadOnlySpan<byte> TrimUtf16Terminator(ReadOnlySpan<byte> b)
+    {
+        if ((b.Length & 1) != 0 && b[^1] == 0)
+        {
+            b = b[..^1];
+        }
+
+        while (b.Length >= 2 && (b.Length & 1) == 0 && b[^1] == 0 && b[^2] == 0)
+        {
+            b = b[..^2];
+        }
+
+        return b;
+    }
+
     /// <summary>Whether a code page number is one of the Unicode transformation formats, which cannot be the code page of 8-bit strings.</summary>
     /// <param name="codePage">A Windows code page number.</param>
     /// <returns>True for UTF-7, UTF-8, UTF-16 and UTF-32.</returns>

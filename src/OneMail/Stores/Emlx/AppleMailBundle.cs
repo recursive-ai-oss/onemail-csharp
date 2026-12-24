@@ -35,13 +35,16 @@ public sealed class AppleMailBundle
         _root = bundlePath.Trim('/');
     }
 
+    // Set by a caller that goes on past what cannot be read and says so; with none, a read failure is thrown.
+    internal Action<string, Exception>? OnUnreadable { get; set; }
+
     /// <summary>Whether the directory holds at least one <c>Messages</c> directory with an <c>.emlx</c> file.</summary>
     /// <returns>True for a bundle.</returns>
-    public bool Exists() => Messages().Any(_ => true);
+    public bool Exists() => Messages(OnUnreadable ?? ((_, _) => { })).Count > 0;
 
     /// <summary>Enumerates the message files: by directory, then by number, then by name.</summary>
     /// <returns>The items.</returns>
-    public IEnumerable<EmlxItem> Enumerate() => Messages().SelectMany(Items);
+    public IEnumerable<EmlxItem> Enumerate() => Messages(OnUnreadable).SelectMany(Items);
 
     /// <summary>Enumerates the message files, honouring cancellation between items.</summary>
     /// <param name="cancellationToken">Cancels the enumeration.</param>
@@ -83,7 +86,21 @@ public sealed class AppleMailBundle
         return Plist.TryParse(b.AsSpan(0, n), out object? root) ? root as Dictionary<string, object?> : null;
     }
 
-    private List<string> Messages()
+    // What a directory holds; nothing, with a word to the caller, when it cannot be read and the caller goes on.
+    private List<StoreFileInfo> List(string directory, Action<string, Exception>? unreadable)
+    {
+        try
+        {
+            return [.. _fs.List(directory)];
+        }
+        catch (Exception e) when (unreadable is not null && e is IOException or UnauthorizedAccessException)
+        {
+            unreadable(directory, e);
+            return [];
+        }
+    }
+
+    private List<string> Messages(Action<string, Exception>? unreadable)
     {
         Stack<(string Dir, int Depth)> stack = new();
         stack.Push((_root, 0));
@@ -91,14 +108,14 @@ public sealed class AppleMailBundle
         while (stack.Count > 0)
         {
             (string dir, int depth) = stack.Pop();
-            List<StoreFileInfo> subs = [.. _fs.List(dir).Where(f => f.IsDirectory)];
+            List<StoreFileInfo> subs = [.. List(dir, unreadable).Where(f => f.IsDirectory)];
             subs.Sort((a, b) => string.CompareOrdinal(b.Name, a.Name)); // popped in ascending order
             foreach (StoreFileInfo f in subs)
             {
                 string path = dir.Length == 0 ? f.Name : dir + "/" + f.Name;
                 if (f.Name == "Messages")
                 {
-                    if (_fs.List(path).Any(m => !m.IsDirectory && m.Name.EndsWith(".emlx", StringComparison.OrdinalIgnoreCase)))
+                    if (List(path, unreadable).Any(m => !m.IsDirectory && m.Name.EndsWith(".emlx", StringComparison.OrdinalIgnoreCase)))
                     {
                         found.Add(path);
                     }
@@ -118,7 +135,7 @@ public sealed class AppleMailBundle
     {
         string parent = messagesDir[..Math.Max(0, messagesDir.LastIndexOf('/'))];
         List<EmlxItem> items = [];
-        foreach (StoreFileInfo f in _fs.List(messagesDir))
+        foreach (StoreFileInfo f in List(messagesDir, OnUnreadable))
         {
             if (f.IsDirectory || !f.Name.EndsWith(".emlx", StringComparison.OrdinalIgnoreCase))
             {

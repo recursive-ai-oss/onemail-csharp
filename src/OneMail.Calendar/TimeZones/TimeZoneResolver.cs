@@ -73,6 +73,8 @@ public sealed class TimeZoneResolver
     private readonly TimeZoneResolverOptions _options;
     private readonly ExpansionReport _report;
     private readonly Func<string, TimeZoneInfo?> _find;
+    private string? _lastAsked;
+    private IcsTimeZone? _lastZone;
 
     /// <summary>Creates a resolver.</summary>
     /// <param name="calendar">A VCALENDAR whose VTIMEZONE children define zones, or null for none (only the runtime database is used).</param>
@@ -118,12 +120,24 @@ public sealed class TimeZoneResolver
     /// <returns>The zone, or null when it cannot be resolved (a defect is recorded once per TZID).</returns>
     public IcsTimeZone? Resolve(string? tzid)
     {
+        // The values of a list share one TZID string, however long; it is hashed once, not once for each of them.
+        if (ReferenceEquals(tzid, _lastAsked))
+        {
+            return _lastZone;
+        }
+
         if (string.IsNullOrWhiteSpace(tzid))
         {
             return null;
         }
 
-        string id = tzid.Trim();
+        _lastZone = Find(tzid.Trim());
+        _lastAsked = tzid;
+        return _lastZone;
+    }
+
+    private IcsTimeZone? Find(string id)
+    {
         if (_cache.TryGetValue(id, out IcsTimeZone? cached))
         {
             return cached;

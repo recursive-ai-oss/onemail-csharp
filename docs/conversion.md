@@ -203,6 +203,9 @@ Codes added by these two converters:
 | `RecurrenceNotCarried` | Dropped | item to ICS | a task recurrence with no iCalendar form |
 | `RtfBodyNotCarried` | Dropped | item to ICS | the compressed RTF body; the text is the DESCRIPTION |
 | `OrganizerWithoutSmtpAddress` | Dropped | item to ICS | an organizer with no SMTP address cannot be a mailto |
+| `SenderNotCarried` | Dropped or Approximated | item to ICS | a sender other than the organizer with no `X-MS-OLK-SENDER` to go in (not a meeting, extensions off, no SMTP address), or another name on the organizer's address |
+| `LineBreaksNormalized` | Approximated | item to ICS or vCard | a lone CR or LF in the body or notes; line breaks read back as CRLF |
+| `TrailingLineBreaksNotCarried` | Internal | item to ICS | line breaks at the end of the body are not written |
 | `AmbiguousShortMonth`, `AmbiguousFirstInstance` | Approximated | item to ICS | see ambiguities OC1, OC2 |
 | `NoEventOrTask` | Dropped | ICS to item | the calendar holds no VEVENT or VTODO |
 | `MissingTime` | Dropped | both | the VEVENT has no DTSTART (the item starts at the epoch) or the item has no start time |
@@ -255,17 +258,23 @@ codes (folders, flags, keywords, mbox line endings). The matrix of what each sou
 
 ## Loss codes
 
-`AddressSpellingFromTransportHeader`, `AddressUnresolved`, `AttachmentByReference`, `AttachmentWithoutData`, `BccNotWritten`,
+`AddressSpellingFromTransportHeader`, `AddressUnresolved`, `AttachmentByReference`, `AttachmentIncomplete`, `AttachmentWithoutData`, `BccNotWritten`,
 `BodyLineBreaksNormalized`, `CompositeTypeOnFlatData`, `DateBeforeFileTimeEpoch`, `DateFromDeliveryTime`, `DateSubSecondDropped`, `DateZoneNotStored`,
 `DefaultValueNotWritten`, `EmbeddedMessageTooDeep`, `EmptyValueNotWritten`, `ExchangeAddressWrittenAsSmtp`, `ExtraAuthorsNotMapped`,
 `GroupFlattened`, `HtmlFromRtf`, `InReplyToFirstOnly`, `InvalidMediaType`, `MessageClassNotCarried`, `NamedPropertyValueSetAside`,
 `NoInternetMapping`, `PartHeaderNotMapped`, `PartsTooDeep`, `RepeatedHeaderNotMapped`, `ReplyToUnresolved`, `RtfCarriedAsTextRtf`,
-`RtfRedundant`, `RtfUndecodable`, `SignatureNotVerifiable`, `StoreBookkeeping`, `SubjectPrefixMarkerRemoved`,
+`RtfRedundant`, `RtfUndecodable`, `SignatureNotVerifiable`, `SourceDamaged`, `SourceLimit`, `SourceTruncated`, `StoreBookkeeping`, `SubjectPrefixMarkerRemoved`,
 `SubjectWhitespaceTrimmed`, `TextFromRtf`, `ThreadIndexNotBase64`, `TransportHeaderLineSkipped`, `TransportHeaderOverridden`,
 `TransportHeadersNotUsed`, `TransportHeadersRewritten`, `ValueOutOfRange`; TNEF: `TnefCodePageDiffers`, `TnefMessageClassUsed`, `TnefNotUsed`, `TnefPartUnpacked`, `TnefTrailingCrLfIgnored`,
 `TnefPlainTextNotRendered`, `TnefPropertyIgnored`, `TnefPropertyWithoutName`, `TnefRecipientIgnored`, `TnefWriterLimit`; MSG: `MsgDuplicatePropertyDropped`, `MsgEmptyStringDropped`, `MsgNamedPropertyUnmapped`, `MsgPropertyAdjusted`, `MsgStorageDropped`,
 `MsgStorageEntryDropped`, `MsgStringsConverted`, `MsgValueResized`; PST: `PstDuplicatePropertyDropped`, `PstEmbeddingTooDeep`, `PstNamedPropertyLimit`,
 `PstNamedPropertyUnmapped`, `PstObjectStorageDropped`, `PstPropertyAdded` (bookkeeping: a property every PST item must have was added), `PstPropertyAdjusted` (bookkeeping: a value was rewritten in the form the PST needs), `PstTooManyChildren`, `PstUnsupportedType`.
+
+The `Attachment*` and `Source*` codes for a damaged source are described in [`fidelity.md`](fidelity.md#damaged-and-oversized-sources).
+A MAPI value is read on demand, so a converter looks for them after it has read the item. A MIME part whose content is kept outside
+the message (`X-Apple-Content-Length` with an empty body) makes no attachment in the Outlook item. `MsgWriter` and
+`TnefMessageWriter` called directly return no loss report: what the reader found is in the `Defects` of the message and its
+attachments.
 
 ## Limits
 

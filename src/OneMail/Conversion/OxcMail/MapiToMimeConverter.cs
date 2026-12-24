@@ -71,6 +71,7 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
         ArgumentNullException.ThrowIfNull(source);
         var report = new LossReport();
         MimeEntity root = new Exporter(_options, report, new EmbeddedExpansion(source)).Export(source, string.Empty, 0);
+        SourceLosses.Add(source, report);
         return new ConversionResult<MimeEntity>(root, report);
     }
 
@@ -325,7 +326,7 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
             }
 
             using var ms = new MemoryStream();
-            foreach (string warning in TnefMessageWriter.Write(copy, ms))
+            foreach (string warning in TnefMessageWriter.WriteFormat(copy, ms))
             {
                 report.Add("mapi", warning, LossKind.Dropped, "TnefWriterLimit", "The TNEF format cannot carry this property.", path);
             }
@@ -1260,12 +1261,19 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
             }
 
             ReadOnlySpan<byte> raw = p.GetBytes().Span;
-            while (raw.Length > 0 && raw[^1] == 0)
+            int cp = m.GetInt32(MapiPid.InternetCodepage) ?? 0;
+            if (p.Type == MapiType.Binary && cp is 1200 or 1201)
             {
-                raw = raw[..^1];
+                raw = MapiCodePages.TrimUtf16Terminator(raw);
+            }
+            else
+            {
+                while (raw.Length > 0 && raw[^1] == 0)
+                {
+                    raw = raw[..^1];
+                }
             }
 
-            int cp = m.GetInt32(MapiPid.InternetCodepage) ?? 0;
             // 8-bit text properties are read with the item's own code page rule, as the shared view reads them; binary HTML names its own.
             MailEncoding? enc = cp > 0 && p.Type == MapiType.Binary ? MailEncoding.ForCodePage(cp) : null;
             if (p.Type == MapiType.Binary && (cp is 1200 or 1201 || MapiCodePages.IsUnicodeTransformation(cp) && cp != 65001))

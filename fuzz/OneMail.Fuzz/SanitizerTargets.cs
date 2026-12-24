@@ -150,18 +150,37 @@ internal static class SanitizerTargets
                 continue;
             }
 
+            // OneMail's own parts stand beside the body, and the body, its style sheet and its box, is inside one omx-body.
+            int bodies = 0;
             for (Node c = wrapper.FirstChild; !c.IsNull; c = c.NextSibling)
             {
                 string? name = c.IsElement ? c.GetAttribute("class") : null;
-                if (!c.IsElement || (c.LocalName != "style" && name is not ("omx-header" or "omx-box" or "omx-attachments")))
+                if (!c.IsElement || (c.LocalName != "style" && name is not ("omx-header" or "omx-body" or "omx-attachments")) || (name == "omx-body" && ++bodies > 1))
                 {
                     throw new InvalidOperationException("unexpected child of the display wrapper");
                 }
 
-                if (name == "omx-box")
+                if (name == "omx-body")
                 {
-                    CheckBox(c);
+                    CheckBody(c);
                 }
+            }
+        }
+    }
+
+    private static void CheckBody(Node body)
+    {
+        int boxes = 0;
+        for (Node c = body.FirstChild; !c.IsNull; c = c.NextSibling)
+        {
+            if (!c.IsElement || (c.LocalName != "style" && (c.GetAttribute("class") != "omx-box" || ++boxes > 1)))
+            {
+                throw new InvalidOperationException("unexpected child of the display body");
+            }
+
+            if (c.LocalName != "style")
+            {
+                CheckBox(c);
             }
         }
     }

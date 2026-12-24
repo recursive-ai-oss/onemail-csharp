@@ -73,6 +73,10 @@ public sealed class MimeToMapiConverter : IItemConversion<MimeEntity, MapiMessag
         ArgumentNullException.ThrowIfNull(source);
         var report = new LossReport();
         MapiMessage m = new Importer(_options, report).Import(source, null, string.Empty, 0);
+        SourceLosses.Add(source, report);
+
+        // A winmail.dat inside the message may itself be cut short; the result carries what is left of its attachments.
+        SourceLosses.Add(m, report);
         return new ConversionResult<MapiMessage>(m, report);
     }
 
@@ -722,6 +726,12 @@ public sealed class MimeToMapiConverter : IItemConversion<MimeEntity, MapiMessag
 
         private void AddAttachment(List<MapiAttachment> list, MimeEntity e, MimePart? leaf, MapiMessage owner, string path, int depth, string? forceType = null)
         {
+            // Content kept outside the message: an empty attachment would pass for an empty file, so none is made and the report says so.
+            if (leaf is not null && MimeMailItem.IsStripped(leaf))
+            {
+                return;
+            }
+
             int index = list.Count;
             string where = path.Length == 0 ? $"attachment[{index}]" : $"{path}/attachment[{index}]";
             var a = new MapiAttachment(owner);

@@ -13,11 +13,11 @@ public static class PstCompaction
     /// <param name="destination">The new file; it must not exist.</param>
     /// <param name="options">Conversion options, or null for the defaults.</param>
     /// <param name="progress">Called after each item.</param>
-    /// <param name="cancellationToken">Cancels the rewrite; the partial destination is deleted.</param>
+    /// <param name="cancellationToken">Cancels the rewrite; the partial destination is deleted, as it is when the rewrite fails.</param>
     /// <returns>What was written and what did not carry over (the folders' own properties other than name and class are not carried).</returns>
     /// <exception cref="ArgumentException">The source is not a PST.</exception>
     /// <exception cref="IOException">The destination exists or cannot be written.</exception>
-    public static Task<StoreConversionReport> CompactAsync(string source, string destination, StoreConversionOptions? options = null, IProgress<StoreItemResult>? progress = null, CancellationToken cancellationToken = default)
+    public static async Task<StoreConversionReport> CompactAsync(string source, string destination, StoreConversionOptions? options = null, IProgress<StoreItemResult>? progress = null, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(source);
         ArgumentException.ThrowIfNullOrEmpty(destination);
@@ -27,6 +27,20 @@ public static class PstCompaction
         }
 
         probe!.Dispose();
-        return new StoreConverter(options).ConvertAsync(source, ConvertFormat.Pst, destination, progress, cancellationToken);
+        if (File.Exists(destination) || Directory.Exists(destination))
+        {
+            throw new IOException($"The destination exists: {destination}");
+        }
+
+        try
+        {
+            return await new StoreConverter(options).ConvertAsync(source, ConvertFormat.Pst, destination, progress, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Cancelled or failed: the converter finishes what it had written, and a compaction that holds only part of the store is not one.
+            File.Delete(destination);
+            throw;
+        }
     }
 }

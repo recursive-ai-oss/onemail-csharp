@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using RecursiveAI.OneMail.Conversion;
 using RecursiveAI.OneMail.Mapi;
 using RecursiveAI.OneMail.Text;
 
@@ -28,19 +29,41 @@ public static class TnefMessageWriter
     /// <param name="message">The message; properties are read through their sources, so lazy values are copied across.</param>
     /// <param name="output">Where the bytes go; not closed.</param>
     /// <param name="options">Writer choices, or null.</param>
-    /// <returns>A description of each property or attachment part that could not be carried; empty when nothing was lost.</returns>
+    /// <returns>
+    /// A description of each property or attachment part that could not be carried, and of what the source of the message did not give whole (a value of
+    /// a store item known to be cut is left out, never written short); empty when nothing was lost.
+    /// </returns>
     public static IReadOnlyList<string> Write(MapiMessage message, Stream output, TnefWriterOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(output);
-        var warnings = new List<string>();
-        WriteMessage(message, output, options ?? new TnefWriterOptions(), warnings, new EmbeddedExpansion(message), 0, "");
+        var cut = new List<string>();
+        List<string> warnings = WriteFormat(message, output, options, cut);
+        warnings.AddRange(cut);
+
+        // Asked after the values have been read, which is what finds the defects.
+        var lost = new LossReport();
+        SourceLosses.Add(message, lost);
+        warnings.AddRange(lost.Take(20).Select(static e => (e.Path.Length == 0 ? "message" : e.Path) + ": " + e.Name + ": " + e.Reason));
         return warnings;
+    }
+
+    // Returns only what the format cannot carry: conversions report what the source lacked themselves.
+    internal static List<string> WriteFormat(MapiMessage message, Stream output, TnefWriterOptions? options = null, List<string>? cut = null)
+    {
+        var warnings = new List<string>();
+        WriteMessage(message, output, options ?? new TnefWriterOptions(), new Notes(warnings, cut ?? []), new EmbeddedExpansion(message), 0, "");
+        return warnings;
+    }
+
+    private readonly record struct Notes(List<string> Format, List<string> Cut)
+    {
+        public void Add(string warning) => Format.Add(warning);
     }
 
     private readonly record struct WireProp(MapiTag Tag, MapiNamedProperty? Name, MapiProperty? Prop, byte[]? ObjectBytes);
 
-    private static void WriteMessage(MapiMessage m, Stream output, TnefWriterOptions o, List<string> warnings, EmbeddedExpansion expansion, int depth, string where)
+    private static void WriteMessage(MapiMessage m, Stream output, TnefWriterOptions o, Notes warnings, EmbeddedExpansion expansion, int depth, string where)
     {
         var w = new TnefWriter(output, o.LegacyKey);
         MailEncoding enc = m.String8Encoding;
@@ -87,7 +110,7 @@ public static class TnefMessageWriter
             var rows = new List<List<WireProp>>();
             for (int i = 0; i < m.Recipients.Count; i++)
             {
-                rows.Add(Collect(m.Recipients[i].Properties, warnings, where + "recipient " + i, skipObject: true, dropId: null));
+                rows.Add(Collect(m.Recipients[i], warnings, where + "recipient " + i, skipObject: true, dropId: null));
             }
 
             long size = 4;
@@ -106,7 +129,7 @@ public static class TnefMessageWriter
             w.EndAttribute();
         }
 
-        List<WireProp> props = Collect(m.Properties, warnings, where + "message", skipObject: true, dropId: null);
+        List<WireProp> props = Collect(m, warnings, where + "message", skipObject: true, dropId: null);
         w.BeginAttribute(1, TnefAttributeIds.MsgProps, ListSize(props));
         WriteList(w, props);
         w.EndAttribute();
@@ -117,7 +140,7 @@ public static class TnefMessageWriter
         }
     }
 
-    private static void WriteAttachment(TnefWriter w, MapiAttachment a, MailEncoding enc, TnefWriterOptions o, List<string> warnings, EmbeddedExpansion expansion, int depth, string where)
+    private static void WriteAttachment(TnefWriter w, MapiAttachment a, MailEncoding enc, TnefWriterOptions o, Notes warnings, EmbeddedExpansion expansion, int depth, string where)
     {
         int method = a.AttachMethodValue ?? 0;
         bool macBinary = a.Properties.Get(MapiPid.AttachEncoding, MapiType.Binary) is { } e && e.GetBytes().Span.SequenceEqual(new byte[] { 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x14, 0x03, 0x0B, 0x01 });
@@ -130,6 +153,12 @@ public static class TnefMessageWriter
         w.WriteAttribute(2, TnefAttributeIds.AttachRendData, rend);
 
         MapiProperty? data = a.Properties.Get(MapiPid.AttachDataBinary, MapiType.Binary);
+        if (data is not null && CarriedContent.IsCutValue(a, data))
+        {
+            warnings.Cut.Add(where + ": property " + data.Tag + " is not whole in the source and was left out");
+            data = null;
+        }
+
         bool dataAsAttribute = data is not null && method is 0 or 1;
         if (dataAsAttribute)
         {
@@ -142,7 +171,7 @@ public static class TnefMessageWriter
             w.WriteAttribute(2, TnefAttributeIds.AttachTitle, tb);
         }
 
-        List<WireProp> props = Collect(a.Properties, warnings, where, skipObject: false, dropId: dataAsAttribute ? MapiPid.AttachDataBinary : null, embeddedPresent: a.EmbeddedMessage is not null);
+        List<WireProp> props = Collect(a, warnings, where, skipObject: false, dropId: dataAsAttribute ? MapiPid.AttachDataBinary : null, embeddedPresent: a.EmbeddedMessage is not null);
         if (a.EmbeddedMessage is { } inner)
         {
             if (depth + 1 > o.MaxEmbeddingDepth)
@@ -252,15 +281,21 @@ public static class TnefMessageWriter
         _ => -1,
     };
 
-    private static List<WireProp> Collect(MapiPropertyBag bag, List<string> warnings, string where, bool skipObject, ushort? dropId, bool embeddedPresent = false)
+    private static List<WireProp> Collect(MapiObject owner, Notes warnings, string where, bool skipObject, ushort? dropId, bool embeddedPresent = false)
     {
-        var list = new List<WireProp>(bag.Count);
-        foreach (MapiProperty p in bag)
+        var list = new List<WireProp>(owner.Properties.Count);
+        foreach (MapiProperty p in owner.Properties)
         {
             ushort type = p.Tag.Type;
             bool multi = MapiTypes.IsMultiValued(type);
             ushort element = MapiTypes.ElementType(type);
             string label = where + ": property " + p.Tag;
+            if (CarriedContent.IsCutValue(owner, p))
+            {
+                warnings.Cut.Add(label + " is not whole in the source and was left out");
+                continue;
+            }
+
             if (dropId is ushort drop && p.Id == drop && element == Binary)
             {
                 continue;

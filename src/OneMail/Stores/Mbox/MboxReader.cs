@@ -54,7 +54,7 @@ public sealed class MboxReader : IDisposable
         _buf = ArrayPool<byte>.Shared.Rent(size);
         _bufLen = size;
         _maxEnvelope = Math.Clamp(_options.MaxEnvelopeLineBytes, 64, size / 2);
-        _maxHeader = Math.Clamp(_options.MaxHeaderBytes, 1024, size);
+        _maxHeader = Math.Max(0, _options.MaxHeaderBytes);
     }
 
     private readonly int _bufLen;

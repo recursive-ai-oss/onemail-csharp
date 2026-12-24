@@ -42,6 +42,7 @@ public sealed partial class ImapClient
             string items = StatusItemNames(options.Status);
             if (items.Length > 0 && HasCapability("LIST-STATUS"))
             {
+                RequireStatusCapabilities(options.Status);
                 returns.Add("STATUS (" + items + ")");
             }
 
@@ -98,6 +99,30 @@ public sealed partial class ImapClient
         return string.Join(' ', l);
     }
 
+    private void RequireStatusCapabilities(ImapStatusItems items)
+    {
+        if (items.HasFlag(ImapStatusItems.HighestModSeq))
+        {
+            RequireCondStore();
+        }
+
+        if (items.HasFlag(ImapStatusItems.Size))
+        {
+            RequireCapability("STATUS=SIZE", "IMAP4rev2"); // RFC 8438
+        }
+
+        // RFC 7889: announced as APPENDLIMIT or APPENDLIMIT=n.
+        if (items.HasFlag(ImapStatusItems.AppendLimit) && AppendLimit is null)
+        {
+            RequireCapability("APPENDLIMIT");
+        }
+
+        if (items.HasFlag(ImapStatusItems.Deleted))
+        {
+            RequireCapability("IMAP4rev2", "QUOTA=RES-MESSAGE"); // RFC 9208 §4.1.4
+        }
+    }
+
     /// <summary>Asks for counters of a mailbox without selecting it (<c>STATUS</c>).</summary>
     /// <param name="mailbox">The mailbox name.</param>
     /// <param name="items">The counters; default <see cref="ImapStatusItems.Standard"/>.</param>
@@ -112,6 +137,7 @@ public sealed partial class ImapClient
             throw new ArgumentException("No status items requested.", nameof(items));
         }
 
+        RequireStatusCapabilities(items);
         ImapStatusData? got = null;
         await RunAsync(ImapCommand.Create("STATUS").Mailbox(mailbox).Raw("(" + names + ")"), each: r =>
         {

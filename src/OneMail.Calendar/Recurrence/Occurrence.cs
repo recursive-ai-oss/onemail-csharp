@@ -240,6 +240,8 @@ internal sealed class RuleStream
     /// <summary>Set when the rule was cut off by the shared budget rather than ending by itself or by its own limit.</summary>
     internal bool Cut => _done && _engine.OutOfBudget;
 
+    internal void Learn(RuleStream other) => _engine.Learn(other._engine);
+
     internal void SeekNear(DateTime wall)
     {
         if (_rule.Count is null)

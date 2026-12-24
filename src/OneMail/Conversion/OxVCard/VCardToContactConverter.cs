@@ -165,7 +165,7 @@ public sealed class VCardToContactConverter : IItemConversion<Component, MapiMes
 
             Str(0x3A17, First("TITLE"));
             Str(0x3A46, First("ROLE"));
-            Str(0x1000, First("NOTE"));
+            Str(0x1000, First("NOTE") is { } notes ? TextLines.ToProperty(notes) : null);
             Str(0x3A43, First("X-MS-INTERESTS") ?? First("X-INTERESTS"));
             Str(0x3A48, First("X-MS-SPOUSE"));
             Str(0x3A4E, First("X-MS-MANAGER"));
@@ -330,7 +330,9 @@ public sealed class VCardToContactConverter : IItemConversion<Component, MapiMes
             ContactSlot? mailing = null;
             var overflow = new List<VCardAddress>();
             var placedBy = new Dictionary<VCardAddress, ContactSlot>(ReferenceEqualityComparer.Instance);
-            foreach (VCardAddress a in _v.Addresses)
+            // Read once: each read of the view makes new records, and the slot an address went to is remembered by record.
+            VCardAddress[] addresses = [.. _v.Addresses];
+            foreach (VCardAddress a in addresses)
             {
                 _used.Add(a.Property);
                 List<string> types = a.Types.Select(t => t.ToLowerInvariant()).ToList();
@@ -369,7 +371,7 @@ public sealed class VCardToContactConverter : IItemConversion<Component, MapiMes
                 }
             }
 
-            foreach (VCardAddress a in _v.Addresses)
+            foreach (VCardAddress a in addresses)
             {
                 if (mailing is null && placedBy.TryGetValue(a, out ContactSlot placed) && a.Types.Any(t => t.Equals("pref", StringComparison.OrdinalIgnoreCase)))
                 {

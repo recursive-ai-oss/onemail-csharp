@@ -407,6 +407,19 @@ public class MimeMailItem : IMailItem
         }
     }
 
+    // Apple Mail keeps a message's attachments beside it (.partial.emlx): the part stays, with no body, and this field gives the
+    // length of the content that was taken out.
+    internal static bool IsStripped(MimePart part)
+    {
+        if (!long.TryParse(part.Headers.GetFirst("X-Apple-Content-Length")?.Value.Trim(), out long removed) || removed <= 0)
+        {
+            return false;
+        }
+
+        using Stream content = part.OpenDecodedContent();
+        return content.ReadByte() < 0;
+    }
+
     private sealed class MimeAttachment(MimeEntity entity) : IMailAttachment, ICarriedAttachment
     {
         private long _size = -1;
@@ -443,19 +456,25 @@ public class MimeMailItem : IMailItem
             _ => new MemoryStream([], writable: false),
         };
 
+        // A message longer than the reader's size limit ends where the limit fell; the part that reaches it is not whole.
+        private bool IsAtCut()
+        {
+            MimeEntity root = entity;
+            while (root.Parent is { } up)
+            {
+                root = up;
+            }
+
+            return root.IsTruncated && entity.SourceStart + entity.SourceLength >= root.SourceStart + root.SourceLength;
+        }
+
         public Stream? TryOpen(out long length)
         {
             length = -1;
 
-            // Apple Mail keeps a message's attachments beside it (.partial.emlx): the part stays, with no body, and this field gives the
-            // length of the content that was taken out.
-            if (entity is MimePart part && long.TryParse(part.Headers.GetFirst("X-Apple-Content-Length")?.Value.Trim(), out long removed) && removed > 0)
+            if ((entity is MimePart part && IsStripped(part)) || IsAtCut())
             {
-                using Stream content = part.OpenDecodedContent();
-                if (content.ReadByte() < 0)
-                {
-                    return null;
-                }
+                return null;
             }
 
             return Open();

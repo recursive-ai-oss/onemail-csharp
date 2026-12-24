@@ -22,6 +22,17 @@ internal sealed class CarriedContent(long room)
     public void Take(long length) => _room -= length;
 
     /// <summary>
+    /// True for a value of a store item that is known not to be all there, which a writer leaves out: what is left of it would pass for the whole.
+    /// The last case is attachment data the heap held that could not be copied, and was kept empty.
+    /// </summary>
+    public static bool IsCutValue(MapiObject owner, MapiProperty p) => p.Source switch
+    {
+        PstLazyValue v => !v.Admit() || v.IsIncomplete || !v.Inspect().Complete,
+        null => owner is MapiAttachment a && p.Id == MapiPid.AttachDataBinary && p.Tag.Type == 0x102 && IsCut(a, p),
+        _ => false,
+    };
+
+    /// <summary>
     /// True when the file no longer holds the data whole, as far as that is known without reading it. A value that reads shorter than
     /// its length is for the caller to see.
     /// </summary>
@@ -35,9 +46,10 @@ internal sealed class CarriedContent(long room)
                 return msg.IsCut;
             case MsgMissingValue:
                 return true;
-            case PstLazyValue:
+            case PstLazyValue pst:
                 // MS-PST 2.3.3.2 gives an empty value no subnode (its HNID is zero), so a subnode value with nothing in it was lost.
-                return data.GetByteLength() == 0;
+                // Asking for the length is what finds missing blocks.
+                return data.GetByteLength() == 0 || pst.IsIncomplete;
             case null when data.GetByteLength() == 0:
                 // A PST value held in the node's heap is copied when the attachment is opened; one that could not be is kept empty.
                 return attachment.Defects.Any(d => d.Kind == MapiDefectKind.ValueUnreadable && d.Detail.Contains("property 0x37010102 ", StringComparison.Ordinal));

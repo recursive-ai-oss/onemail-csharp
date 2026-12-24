@@ -46,6 +46,9 @@ CLASS, PRIORITY, TRANSP and `X-MICROSOFT-CDO-BUSYSTATUS`, SEQUENCE, CREATED, LAS
 VALARM from the reminder, RRULE/EXDATE/RDATE, exceptions, VTIMEZONE from the item's definition. Everything else is in the report
 (`NoIcalMapping`, store bookkeeping as `Internal`).
 
+A sender who is not the organizer (a delegate) travels as `X-MS-OLK-SENDER` on meetings (MS-OXCICAL 2.1.3.1.1.20.61). Without it the import gives the
+organizer as the sender too. Line breaks of DESCRIPTION and NOTE are read into the body as CRLF, the form Outlook holds.
+
 ## iCalendar to item (`IcsToMapiConverter`)
 
 `Convert(IcsComponent)` converts the first component; `ConvertAll` gives one result per VEVENT series (overrides with the same UID become exception

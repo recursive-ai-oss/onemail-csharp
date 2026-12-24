@@ -59,7 +59,7 @@ public sealed record HtmlToTextOptions
     /// <summary>The input is cut after this many characters (<see cref="BodyIssueKind.InputTruncated"/>). Default 16,777,216.</summary>
     public int MaxInputChars { get; init; } = 16 * 1024 * 1024;
 
-    /// <summary>The output stops growing at this many characters (<see cref="BodyIssueKind.OutputTruncated"/>). Default 16,777,216.</summary>
+    /// <summary>The text is cut at this many characters (<see cref="BodyIssueKind.OutputTruncated"/>). Default 16,777,216.</summary>
     public int MaxOutputChars { get; init; } = 16 * 1024 * 1024;
 
     /// <summary>Quote and list levels beyond this add no more prefix (<see cref="BodyIssueKind.NestingTooDeep"/>). Default 32.</summary>
@@ -277,6 +277,21 @@ internal sealed class TextWriterState
         while (end > start && (_out[end - 1] is '\n' or ' ' or '\t'))
         {
             end--;
+        }
+
+        int max = Math.Max(0, _o.MaxOutputChars);
+        if (end - start > max)
+        {
+            end = start + max;
+            if (max > 0 && char.IsHighSurrogate(_out[end - 1]))
+            {
+                end--;
+            }
+
+            if (!_stop)
+            {
+                _issues.Add(new BodyIssue(BodyIssueKind.OutputTruncated));
+            }
         }
 
         return _out.ToString(start, end - start);

@@ -13,8 +13,8 @@ the resolution OneMail takes.
   `net/mail` + `mime/multipart`, through the drivers in [`tools/oracles`](../tools/oracles). The columns below are what
   those runs showed. Where the three agree, OneMail does the same.
 - Where they differ, the rule is: prefer the answer two of the three give; otherwise prefer the answer that loses no
-  bytes and follows the RFC text most closely. No mail client has been observed for any entry yet, so **every resolution
-  that is not "all three agree" is provisional**: it is a default, to be revisited when a client's behaviour is observed.
+  bytes and follows the RFC text most closely. A mail client has been observed only for the entries that say so (a few rows
+  name what Outlook 16 does), so **every other resolution that is not "all three agree" is provisional**: it is a default, to be revisited when a client's behaviour is observed.
   Provisional entries are marked *prov.*
 - "Defect" is the typed defect the parser raises; every repair and every guess carries the byte offset. Names are the
   intended catalogue names; `Ambiguous*` marks a choice between valid readings, the others mark a repair.
@@ -279,7 +279,7 @@ Ours against `recurring-ical-events` 3.8.2 on `icalendar` 7.3.0 (**rec**), `pyth
 |---|---|---|---|---|---|---|
 | R1 | `BYWEEKNO` with no `BYDAY`, `BYMONTHDAY` or `BYYEARDAY` | rec and du: every day of the week; Ical.Net: the weekday of DTSTART | The weekday of DTSTART (RFC 5545 §3.3.10: a finer part that is absent takes DTSTART's value). | none | 32 / 32 / 0 | prov. (RFC; Ical.Net agrees) |
 | R2 | A part the §3.3.10 table marks N/A for the frequency (`BYWEEKNO` with MONTHLY, `BYYEARDAY` with DAILY/WEEKLY/MONTHLY, `BYMONTHDAY` with WEEKLY, `BYSETPOS` alone, ordinal `BYDAY` where §3.3.10 forbids it) | the three disagree with each other and with us on some; 3 of the Python differences are one occurrence at the COUNT boundary of `WEEKLY;BYMONTHDAY;BYSETPOS;COUNT` | The part filters, never expands. | none | 102 / 102 / 449 | prov. (the table gives no result) |
-| R3 | DTSTART does not fit its own rule (§3.8.5.3: undefined) | rec and du include DTSTART; Ical.Net omits it | DTSTART is always the first instance and counts toward COUNT. | `AmbiguousUnsynchronizedStart` | 0 / 0 / 75 (rec and du give our list on all 94 such components, apart from those with an R1 or R2 part) | 2 of 3 |
+| R3 | DTSTART does not fit its own rule (§3.8.5.3: undefined) | rec and du include DTSTART; Ical.Net omits it | DTSTART is always the first instance; it does not count toward COUNT, which counts the instances of the rule. | `AmbiguousUnsynchronizedStart` | 0 / 0 / 75 (rec and du give our list on all 94 such components, apart from those with an R1 or R2 part) | 2 of 3 |
 | R4 | `UNTIL` of another value type than DTSTART (DATE vs date-time, UTC vs floating) | the oracles differ with each other | A UTC UNTIL is an instant for zoned and UTC series and a wall-clock value for floating ones; a DATE UNTIL covers its whole day. | `AmbiguousUntilType` | 2 / 1 / 1 | prov. (§3.3.10 requires equal types) |
 | R5 | Wall times in a clock change: the skipped hour and the repeated hour | rec and du: skipped shifted, repeated first; Ical.Net differs | Skipped: shifted by the offset before the gap (RFC 5545 §3.3.5), or dropped with `SkippedTimePolicy.Skip`. Repeated: the first. | `AmbiguousSkippedLocalTime`, `AmbiguousRepeatedLocalTime` | 0 / 0 / 57 (rec and du give our list on all 85 components that hit a clock change; ical on 26 of 83) | 2 of 3 |
 | R6 | `EXDATE` as a DATE on a date-time series | not in the corpus | The whole day is removed. | `AmbiguousExdateType` | 0 / 0 / 0 (unit test only) | prov. (clients treat a date as a day) |
@@ -392,7 +392,7 @@ chooses between readings of a valid tree. The tree always keeps every part (`doc
 ## MAPI and MSG
 
 Observed on the Apache Tika and POI MSG files (55) and our generated ones, against extract-msg 0.55.0 as a black-box oracle.
-No Outlook has been observed yet, so each resolution is provisional.
+Outlook has not been compared on these, so each resolution is provisional.
 
 | ID | Case | Other reader | Resolution | Defect | Basis |
 |---|---|---|---|---|---|
@@ -423,7 +423,7 @@ we write, `docs/pst-writing.md`, but none of these rows was decided by it). LT-e
 ## PST/OST recovery
 
 Resolutions of `docs/recovery.md`. Observed on the Tika `testPST` files, the CFReDS OST and generated stores, with `pffexport` 20180714 as a black-box
-comparison. No Outlook has been observed, so each is a provisional default.
+comparison. Outlook has not been compared on these resolutions, so each is a provisional default.
 
 | ID | Case | Other reader | Resolution | Defect | Basis |
 |---|---|---|---|---|---|
@@ -482,7 +482,7 @@ Entries without an observed Outlook-side result are provisional. Method: [rtf.md
 ## TNEF
 
 Observed on the public Apache POI and Tika TNEF files (6 distinct) and our generated ones, against tnefparse 1.4.0, tnef 1.4.18 and ytnef 2.1.2
-as black-box oracles. No Outlook has been observed, so each resolution is provisional unless it follows the specification's own text.
+as black-box oracles. Outlook has not been compared on these, so each resolution is provisional unless it follows the specification's own text.
 
 | ID | Case | Other reader | Resolution | Defect | Basis |
 |---|---|---|---|---|---|
@@ -497,7 +497,7 @@ as black-box oracles. No Outlook has been observed, so each resolution is provis
 
 ## MS-OXCMAIL conversion (MAPI to MIME and back)
 
-The rules are in [`conversion.md`](conversion.md). No Outlook has been observed yet; the two oracles are black-box MimeKit 4.18.2 and
+The rules are in [`conversion.md`](conversion.md). Outlook has not been compared on these conversions; the two oracles are black-box MimeKit 4.18.2 and
 Python 3.13 reading what we write, and the corpus is the Tika and POI MSG files and the Tika and CFReDS PST/OST files. Each
 resolution is provisional until Outlook can be run.
 
@@ -528,7 +528,7 @@ resolution is provisional until Outlook can be run.
 
 ## Outlook calendar items and MS-OXCICAL
 
-No Outlook has been observed yet: every row is a provisional default settled by the spec text and, for the expansion, by the oracles named in [`calendar-items.md`](calendar-items.md).
+Outlook has not been compared on these rows: every one is a provisional default settled by the spec text and, for the expansion, by the oracles named in [`calendar-items.md`](calendar-items.md).
 
 | ID | Case | What the spec says | Resolution | Defect or report entry | Basis |
 |---|---|---|---|---|---|

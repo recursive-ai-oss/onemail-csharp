@@ -224,7 +224,14 @@ internal static class MsgObjectReader
                             c.Report(target, MapiDefectKind.MultiValueTrailingBytes, mp, s.Size - (s.Size % elemFixed), $"{tag}: {s.Size} bytes is not a whole number of {elemFixed}-byte elements");
                         }
 
-                        prop = MapiProperty.CreateLazy(tag, new MsgFixedMultiValue(c, s, mp, elemFixed), name);
+                        int max = Math.Max(0, opt.MaxMultiValueCount);
+                        long held = (s.Size + elemFixed - 1) / elemFixed;
+                        if (held > max)
+                        {
+                            c.Report(target, MapiDefectKind.LimitReached, mp, (long)max * elemFixed, $"{tag} has {held} values; only the first {max} are read");
+                        }
+
+                        prop = MapiProperty.CreateLazy(tag, new MsgFixedMultiValue(c, s, mp, elemFixed, max), name);
                     }
                     else
                     {
@@ -348,6 +355,13 @@ internal static class MsgObjectReader
                 }
 
                 var otag = new MapiTag(orphanTag);
+                if (seen.Contains(orphanTag) && !otag.IsMultiValued && MapiTypes.FixedSize(MapiTypes.ElementType(otag.Type)) is >= 1 and <= 8)
+                {
+                    // MS-OXMSG 2.4.2.1: a fixed value is in its entry. A second value from a stream would win lookups over it.
+                    c.Report(target, MapiDefectKind.UnreferencedStream, Where(kidName), 0, $"property {otag} has its value in the property stream; this stream is not read");
+                    continue;
+                }
+
                 MapiNamedProperty? oname = otag.IsNamed ? map.Get(otag.Id) : null;
                 c.Report(target, MapiDefectKind.AmbiguousOrphanValueStream, Where(kidName), 0, $"stream for property {otag} has no entry in the property stream; it is read as a property");
                 target.Properties.Add(MapiProperty.CreateLazy(otag, new MsgStreamValue(c, kid, Where(kidName)), oname));

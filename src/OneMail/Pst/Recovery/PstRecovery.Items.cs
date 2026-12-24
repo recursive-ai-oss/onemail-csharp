@@ -13,7 +13,6 @@ public sealed partial class PstRecovery
     private const uint NidRootFolder = 0x122;
 
     private readonly Dictionary<uint, FolderFact> _unreachedFolders = [];
-    private readonly Dictionary<(ulong, bool), PstNodeWalker.Tree> _trees = [];
     private readonly Dictionary<string, string?> _classByPath = new(StringComparer.Ordinal);
 
     // The longest folder path kept, and the most folders one path names. Every folder keeps its own path, so long names down a deep tree
@@ -40,7 +39,7 @@ public sealed partial class PstRecovery
 
         long start = Marker();
         long tables = 0;
-        var walk = new PstWalkState();
+        var walk = new PstWalkState { LimitsBytes = true };
         foreach (PstFolder f in _store.EnumerateFolders(ct))
         {
             DropOversized(f, MapiPid.DisplayName, f.Nid);
@@ -260,7 +259,8 @@ public sealed partial class PstRecovery
 
         // Items may share blocks, and each lists where its blocks lie: the ranges listed over all items are bounded by what the file holds.
         long rangesLeft = (_file.Length / 16) + 65536;
-        var walk = new PstWalkState();
+        var shared = new PstNodeWalker.Shared(4 * rangesLeft);
+        var walk = new PstWalkState { LimitsBytes = true };
         foreach (uint nid in ids)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -269,7 +269,7 @@ public sealed partial class PstRecovery
                 yield break;
             }
 
-            PstRecoveredItem? item = Classify(nid, walk, ref rangesLeft);
+            PstRecoveredItem? item = Classify(nid, walk, shared, ref rangesLeft);
             if (item is not null)
             {
                 emitted++;
@@ -278,7 +278,7 @@ public sealed partial class PstRecovery
         }
     }
 
-    private PstRecoveredItem? Classify(uint nid, PstWalkState walk, ref long rangesLeft)
+    private PstRecoveredItem? Classify(uint nid, PstWalkState walk, PstNodeWalker.Shared shared, ref long rangesLeft)
     {
         NodeEntry entry = _entries[nid];
         bool forensic = _options.Forensic;
@@ -370,7 +370,9 @@ public sealed partial class PstRecovery
             return null;
         }
 
-        PstMessage? message = _store!.OpenMessage(new Nid(nid), null, "nid " + new Nid(nid), walk);
+        long losses = _file.Losses;
+        _store!.Context.Unreadable = [];
+        PstMessage? message = _store.OpenMessage(new Nid(nid), null, "nid " + new Nid(nid), walk);
         if (message?.MessageClass is null)
         {
             // A block that only looks like a property context is often a folder's or the store's, not a message: not worth a defect.
@@ -382,16 +384,27 @@ public sealed partial class PstRecovery
             return null;
         }
 
-        // Recipients and attachments load on demand; touching them here makes the message's own defects complete.
-        _ = message.Recipients;
-        _ = message.Attachments;
-        bool damaged = HasDamageDefects(message);
+        // Recipients, attachments, embedded messages and large values load on demand. All are asked for here, so that what a limit cuts or
+        // cannot be found is known before the item is tagged.
+        bool damaged = false;
+        bool limited = false;
+        Inspect(message, ref damaged, ref limited);
+        damaged |= _file.Losses != losses;
 
-        var walker = new PstNodeWalker(_file, _options.MaxBlocksPerItem, shared: _trees);
+        var walker = new PstNodeWalker(_file, _options.MaxBlocksPerItem, shared: shared);
         walker.Walk(entry);
-        if (walker.Truncated)
+        if (walker.Truncated || limited)
         {
             kinds.Add(PstRecoveryDefectKind.LimitReached);
+        }
+
+        if (limited)
+        {
+            _defects.Add(new PstRecoveryDefect(PstRecoveryDefectKind.LimitReached, BlockOffset(entry.Data), $"a limit left out or cut part of node {new Nid(nid)} (see the message's defects)"));
+        }
+
+        if (walker.Truncated)
+        {
             _defects.Add(new PstRecoveryDefect(PstRecoveryDefectKind.LimitReached, BlockOffset(entry.Data), $"node {new Nid(nid)} uses more than {_options.MaxBlocksPerItem} blocks; the byte ranges of the rest are not listed"));
         }
 
@@ -404,22 +417,26 @@ public sealed partial class PstRecovery
             }
         }
 
-        if (walker.Missing.Count + walker.Damaged.Count > 0)
+        if (walker.HasMissing || walker.HasDamaged)
         {
-            kinds.Add(walker.Damaged.Count > 0 ? PstRecoveryDefectKind.BlockDamaged : PstRecoveryDefectKind.BlockMissing);
+            kinds.Add(walker.HasDamaged ? PstRecoveryDefectKind.BlockDamaged : PstRecoveryDefectKind.BlockMissing);
             if (status != RecoveryStatus.FreeSpace)
             {
                 status = RecoveryStatus.Partial;
-                reason += "; " + (walker.Missing.Count + walker.Damaged.Count) + " block(s) it needs are missing or damaged";
+                reason += "; " + Math.Max(1, walker.Missing.Count + walker.Damaged.Count) + " block(s) it needs are missing or damaged";
             }
         }
-        else if (damaged)
+        else if (damaged || limited || walker.Truncated)
         {
-            kinds.Add(PstRecoveryDefectKind.MessageDamaged);
+            if (damaged)
+            {
+                kinds.Add(PstRecoveryDefectKind.MessageDamaged);
+            }
+
             if (status is RecoveryStatus.Live)
             {
                 status = RecoveryStatus.Partial;
-                reason += "; the messaging layer repaired or skipped part of it";
+                reason += damaged ? "; the messaging layer repaired or skipped part of it" : "; a limit left part of it unread";
             }
         }
 
@@ -437,10 +454,15 @@ public sealed partial class PstRecovery
         lost = [.. RecoveryProvenance.Merge(clipped)];
         IReadOnlyList<ByteRange> ranges = RecoveryProvenance.Merge(walker.Ranges);
         long most = Math.Max(16, rangesLeft);
-        if (ranges.Count + (long)lost.Count > most)
+        bool shortened = ranges.Count + (long)lost.Count > most;
+        if (shortened)
         {
             ranges = [.. ranges.Take((int)most)];
             lost = [.. lost.Take((int)(most - ranges.Count))];
+        }
+
+        if (shortened || walker.Unlisted)
+        {
             kinds.Add(PstRecoveryDefectKind.LimitReached);
             _defects.Add(new PstRecoveryDefect(PstRecoveryDefectKind.LimitReached, BlockOffset(entry.Data), $"not every byte range of node {new Nid(nid)} is listed: together the items name more ranges than the file holds blocks, which only items sharing blocks do"));
         }
@@ -469,42 +491,69 @@ public sealed partial class PstRecovery
 
     private long BlockOffset(Bid bid) => _file.Blocks.TryGet(bid, out BlockEntry e) ? (long)e.Block.Ib : 0;
 
-    private static bool HasDamageDefects(PstMessage m)
+    // Loads everything the message holds and says whether something is missing (damaged) or was left out by a limit (limited).
+    private void Inspect(MapiMessage m, ref bool damaged, ref bool limited)
     {
-        if (Damaging(m.Defects))
-        {
-            return true;
-        }
-
+        InspectValues(m, ref damaged, ref limited);
         foreach (MapiRecipient r in m.Recipients)
         {
-            if (Damaging(r.Defects))
-            {
-                return true;
-            }
+            InspectValues(r, ref damaged, ref limited);
+            Note(r.Defects, ref damaged, ref limited);
         }
 
         foreach (MapiAttachment a in m.Attachments)
         {
-            if (Damaging(a.Defects))
+            InspectValues(a, ref damaged, ref limited);
+            if (a.EmbeddedMessage is { } embedded)
             {
-                return true;
+                Inspect(embedded, ref damaged, ref limited);
             }
+
+            Note(a.Defects, ref damaged, ref limited);
         }
 
-        return false;
+        Note(m.Defects, ref damaged, ref limited);
     }
 
-    private static bool Damaging(IReadOnlyList<MapiDefect> defects)
+    private void InspectValues(MapiObject o, ref bool damaged, ref bool limited)
+    {
+        foreach (MapiProperty p in o.Properties)
+        {
+            // A name from the store's damaged name map is gone from every item that uses it.
+            damaged |= _namesDamaged && p.Tag.Id >= 0x8000 && p.Name is null;
+
+            if (p.Source is not PstLazyValue lazy)
+            {
+                continue;
+            }
+
+            // Admit reports what a message may not load; a value longer than MaxValueBytes reads as empty when asked for. Nothing is read here: a
+            // block that fails when read is found by the walk of the node's blocks.
+            if (!lazy.Admit())
+            {
+                limited = true;
+                continue;
+            }
+
+            (bool complete, long length) = lazy.Inspect();
+            limited |= length > _store!.Context.Ltp.MaxValueBytes;
+            damaged |= !complete;
+        }
+    }
+
+    private static void Note(IReadOnlyList<MapiDefect> defects, ref bool damaged, ref bool limited)
     {
         foreach (MapiDefect d in defects)
         {
-            if (d.Kind is MapiDefectKind.NodeMissing or MapiDefectKind.ContextUnreadable or MapiDefectKind.ValueUnreadable or MapiDefectKind.LowerLayerDefect)
+            if (d.Kind == MapiDefectKind.LimitReached)
             {
-                return true;
+                limited = true;
+            }
+            else if (Conversion.SourceLosses.IsLoss(d) || d.Kind is MapiDefectKind.NodeMissing or MapiDefectKind.ContextUnreadable or MapiDefectKind.ValueUnreadable or MapiDefectKind.LowerLayerDefect
+                or MapiDefectKind.EmbeddedObjectMissing or MapiDefectKind.EmbeddingTooDeep)
+            {
+                damaged = true;
             }
         }
-
-        return false;
     }
 }

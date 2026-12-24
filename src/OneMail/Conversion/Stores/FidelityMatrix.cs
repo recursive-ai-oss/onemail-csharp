@@ -63,7 +63,7 @@ public static class FidelityMatrix
 
     private static readonly string[] OutlookToIcs =
     [
-        "AttachmentNotCarried", "DerivedProperty", "ForwardNotificationHasNoMethod", "MessageClassNotCarried", "NoIcalMapping", "OrganizerWithoutSmtpAddress",
+        "AttachmentNotCarried", "DerivedProperty", "ForwardNotificationHasNoMethod", "MessageClassNotCarried", "NoIcalMapping", "OrganizerWithoutSmtpAddress", "SenderNotCarried", "LineBreaksNormalized", "TrailingLineBreaksNotCarried",
         "RecurrenceNotCarried", "RtfBodyNotCarried", "StoreBookkeeping", "TaskStatusWeakened", "UidSynthesized",
         .. Enum.GetNames<Calendaring.CalendaringDefectKind>(),
     ];
@@ -71,7 +71,7 @@ public static class FidelityMatrix
     private static readonly string[] OutlookToVCard =
     [
         "DefaultValueNotWritten", "DerivedValue", "EmailSlotChanged", "EmptyValueNotWritten", "ExchangeAddressNotExported", "MemberNotCarried", "NotAContact",
-        "PhoneSlotChanged", "StoreBookkeeping", "AttachmentNotCarried", "UnsupportedPhotoType",
+        "PhoneSlotChanged", "StoreBookkeeping", "AttachmentNotCarried", "UnsupportedPhotoType", "PhotoNotIncluded", "PhotoNotReadable", "LineBreaksNormalized",
     ];
 
     private static readonly string[] OlmToCalendar =
@@ -102,7 +102,7 @@ public static class FidelityMatrix
     ];
 
     /// <summary>Every cell.</summary>
-    public static IReadOnlyList<FidelityCell> Cells { get; } = Build();
+    public static IReadOnlyList<FidelityCell> Cells { get; } = [.. Build().Select(AddSourceCodes)];
 
     /// <summary>Finds the cell for a source family and a target.</summary>
     /// <param name="source">A source id from <see cref="Sources"/>.</param>
@@ -111,6 +111,20 @@ public static class FidelityMatrix
     /// <exception cref="KeyNotFoundException">There is no such cell.</exception>
     public static FidelityCell Get(string source, ConvertFormat target) =>
         Cells.First(c => c.Source == source && c.Target == target);
+
+    // A source that is damaged, or longer than a reader's limit, is said in any conversion that writes its item.
+    private static FidelityCell AddSourceCodes(FidelityCell cell)
+    {
+        string[] codes = cell.Source switch
+        {
+            _ when cell.SkipReason.Length > 0 => [],
+            "mime" => ["AttachmentIncomplete", "AttachmentWithoutData", "SourceDamaged", "SourceLimit", "SourceTruncated"],
+            "outlook-mail" or "outlook-calendar" or "outlook-contact" => ["AttachmentIncomplete", "SourceDamaged", "SourceLimit"],
+            "olm-mail" => ["AttachmentIncomplete"],
+            _ => [],
+        };
+        return codes.Length == 0 ? cell : cell with { Codes = [.. cell.Codes, .. codes.Except(cell.Codes)] };
+    }
 
     private static List<FidelityCell> Build()
     {
@@ -132,7 +146,7 @@ public static class FidelityMatrix
             l.Add(new FidelityCell("mime", t, Fidelity.Exact, Fidelity.None, flags, folders, codes, string.Empty, note));
         }
 
-        l.Add(new FidelityCell("mime", ConvertFormat.Tnef, Fidelity.Approximated, Fidelity.None, Fidelity.None, Fidelity.Lost, [.. MimeToOutlook, "TnefWriterLimit"], string.Empty,
+        l.Add(new FidelityCell("mime", ConvertFormat.Tnef, Fidelity.Approximated, Fidelity.None, Fidelity.Lost, Fidelity.Lost, [.. MimeToOutlook, "TnefWriterLimit", "FlagsNotCarried", "KeywordsNotCarried"], string.Empty,
             "The message is converted to an Outlook item (MS-OXCMAIL) and written as TNEF."));
         foreach (ConvertFormat t in new[] { ConvertFormat.Ics, ConvertFormat.JCal, ConvertFormat.XCal })
         {

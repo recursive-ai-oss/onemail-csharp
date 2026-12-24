@@ -16,6 +16,9 @@ public sealed class ImapSearch
     /// <summary>Whether a string argument is not ASCII, so the command needs a <c>CHARSET UTF-8</c> (or <c>UTF8=ACCEPT</c>) to carry it.</summary>
     public bool HasNonAscii { get; private set; }
 
+    // MODSEQ is a search key of CONDSTORE (RFC 7162 §3.1.5).
+    internal bool NeedsCondStore { get; private set; }
+
     private int TermCount => _terms.Count;
 
     private static ImapSearch Key(string key)
@@ -32,6 +35,18 @@ public sealed class ImapSearch
         s._terms.Add(c => c.Atom(key).Astring(value));
         s.HasNonAscii = value.Any(ch => ch >= 0x80);
         return s;
+    }
+
+    // RFC 9051 §9: flag-keyword is an atom, so it has no quoted or literal form.
+    private static ImapSearch KeyFlag(string key, string keyword)
+    {
+        ArgumentNullException.ThrowIfNull(keyword);
+        if (keyword.Length == 0 || keyword.Any(c => c <= ' ' || c >= 0x7F || c is '(' or ')' or '{' or '%' or '*' or '"' or '\\' or ']'))
+        {
+            throw new ArgumentException("A flag keyword is an IMAP atom.", nameof(keyword));
+        }
+
+        return KeyText(key, keyword);
     }
 
     private static ImapSearch KeyDate(string key, DateTimeOffset date)
@@ -69,12 +84,14 @@ public sealed class ImapSearch
     /// <summary>Messages carrying a keyword.</summary>
     /// <param name="keyword">The keyword atom.</param>
     /// <returns>The criterion.</returns>
-    public static ImapSearch Keyword(string keyword) => KeyText("KEYWORD", keyword);
+    /// <exception cref="ArgumentException">The keyword is not an atom (RFC 9051 §9).</exception>
+    public static ImapSearch Keyword(string keyword) => KeyFlag("KEYWORD", keyword);
 
     /// <summary>Messages not carrying a keyword.</summary>
     /// <param name="keyword">The keyword atom.</param>
     /// <returns>The criterion.</returns>
-    public static ImapSearch Unkeyword(string keyword) => KeyText("UNKEYWORD", keyword);
+    /// <exception cref="ArgumentException">The keyword is not an atom (RFC 9051 §9).</exception>
+    public static ImapSearch Unkeyword(string keyword) => KeyFlag("UNKEYWORD", keyword);
 
     /// <summary>Header <c>From</c> contains the text (case-insensitive substring).</summary>
     /// <param name="text">The text.</param>
@@ -173,7 +190,7 @@ public sealed class ImapSearch
     /// <summary>Messages changed since a mod-sequence (CONDSTORE, RFC 7162).</summary>
     /// <param name="modSeq">The mod-sequence.</param>
     /// <returns>The criterion.</returns>
-    public static ImapSearch ModSeq(long modSeq) { var s = new ImapSearch(); s._terms.Add(c => c.Atom("MODSEQ").Number(modSeq)); return s; }
+    public static ImapSearch ModSeq(long modSeq) { var s = new ImapSearch { NeedsCondStore = true }; s._terms.Add(c => c.Atom("MODSEQ").Number(modSeq)); return s; }
 
     /// <summary>Both this and <paramref name="other"/> must match.</summary>
     /// <param name="other">The other criterion.</param>
@@ -181,7 +198,7 @@ public sealed class ImapSearch
     public ImapSearch And(ImapSearch other)
     {
         ArgumentNullException.ThrowIfNull(other);
-        var s = new ImapSearch { HasNonAscii = HasNonAscii || other.HasNonAscii };
+        var s = new ImapSearch { HasNonAscii = HasNonAscii || other.HasNonAscii, NeedsCondStore = NeedsCondStore || other.NeedsCondStore };
         s._terms.AddRange(_terms);
         s._terms.AddRange(other._terms);
         return s;
@@ -193,7 +210,7 @@ public sealed class ImapSearch
     public ImapSearch Or(ImapSearch other)
     {
         ArgumentNullException.ThrowIfNull(other);
-        var s = new ImapSearch { HasNonAscii = HasNonAscii || other.HasNonAscii };
+        var s = new ImapSearch { HasNonAscii = HasNonAscii || other.HasNonAscii, NeedsCondStore = NeedsCondStore || other.NeedsCondStore };
         s._terms.Add(c =>
         {
             c.Atom("OR");
@@ -207,7 +224,7 @@ public sealed class ImapSearch
     /// <returns>The negated criterion.</returns>
     public ImapSearch Not()
     {
-        var s = new ImapSearch { HasNonAscii = HasNonAscii };
+        var s = new ImapSearch { HasNonAscii = HasNonAscii, NeedsCondStore = NeedsCondStore };
         s._terms.Add(c =>
         {
             c.Atom("NOT");

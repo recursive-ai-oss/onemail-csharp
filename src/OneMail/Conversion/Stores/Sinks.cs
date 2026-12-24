@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using RecursiveAI.OneMail.Sources;
 using RecursiveAI.OneMail.Stores;
@@ -19,6 +20,9 @@ public sealed class StoreEntry
 
     /// <summary>The source folder, <c>/</c> separated; empty for the top.</summary>
     public string Folder { get; init; } = string.Empty;
+
+    // For an item of a PST: its folder as seen from the store's top folder, which a PST writer has one of already. Null for other sources.
+    internal string? StoreFolder { get; init; }
 
     /// <summary>The item as a MAPI message, for a sink that writes properties (a PST); null for every other target. <see cref="Content"/> is empty then.</summary>
     public Mapi.MapiMessage? Message { get; init; }
@@ -89,8 +93,8 @@ public static class StoreSinks
             ConvertFormat.Maildir => new MaildirSink(destination, options),
             ConvertFormat.AppleMail => new AppleMailSink(destination, options),
             ConvertFormat.Eml => new EmlSink(destination),
-            // An MSG file keeps an Outlook item's flags in its properties, so only items that came from somewhere else lose them.
-            ConvertFormat.Msg => new DirectorySink(destination, requireEmpty: true, e => e.Item is not MapiMailItem),
+            // MSG and TNEF keep an Outlook item's flags in its properties, so only items that came from somewhere else lose them.
+            ConvertFormat.Msg or ConvertFormat.Tnef => new DirectorySink(destination, requireEmpty: true, e => e.Item is not MapiMailItem),
             ConvertFormat.Pst => options.AddToExistingPst ? new PstAppendSink(destination) : new PstSink(destination),
             _ => new DirectorySink(destination, requireEmpty: true),
         };
@@ -100,6 +104,12 @@ public static class StoreSinks
 internal static class StorePaths
 {
     private const int MaxSegment = 100;
+
+    // A file name holds 255 bytes on most file systems; this leaves room for an extension such as ".mbox".
+    private const int MaxSegmentBytes = 240;
+
+    // What the folders under a destination may add to a path: macOS allows 1,024 bytes in all, Linux 4,096.
+    private static readonly int MaxFolderBytes = OperatingSystem.IsMacOS() || OperatingSystem.IsIOS() ? 768 : 3072;
 
     /// <summary>A name that is safe on every file system; the second value says whether it differs from the input.</summary>
     public static (string Name, bool Changed) Segment(string name)
@@ -115,13 +125,45 @@ internal static class StorePaths
             sb.Append(c < 0x20 || "<>:\"/\\|?*".Contains(c, StringComparison.Ordinal) ? '_' : c);
         }
 
-        string s = sb.ToString().TrimEnd('.', ' ');
+        string s = Fit(sb.ToString(), MaxSegmentBytes).TrimEnd('.', ' ');
         if (s.Length == 0 || s is "." or "..")
         {
             s = "_";
         }
 
         return (s, s != name);
+    }
+
+    /// <summary>The longest start of <paramref name="name"/> that is at most <paramref name="bytes"/> bytes of UTF-8.</summary>
+    public static string Fit(string name, int bytes)
+    {
+        if (Encoding.UTF8.GetByteCount(name) <= bytes)
+        {
+            return name;
+        }
+
+        int length = 0;
+        foreach (Rune r in name.EnumerateRunes())
+        {
+            if ((bytes -= r.Utf8SequenceLength) < 0)
+            {
+                break;
+            }
+
+            length += r.Utf16SequenceLength;
+        }
+
+        return name[..length];
+    }
+
+    // A short name that stands for what does not fit, the same for the same input and different for different ones.
+    private static string Stand(string rest) => "_" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rest)), 0, 8);
+
+    /// <summary>A Maildir++ folder name is one directory name: the levels joined by dots, shortened when that is longer than a file system takes.</summary>
+    public static (string Name, bool Changed) JoinMaildir(List<string> segments)
+    {
+        string joined = string.Join('.', segments);
+        return Encoding.UTF8.GetByteCount(joined) <= MaxSegmentBytes ? (joined, false) : (Fit(joined, MaxSegmentBytes - 17) + Stand(joined), true);
     }
 
     public static List<string> Segments(string folder, out bool changed)
@@ -133,9 +175,22 @@ internal static class StorePaths
             return list;
         }
 
-        foreach (string part in folder.Split('/'))
+        string[] parts = folder.Split('/');
+        int bytes = 0;
+        for (int i = 0; i < parts.Length; i++)
         {
-            (string n, bool c) = Segment(part);
+            (string n, bool c) = Segment(parts[i]);
+
+            // Room for the separator and the ".mbox" that some layouts add to every level.
+            bytes += Encoding.UTF8.GetByteCount(n) + 6;
+            if (bytes > MaxFolderBytes)
+            {
+                // The levels that do not fit become one folder.
+                changed = true;
+                list.Add(Stand(string.Join('/', parts, i, parts.Length - i)));
+                break;
+            }
+
             changed |= c;
             list.Add(n);
         }
@@ -515,12 +570,12 @@ internal sealed class MaildirSink : MailSinkBase
             }
         }
 
-        if (changed)
+        (string folder, bool shortened) = StorePaths.JoinMaildir(segs);
+        if (changed || shortened)
         {
-            entry.Report.Add("store", entry.Folder, LossKind.Approximated, "FolderNameChanged", "A character a Maildir++ folder name cannot hold was replaced.");
+            entry.Report.Add("store", entry.Folder, LossKind.Approximated, "FolderNameChanged", "A character a Maildir++ folder name cannot hold was replaced, or a name too long for it was shortened.");
         }
 
-        string folder = string.Join('.', segs);
         if (_made.Add(folder))
         {
             _store.CreateFolder(folder);
@@ -533,9 +588,9 @@ internal sealed class MaildirSink : MailSinkBase
         }
         catch (InvalidOperationException)
         {
-            // More than 26 distinct keywords in one folder: the flags go in, the keywords do not.
-            delivered = _store.DeliverPath(entry.Content, folder, entry.Marks & ~MessageMarks.Recent);
-            entry.Report.Add("store", "keywords", LossKind.Dropped, "KeywordsNotCarried", "A Maildir folder holds at most 26 distinct keywords.");
+            // A folder has 26 keyword letters: the flags and the keywords that still have one go in.
+            delivered = _store.DeliverPath(entry.Content, folder, entry.Marks & ~MessageMarks.Recent, _store.KeywordsThatFit(folder, StorePaths.SafeKeywords(entry)));
+            entry.Report.Add("store", "keywords", LossKind.Dropped, "KeywordsNotCarried", "A Maildir folder holds at most 26 distinct keywords; those past that are not written.");
         }
 
         StorePaths.SetTime(Path.Combine(_root, delivered.Replace('/', Path.DirectorySeparatorChar)), entry.Received);

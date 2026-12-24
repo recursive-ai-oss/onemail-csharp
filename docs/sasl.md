@@ -1,6 +1,6 @@
 # SASL (`RecursiveAI.OneMail.Client.Sasl`)
 
-One mechanism object per authentication attempt; the same objects serve SMTP (RFC 4954), IMAP (RFC 3501 `AUTHENTICATE`, with SASL-IR, RFC 4959) and POP3 (RFC 5034). The protocol layer carries the bytes (base64 on the wire, `=` for an empty initial response, `*` to cancel); a mechanism only turns challenges into responses (`GetInitialResponse`, `Respond`, `Reset`). `RequiresEncryption` and `IsLegacy` tell the selection what to avoid.
+One mechanism object per authentication attempt; the same objects serve SMTP (RFC 4954), IMAP (RFC 3501 `AUTHENTICATE`, with SASL-IR, RFC 4959) and POP3 (RFC 5034). The protocol layer carries the bytes (base64 on the wire, `=` for an empty initial response, `*` to cancel); a mechanism only turns challenges into responses (`GetInitialResponse`, `Respond`, `Reset`). `RequiresEncryption` and `IsLegacy` tell the selection what to avoid. An initial response that would take the `AUTH` line, CRLF included, past 512 octets on SMTP (RFC 4954 §4) or 255 on POP3 (RFC 5034 §4) is not sent on it: the command goes alone and the response answers the server's empty challenge.
 
 | Mechanism | Class | Notes |
 |---|---|---|
@@ -13,13 +13,25 @@ One mechanism object per authentication attempt; the same objects serve SMTP (RF
 | NTLM (MS-NLMP) | `SaslNtlm` | NTLMv2 only (never LM or NTLMv1); our own `Md4` for the password hash; no signing or sealing negotiated; legacy; needs an encrypted connection |
 | GSSAPI (RFC 4752), GSS-SPNEGO | `SaslNegotiate` | through `System.Net.Security.NegotiateAuthentication`; no security layer (TLS protects the session); needs the platform's Kerberos stack |
 
+## When a success reply counts
+
+A success reply counts only once the client has sent what identifies it and checked what the mechanism has it check:
+
+- **SCRAM** (RFC 5802 §3, §5): the server sends its signature as a challenge and the client checks it.
+- **GSSAPI** (RFC 4752 §3.1): after the security context is established, the server sends the security layers it offers, and the client answers with its choice (none) and the authorization identity. This holds whether or not an identity was asked for, and whether the context took one round or two. A further challenge after the answer is refused.
+- **GSS-SPNEGO** (RFC 4178): the security context is complete. The server's last token must arrive as a challenge, because SMTP, IMAP and POP3 carry nothing with success (RFC 4422 §3.6, RFC 4954 §4, RFC 5034 §4). One exception: with NTLM the client speaks last, and success is also taken straight after its AUTHENTICATE_MESSAGE (Microsoft's example, MS-SSEAN §4.1, shows that order). NTLM proves nothing about the server either way.
+- **NTLM**: the AUTHENTICATE_MESSAGE has been sent. **LOGIN**: the password has been sent.
+- **Every mechanism**: at least one response has gone to the server. This covers PLAIN, CRAM-MD5, XOAUTH2 and OAUTHBEARER, which are otherwise complete with that one response and check nothing from the server: a success reply to an `AUTH` command that carried no initial response is refused.
+
+If SMTP, IMAP or POP3 report success earlier, the sign-in fails. So does a message the mechanism refuses: a SCRAM proof that is wrong or missing, a server error in its place, a nonce that does not extend the client's, an iteration count outside 1 to 1,048,576. Either way the caller gets `SaslException` (`SmtpAuthenticationException` from `SmtpClient`) and the connection is closed, because the server may already treat the session as signed in. A failure reply at any point is reported as usual. A SCRAM mechanism draws a new client nonce for every exchange (RFC 5802 §5.1), unless one was fixed for test vectors.
+
 ## Weak primitives
 
 CRAM-MD5 and NTLMv2 are defined on HMAC-MD5, and SCRAM-SHA-1 on HMAC-SHA-1. The analyzer rules against MD5 and SHA-1 (CA5350, CA5351) are suppressed in one place, the internal `ProtocolHashes` class, and nowhere else; no other code in the library uses MD5 or SHA-1. Mechanism selection never prefers these over a stronger mechanism the server offers.
 
 ## Channel binding
 
-`-PLUS` mechanisms bind the login to the TLS session. The binding is `tls-server-end-point` (RFC 5929 §4): the hash of the server certificate, using the hash of the certificate's signature algorithm with MD5 and SHA-1 replaced by SHA-256 (`SaslChannelBinding.From(connection)`). `tls-exporter` (RFC 9266), which servers should prefer for TLS 1.3, needs the exporter secret, which `SslStream` does not expose, so it is not offered; `tls-unique` is not used (TLS 1.2 only). When the connection has a binding but the server did not offer the `-PLUS` form, the plain SCRAM mechanism announces `y` (RFC 5802 §6) so a server that supports binding can detect that the offer was stripped.
+`-PLUS` mechanisms bind the login to the TLS session. The binding is `tls-server-end-point` (RFC 5929 §4): the hash of the server certificate, using the hash of the certificate's signature algorithm with MD5 and SHA-1 replaced by SHA-256; an RSASSA-PSS certificate names its hash in the signature parameters (`SaslChannelBinding.From(connection)`). `tls-exporter` (RFC 9266), which servers should prefer for TLS 1.3, needs the exporter secret, which `SslStream` does not expose, so it is not offered; `tls-unique` is not used (TLS 1.2 only). When the connection has a binding but the server did not offer the `-PLUS` form, the plain SCRAM mechanism announces `y` (RFC 5802 §6) so a server that supports binding can detect that the offer was stripped.
 
 ## Selection
 

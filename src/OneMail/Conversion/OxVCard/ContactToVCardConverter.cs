@@ -27,7 +27,8 @@ public sealed class ContactToVCardOptions
 /// <para>Text is escaped as vCard 3.0 and 4.0 require; a CR LF in a value becomes <c>\n</c>. Comma and semicolon inside a name or address part are escaped, so
 /// they survive; <see cref="VCardToContactConverter"/> reads them back. Never throws for odd content. Dates before 1601 or after 9999 do not occur in the item's FILETIME values and are not written.</para>
 /// <para>Codes in the report: <c>NoVCardMapping</c>, <c>StoreBookkeeping</c>, <c>DerivedValue</c>, <c>NotInThisVersion</c>, <c>AdditionalValuesNotCarried</c>,
-/// <c>ExchangeAddressNotExported</c>, <c>EmptyValueNotWritten</c>, <c>PhoneSlotChanged</c>, <c>EmailSlotChanged</c>, <c>DefaultValueNotWritten</c>, <c>UnsupportedPhotoType</c>, <c>AttachmentNotCarried</c>, <c>MemberNotCarried</c>.</para>
+/// <c>ExchangeAddressNotExported</c>, <c>EmptyValueNotWritten</c>, <c>PhoneSlotChanged</c>, <c>EmailSlotChanged</c>, <c>DefaultValueNotWritten</c>, <c>UnsupportedPhotoType</c>, <c>AttachmentNotCarried</c>, <c>MemberNotCarried</c>,
+/// <c>PhotoNotIncluded</c>, <c>PhotoNotReadable</c>, <c>LineBreaksNormalized</c>.</para>
 /// </remarks>
 public sealed class ContactToVCardConverter : IItemConversion<MapiMessage, Component>
 {
@@ -43,6 +44,7 @@ public sealed class ContactToVCardConverter : IItemConversion<MapiMessage, Compo
         ArgumentNullException.ThrowIfNull(source);
         var report = new LossReport();
         Component card = new Exporter(source, _options.Version == VCardVersion.V40, _options.IncludePhoto, report).Run();
+        SourceLosses.Add(source, report);
         return new ConversionResult<Component>(card, report);
     }
 
@@ -202,6 +204,7 @@ public sealed class ContactToVCardConverter : IItemConversion<MapiMessage, Compo
 
             if (_c.Notes is { } note)
             {
+                TextLines.Report(report, note);
                 Add("NOTE", E(note));
             }
 
@@ -352,6 +355,7 @@ public sealed class ContactToVCardConverter : IItemConversion<MapiMessage, Compo
             {
                 if (s is null)
                 {
+                    Drop("PidTagAttachDataBinary", "PhotoNotReadable", "The photo attachment holds no data that can be read.");
                     return;
                 }
 
@@ -601,12 +605,17 @@ public sealed class ContactToVCardConverter : IItemConversion<MapiMessage, Compo
             IReadOnlyList<MapiAttachment> attachments = m.Attachments;
             for (int i = 0; i < attachments.Count; i++)
             {
+                string path = "attachment[" + i.ToString(CultureInfo.InvariantCulture) + "]";
                 if (ReferenceEquals(attachments[i], _c.PhotoAttachment) && !isList)
                 {
+                    if (!includePhoto)
+                    {
+                        Drop("attachment", "PhotoNotIncluded", "The photo is left out as asked (IncludePhoto is false).", path);
+                    }
+
                     continue;
                 }
 
-                string path = "attachment[" + i.ToString(CultureInfo.InvariantCulture) + "]";
                 Drop("attachment", "AttachmentNotCarried", "A vCard has no place for an attachment other than the photo.", path);
             }
 

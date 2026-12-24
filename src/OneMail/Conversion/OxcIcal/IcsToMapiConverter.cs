@@ -427,7 +427,7 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
         {
             "UID", "DTSTART", "DTEND", "DURATION", "RRULE", "EXDATE", "RDATE", "RECURRENCE-ID", "SUMMARY", "DESCRIPTION", "LOCATION", "ORGANIZER", "ATTENDEE", "CLASS", "PRIORITY",
             "TRANSP", "STATUS", "SEQUENCE", "CATEGORIES", "CREATED", "LAST-MODIFIED", "X-MICROSOFT-CDO-BUSYSTATUS", "X-MICROSOFT-CDO-INTENDEDSTATUS", "X-MICROSOFT-CDO-ALLDAYEVENT",
-            "X-MICROSOFT-CDO-APPT-SEQUENCE", "X-ALT-DESC",
+            "X-MICROSOFT-CDO-APPT-SEQUENCE", "X-ALT-DESC", "X-MS-OLK-SENDER",
         };
 
         public MapiMessage Build()
@@ -491,7 +491,7 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
 
             if (ev.Description is { } desc)
             {
-                _p.Str(MapiPid.Body, desc);
+                _p.Str(MapiPid.Body, TextLines.ToProperty(desc));
             }
 
             if (ev.Component.FindProperties("X-ALT-DESC").FirstOrDefault(p => string.Equals(p.GetParameter("FMTTYPE"), "text/html", StringComparison.OrdinalIgnoreCase)) is { } alt)
@@ -1025,7 +1025,7 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
 
             if (o.Description is { } d)
             {
-                mp.Str(MapiPid.Body, d);
+                mp.Str(MapiPid.Body, TextLines.ToProperty(d));
             }
 
             MapiAttachment att = new(_p.Message);
@@ -1112,6 +1112,14 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
 
         private static readonly MapiNamedProperty MapiToIcsConverter_Keywords = new(MapiPropertySets.PublicStrings, "Keywords");
 
+        private void Sender(string name, string address)
+        {
+            _p.Str(MapiPid.SenderName, name);
+            _p.Str(MapiPid.SenderAddressType, "SMTP");
+            _p.Str(MapiPid.SenderEmailAddress, address);
+            _p.Str(MapiPid.SenderSmtpAddress, address);
+        }
+
         private void People()
         {
             // RFC 5546 3.2.3 and 3.2.7: in a REPLY or COUNTER the sender is the attendee who answers and the organizer is the addressee, which is
@@ -1128,10 +1136,27 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
                 _p.Str(MapiPid.SentRepresentingAddressType, "SMTP");
                 _p.Str(MapiPid.SentRepresentingEmailAddress, oa);
                 _p.Str(MapiPid.SentRepresentingSmtpAddress, oa);
+                if (ev.Component.FindProperties("X-MS-OLK-SENDER").FirstOrDefault() is null)
+                {
+                    Sender(sender.CommonName ?? oa, oa);
+                }
             }
             else if (sender is not null)
             {
                 report.Add("ics", reply ? "ATTENDEE" : "ORGANIZER", LossKind.Dropped, "OrganizerNotMailto", $"The {(reply ? "replying ATTENDEE" : "ORGANIZER")} is not a mailto address.");
+            }
+
+            // MS-OXCICAL 2.1.3.1.1.20.61: the delegate who sends for the organizer.
+            if (ev.Component.FindProperties("X-MS-OLK-SENDER").FirstOrDefault() is { } from)
+            {
+                if (Mailto(from.GetText()) is { } fa)
+                {
+                    Sender(from.GetParameter("CN") ?? fa, fa);
+                }
+                else
+                {
+                    report.Add("ics", "X-MS-OLK-SENDER", LossKind.Dropped, "OrganizerNotMailto", "X-MS-OLK-SENDER is not a mailto address.");
+                }
             }
 
             // MS-OXCICAL 2.1.3.1.1.20.2.5: PidTagResponseRequested is one flag for the whole message. It is true when any ATTENDEE asks for a
@@ -1366,7 +1391,7 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
 
             if (todo.Description is { } d)
             {
-                p.Str(MapiPid.Body, d);
+                p.Str(MapiPid.Body, TextLines.ToProperty(d));
             }
 
             // MS-OXOTASK dates are calendar days stored as midnight.

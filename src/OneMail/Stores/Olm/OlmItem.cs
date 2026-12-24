@@ -546,13 +546,27 @@ internal sealed class OlmAttachment(OlmItem owner, OlmElement element, ArchiveEn
             return Stream.Null;
         }
 
-        return owner.Archive.OpenEntry(entry, out _) ?? Stream.Null;
+        return OpenContent() ?? Stream.Null;
     }
 
     public Stream? TryOpen(out long length)
     {
         length = entry?.Size ?? -1;
-        return entry is null ? null : owner.Archive.OpenEntry(entry, out _);
+        return entry is null ? null : OpenContent();
+    }
+
+    // Recovery hands out the bytes that survive: a damaged entry ends where it stops decoding, with a defect on the archive.
+    private Stream? OpenContent()
+    {
+        OlmArchive archive = owner.Archive;
+        if (!archive.Recovering)
+        {
+            return archive.OpenEntry(entry!, out _, reportReads: true);
+        }
+
+        // An entry that failed its check is read without comparing the checksum, so that a wrong checksum costs no bytes.
+        Stream? s = (archive.VerifyEntry(entry!) ? null : archive.OpenUnchecked(entry!)) ?? archive.OpenEntry(entry!, out _);
+        return s is null ? null : new OlmSurvivingStream(s, archive, entry!.Name);
     }
 }
 

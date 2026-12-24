@@ -193,23 +193,45 @@ in `Allow` (`NdbOpenRisks`), one class at a time:
 | Finding | `NdbRefusalReason` | Allowed by |
 |---|---|---|
 | a header CRC or the sentinel does not match | `HeaderChecksum` | `HeaderChecksum` |
-| `fAMapValid` is not 1 or 2 (a writer stopped), or an AMap page fails its checks, or the AMaps' free space is not the header's `cbAMapFree` | `AllocationMaps` | `AllocationMaps`: every map is rebuilt from the two B-trees (MS-PST 2.6.1.3.7) before the first commit |
-| the density list page is damaged | `DensityList` | `DensityList`: rebuilt from the maps |
+| `fAMapValid` is not 1 or 2 (a writer stopped), or an AMap page fails its checks or calls itself free, or the AMaps' free space is not the header's `cbAMapFree` | `AllocationMaps` | `AllocationMaps`: every map is rebuilt from the two B-trees (MS-PST 2.6.1.3.7) before the first commit |
+| the density list page fails its checks | `DensityList` | `DensityList`: rebuilt from the maps |
 | the maps' totals add up, but a tree reaches a page or block they call free | `AllocationMaps` | `AllocationMaps`: rebuilt as above |
 | more than `DefectThreshold` (default 0) other defects from the node database reader | `Damage` | `Damage` |
+| a block is named (by nodes and XBLOCK, XXBLOCK, SLBLOCK and SIBLOCK entries) more often than its reference count allows: freeing it for one user would destroy it for another | `Damage` | `Damage`: the counts are raised, and written with the first commit |
 | a B-tree page's keys are out of order or repeated, or lie outside the range the page above gives them (down the left edge of a tree a key may be below that range: searches still find it) | `Damage` | `Damage` |
-| a B-tree page fails its checks, repeats, or sits at the wrong level; a page or block lies outside the allocated part of the file the header describes (below its first allocation map, or past `ibFileEof` or the end of the file); `ibFileEof` is smaller than the first allocation map; a BID is implausibly large | `Damage` | never (`CanAllow` false): such a file is repaired into a fresh PST (recovery), not edited |
+| a B-tree page fails its checks, repeats, or sits at the wrong level; a page or block lies outside the allocated part of the file the header describes (below its first allocation map, or past `ibFileEof` or the end of the file), is not where the format allows (64-byte and 512-byte boundaries, 8 KiB at most), or shares space with another page, block or map page; `ibFileEof` is smaller than the first allocation map; a BID, in a tree or as the header's next one, is implausibly large | `Damage` | never (`CanAllow` false): such a file is repaired into a fresh PST (recovery), not edited |
 
-Opening walks both B-trees once (one pass over their pages and the block entries; no block is read), so a damaged page is found when the file is opened and not half-way through an edit.
+Opening walks both B-trees once and reads the internal blocks (not the data blocks), so a damaged page or a low reference count is found when the file is opened and not half-way
+through an edit. It keeps about 40 bytes per block while it does, and one bit per 64 bytes of the file.
 The sizes in the header are not trusted: the file is never taken to be longer than it is, so a made-up `ibFileEof` or `ibAMapLast` cannot make the editor loop over, or a commit grow the file to,
-a made-up number of ranges. `bidNextB` and `bidNextP` are raised above the BIDs the trees use when the header's are lower (a torn header write, another program's file), so new blocks never reuse a BID.
+a made-up number of ranges. `bidNextB` and `bidNextP` are raised above the BIDs the trees use and name when the header's are lower (a torn header write, another program's file), so new blocks never reuse a BID.
 
-Bytes after the header's `ibFileEof` (a stopped commit that was growing the file) are not a finding, **provided nothing in either tree reaches them**; they are then cut off at open, and a rolled-back
-transaction cuts the bytes it wrote past the end in the same way. If a tree does reach them, the file is refused for good and left as it was.
+Bytes after the header's `ibFileEof` (a stopped commit that was growing the file) are not a finding, **provided nothing in either tree reaches them**; the next commit cuts them off (opening writes nothing), and a rolled-back
+transaction cuts off what it added to the file. If a tree does reach them, the file is refused for good and left as it was.
 
 The exclusive open is `FileShare.None`: on Windows the operating system enforces it, on Linux and macOS the BCL takes an advisory `flock`, which stops other .NET programs and other editors but not a program that
 does not look (such as the libpff tools or a backup that reads the file mid-commit). The BCL offers nothing stronger on these systems (mandatory locks are not available through it, and `FileStream.Lock` is a
 byte-range advisory lock there too), so callers who share a file with other programs must coordinate with them: close the store before copying or reading the file, and do not edit a file another process has open.
+
+### Editing a damaged store
+
+A commit writes a changed folder's property context and tables again from what it reads of them, so whatever cannot be read would be gone. Before an edit changes anything, the
+store reads those structures whole, once per session: the folder's property context and its hierarchy, contents and associated-contents tables, and the hierarchy table of its parent.
+The edit is refused (`PstEditException`, `Damaged`) and nothing is written when
+
+- a block under one of them is missing or fails its checksum, or a value cannot be read;
+- a table's row index and row matrix do not pair off one to one (a row listed twice, a row the index does not list, a row ID that differs);
+- the folder is inside a loop of folders that contain each other;
+- a move names an item that its folder does not list;
+- a folder to be deleted, or one under it, is damaged in one of these ways, or is the only one that lists a folder which names another as its parent.
+
+Damaged items do not stop edits: an item is replaced, moved or deleted whatever state its blocks are in, and the blocks named by a damaged XBLOCK or SLBLOCK stay allocated, since
+its list cannot be believed. A name-to-ID map that cannot be read whole is left as it is: new named properties are then left out of the items added, and listed in `Defects`.
+Two rows that share one value are changed by writing the table whole. To get at the content of a store that is refused, copy it (`PstCompaction`, or recovery): both report what
+they could not carry.
+
+Stores this refuses that a reader opens without complaint are ones with such damage, however small: one bad checksum in the Inbox's contents table stops every edit of the Inbox.
+Deleted Items (`PidTagIpmWastebasketEntryId`) cannot be deleted, nor a folder that holds it.
 
 ### Allocation (MS-PST 2.2.2.7.2 to 2.2.2.7.4, 2.6.1.1)
 
@@ -263,6 +285,43 @@ every other property is copied unchanged), the contents and associated-contents 
 own columns are kept, and added rows fill the columns the table has), the hierarchy table (rows added, removed and, for children whose counts or name changed, rebuilt from the old row), and
 the hierarchy row each child has in its parent. Rows are streamed: a commit holds one row at a time, not the table. The name-to-ID map (NID 0x61) is rewritten when an item brings a new
 named property; existing names keep their IDs (ID = 0x8000 + position), which needs the existing map to number from 0 without gaps (otherwise new named properties are dropped with a defect).
+
+**Sources that do not read whole.** `AddMessage` (of the store and of the builder) reports an item from a damaged source as `SourceIncomplete`. A value of a store
+item that is cut (blocks missing, or over a reading limit) is left out, never written short. A value whose blocks fail their checks but are all there is written as
+read and reported. `ReplaceMessage` frees the old item, so it refuses (`Damaged`) a store item that would lose anything.
+
+**Adding by conversion** (`StoreConversionOptions.AddToExistingPst`) commits as it goes. A cancelled or failed run leaves what it added up to then in the file, whole
+items only; after a failed write or a stopped process, only what the last commit held. Running it again adds those items again.
+
+**The database underneath.** While the store has changes waiting, `Database.Commit` and `Database.Rollback` throw.
+
+**After an error.** A read or write that fails while the node database is being changed (a full disk, an I/O error, in `DeleteFolder` too) leaves a change half made, so nothing
+more of it is committed: every later edit and `Commit` throws `InvalidOperationException`, the store can only be disposed, and the file holds the last commit. An item that
+cannot be read from its source is different: `AddMessage` or `ReplaceMessage` throws, nothing of that item is kept, and the store goes on.
+
+**Reading while writing.** Every commit and rollback makes a new `View`. Objects from an earlier one are not snapshots of the old file: a commit frees and zeroes the blocks of
+what it replaced or deleted, so they read through the newest view. Blocks are never rewritten and a BID is never used twice, so an item whose blocks are still in the block tree
+reads exactly as it did: after a commit that did not touch it, or one that moved it. That covers what is read on demand (recipients, attachments, attachment data, embedded
+messages, large values, an open data stream). If the item was replaced or deleted and such a part had not been read, asking for it throws `InvalidOperationException`
+(`ObjectDisposedException` once the store is disposed), and so does every writer, converter and composer given the item; it is never written with the part missing. A write that
+fails this way, or because another source was closed under it, frees the blocks it had placed, and the next commit carries nothing of it. (A `PstBuilder` cannot take blocks back:
+the refused message is not listed, and what was written of it stays unused in the new file.) Blocks that were already missing when an item was read are damage, not a removal:
+reading them reports the damage, before a commit and after.
+
+Folders can be listed and edited in one loop:
+
+```csharp
+foreach (PstFolder folder in store.View.EnumerateFolders())
+    foreach (PstMessage message in folder.EnumerateMessages())
+    {
+        message.Properties.Set(subject);
+        store.ReplaceMessage(message.Nid, message);
+        store.Commit();
+    }
+```
+
+A listing takes a folder's rows as they stand when it reaches the folder (four bytes a message are held for a writable store's view), and passes over what is deleted
+before its turn. A walk of the whole store passes over a folder deleted under way; listing a deleted folder object throws.
 
 * A folder delete unlinks the folder (and its tables and subfolders) and commits that first; the items are then freed in batches, each a commit. A stop in between leaves a consistent file whose
   not-yet-freed items are unreachable.
@@ -335,9 +394,7 @@ refusals, and the durability harness itself. The review read the code against MS
 5. *Completeness of the refusals and exclusive open:* see the table in *Opening*. OST, ANSI, 4 KiB, unknown encryption and unsupported versions are refused for good; checksum, map, density-list and
    damage findings are refused unless allowed one class at a time. The review added the cases that were missing (a lowered or nonsensical `ibFileEof`, maps that disagree with the trees, damaged tree pages,
    out-of-range BIDs). Exclusive open is advisory on Linux and macOS (above).
-6. *Hostile input:* an open-time hang and unbounded growth on a made-up size, one data-destroying truncation, two endless loops and several untyped exceptions were found and fixed (table). What remains are a few exceptions thrown **before any
-   write of the commit** while a folder's table or properties are rewritten from damaged data (`ArgumentException`: no such folder; a property whose value does not fit its type) or when a counter in the
-   header leaves no NID index free (`InvalidOperationException`). Nothing is written and the store can be disposed; they are not typed refusals and are listed as follow-ups.
+6. *Hostile input:* an open-time hang and unbounded growth on a made-up size, one data-destroying truncation, two endless loops and several untyped exceptions were found and fixed (table). Damage to the structures a commit rewrites is now refused before the edit (*Editing a damaged store*, above).
 
 **Findings fixed.** R1-R5, R7, R8 and R10 have a regression test (`NdbReviewTests`) that failed before the fix; R6, R9 and the footer check of R5 are covered by the hostile runs and the replays.
 
@@ -363,7 +420,6 @@ refusals, and the durability harness itself. The review read the code against MS
 * *Barriers.* `FileStream.Flush(true)` is taken to make earlier writes durable before it returns (fsync). Disks that lie about flushes, or a file system that reorders across fsync, are outside what any test here can show.
 * *Exclusive open* is advisory on Linux and macOS (above), so it protects against other .NET programs and other editors, not against a program that does not look.
 * *Free space is not wiped after a stop.* Content written by a stopped or rolled-back transaction, and blocks freed by a commit that stopped before step 5, stay in free space un-wiped until reused; `PstCompaction` writes a file without them.
-* *Sizes of blocks and pages* in the trees are trusted beyond the trailer check at free time; a crafted file whose extents overlap with consistent trailers is not detected at open (the checker detects it).
 
 **Not covered**: Outlook's own behaviour on `fAMapValid` = 0 files and on a search folder whose source folder was edited; files over 2 GB, 4 KiB and ANSI files (never written).
 

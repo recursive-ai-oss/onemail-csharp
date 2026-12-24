@@ -43,6 +43,12 @@ public sealed class PstReaderOptions
     /// to (the expansion counted at most 32 times the length), whichever is most. A value held outside the message's heap is counted when it is first read or its length asked
     /// for; one that does not fit reads as empty. Recipients, attachments and smaller values that do not fit are left out. Each case adds a
     /// <see cref="Mapi.MapiDefectKind.LimitReached"/> defect at that time.
+    /// <para>The messages of one enumeration or walk also have limits together, since any number of them may name the same blocks. Bytes of
+    /// values: 1 GiB, 8 times the file's length (compressed blocks expanded, as above) or four times this option. What objects, block lists and
+    /// heaps cost: 128 MiB, the same two figures, or 1,024 bytes for each of <see cref="MaxWalkObjects"/>. Whichever is most applies. Once a
+    /// limit is spent, each further message still loads 16 KiB. Messages opened by NID or listed by a folder's own enumeration count together
+    /// too, for as long as the caller goes on to messages it has not opened; opening one again, or listing a folder again, starts that count
+    /// afresh.</para>
     /// </summary>
     public long? MaxExpandedBytes { get; init; }
 
@@ -53,10 +59,11 @@ public sealed class PstReaderOptions
     public int? MaxEmbeddedMessages { get; init; }
 
     /// <summary>
-    /// The most recipients, attachments and embedded messages that the messages of one enumeration or walk load together. Messages may name
+    /// The most recipients, attachments and embedded messages that the messages of one enumeration or walk load together; those opened by NID
+    /// or listed by folder enumerations count together as described at <see cref="MaxExpandedBytes"/>. Messages may name
     /// the same blocks, so without a limit each of many messages in a small file could load as many objects as one message may. Default null:
     /// 2,097,152, or one for each 64 bytes the file holds (compressed blocks expanded, at most 32 times its length) when that is more. Past it
-    /// the lists of later messages are cut, with a <see cref="Mapi.MapiDefectKind.LimitReached"/> defect. A message opened by NID is not counted.
+    /// the lists of later messages are cut, with a <see cref="Mapi.MapiDefectKind.LimitReached"/> defect.
     /// </summary>
     public long? MaxWalkObjects { get; init; }
 }

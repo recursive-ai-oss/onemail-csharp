@@ -25,7 +25,7 @@ public sealed class LimitReportTests
         var text = new StringBuilder("BEGIN:VEVENT\r\nUID:").Append('x', 5000).Append("\r\nDTSTART:20200101T100000Z\r\n");
         for (int i = 0; i < 20; i++)
         {
-            text.Append("RRULE:FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30;X-N=").Append(i).Append("\r\n");
+            text.Append("RRULE:FREQ=SECONDLY;BYHOUR=23;BYMINUTE=59;BYSECOND=59;X-N=").Append(i).Append("\r\n");
         }
 
         var report = new ExpansionReport();

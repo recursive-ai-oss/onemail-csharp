@@ -120,6 +120,7 @@ internal sealed class FolderState : IDisposable
     private OldTable? _openContents;
     private OldTable? _openAssoc;
     private bool _prepared;
+    private bool _keepName;   // a name kept as PtypString8 and not renamed stays as it is
     private Dictionary<ushort, (ushort Type, byte[] Value)>? _props;
 
     public FolderState(PstWritableStore store, Nid nid, Nid parent, bool isNew)
@@ -258,9 +259,9 @@ internal sealed class FolderState : IDisposable
             return false;
         }
 
-        (associated ? RemovedAssoc : Removed).Add(id);
+        bool first = (associated ? RemovedAssoc : Removed).Add(id);
         bool unread = !associated && IsUnread(Columns(associated), cells);
-        if (unread)
+        if (unread && first)   // an item moved away and back still has its committed row counted as removed
         {
             RemovedUnread++;
         }
@@ -299,12 +300,13 @@ internal sealed class FolderState : IDisposable
             _oldSubs = h.RowCount;
             if (!Renamed && _props.TryGetValue(0x3001, out (ushort Type, byte[] Value) n))
             {
-                Name = System.Text.Encoding.Unicode.GetString(n.Value);
+                _keepName = n.Type == LtpPropertyTypes.PtypString8;
+                Name = Text(n, 0x3001);
             }
 
             if (_props.TryGetValue(0x3613, out (ushort Type, byte[] Value) c))
             {
-                ContainerClass = System.Text.Encoding.Unicode.GetString(c.Value);
+                ContainerClass = Text(c, 0x3613);
             }
         }
 
@@ -318,6 +320,11 @@ internal sealed class FolderState : IDisposable
         RowDirty = IsNew || Renamed || Content != _oldContent || Unread != _oldUnread || HasSubfolders != (_oldSubs > 0);
         _ = rows;
     }
+
+    // A string kept as PtypString8 is in the folder's code page, which the reader knows.
+    private string? Text((ushort Type, byte[] Value) stored, ushort id) =>
+        stored.Type != LtpPropertyTypes.PtypString8 ? System.Text.Encoding.Unicode.GetString(stored.Value)
+        : _store.View.TryGetFolder(Nid, out PstFolder? folder) ? folder!.GetString(id) : null;
 
     private int Int(ushort id) =>
         _props is not null && _props.TryGetValue(id, out (ushort Type, byte[] Value) p) && p.Value.Length >= 4 ? System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(p.Value) : 0;
@@ -345,7 +352,10 @@ internal sealed class FolderState : IDisposable
     public void WriteProperties(NdbEditor ed)
     {
         Dictionary<ushort, (ushort Type, byte[] Value)> props = IsNew ? [] : new Dictionary<ushort, (ushort, byte[])>(_props!);
-        props[0x3001] = (LtpPropertyTypes.PtypString, PstWritableStore.Utf16(Name ?? string.Empty));
+        if (!_keepName)
+        {
+            props[0x3001] = (LtpPropertyTypes.PtypString, PstWritableStore.Utf16(Name ?? string.Empty));
+        }
         props[0x3602] = (LtpPropertyTypes.PtypInteger32, PstWritableStore.I32(Content));
         props[0x3603] = (LtpPropertyTypes.PtypInteger32, PstWritableStore.I32(Unread));
         props[0x360A] = (LtpPropertyTypes.PtypBoolean, [(byte)(HasSubfolders ? 1 : 0)]);
@@ -414,7 +424,7 @@ public sealed partial class PstWritableStore
 
             foreach (FolderState f in _folders.Values.ToList())
             {
-                if (f.RowDirty && !f.IsRoot)
+                if (f.RowDirty && !f.IsRoot && (_folders.ContainsKey(f.Parent.Value) || IsFolder(f.Parent, out _)))
                 {
                     FolderOrThrow(f.Parent).ChildUpdates.Add(f.Nid.Value);
                 }
@@ -514,7 +524,7 @@ public sealed partial class PstWritableStore
     // the table whole.
     private bool TryUpdateRows(Nid table, (ushort Id, ushort Type)[] columns, HashSet<uint> removed, List<(uint Key, byte[]?[] Value)> upserts)
     {
-        if (_options.TableUpdates == PstTableUpdates.Rewrite)
+        if (_options.TableUpdates == PstTableUpdates.Rewrite || _rewriteOnly.Contains(table.Value))
         {
             return false;
         }

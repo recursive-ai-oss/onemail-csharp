@@ -164,6 +164,12 @@ public enum CompositionDefectKind
 
     /// <summary>The original is neither a MIME nor an Outlook item; the embedded copy was rebuilt from the shared view and is not the item's bytes.</summary>
     ParentSynthesized,
+
+    /// <summary>
+    /// Something of the original did not read whole and no other entry names it: recipients of a reply to all, or for a forward recipients, a property, an
+    /// attachment that is not listed at all, or a cut with nothing visibly missing.
+    /// </summary>
+    OriginalIncomplete,
 }
 
 /// <summary>One thing the composer repaired or skipped.</summary>

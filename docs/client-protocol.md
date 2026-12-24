@@ -28,7 +28,7 @@ Each layer uses only the one below. The readers take a `ProtocolReader`, so they
 
 ## Limits and defects
 
-`ProtocolLimits` is on by default: line length 1 MiB, response size 64 MiB, buffered literal 16 MiB, accepted literal 4 GiB, list nesting 64, reply lines 1,000, items per response 1,000,000. A limit that is hit throws `MailProtocolLimitException`, because the stream cannot be resynchronised after it. A closed connection throws `MailConnectionClosedException`.
+`ProtocolLimits` is on by default: line length 1 MiB, response size 64 MiB, buffered literal 16 MiB, accepted literal 4 GiB, list nesting 64, reply lines 1,000, items per response 1,000,000. A line is measured without its line end; a response counts its lines and the literals it holds, so a literal over the buffering limit is skipped rather than counted. A limit that is hit throws `MailProtocolLimitException`, because the stream cannot be resynchronised after it. A closed connection throws `MailConnectionClosedException`.
 
 Malformed content never throws. A response carries `Defects` (`ProtocolDefectKind`, an offset and a message) and as much of the tree as could be read:
 

@@ -344,7 +344,7 @@ public sealed class MapiMailItem : IMailItem
     {
         get
         {
-            foreach (MapiDefect d in AllDefects(_message, new HashSet<MapiMessage>(ReferenceEqualityComparer.Instance)))
+            foreach (MapiDefect d in AllDefects(_message))
             {
                 yield return new MailDefect("mapi", d.Kind.ToString(), d.Offset, d.IsAmbiguity);
             }
@@ -352,51 +352,63 @@ public sealed class MapiMailItem : IMailItem
     }
 
     // A message attached in more than one place gives its defects once; one that contains itself ends there.
-    private static IEnumerable<MapiDefect> AllDefects(MapiMessage m, HashSet<MapiMessage> visited)
+    // The walk keeps its own stack: a message can hold messages to any depth.
+    private static IEnumerable<MapiDefect> AllDefects(MapiMessage root)
     {
-        if (!visited.Add(m))
+        var visited = new HashSet<MapiMessage>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<(MapiMessage? Message, MapiAttachment? Attachment)>();
+        pending.Push((root, null));
+        while (pending.TryPop(out (MapiMessage? Message, MapiAttachment? Attachment) next))
         {
-            yield break;
-        }
-
-        // Loading the lists and the embedded messages adds defects to the message and its attachments, so it comes first.
-        _ = m.Recipients;
-        foreach (MapiAttachment a in m.Attachments)
-        {
-            _ = a.EmbeddedMessage;
-        }
-
-        foreach (MapiDefect d in m.Defects)
-        {
-            yield return d;
-        }
-
-        foreach (MapiDefect d in EntryIdDefects(m))
-        {
-            yield return d;
-        }
-
-        foreach (MapiRecipient r in m.Recipients)
-        {
-            foreach (MapiDefect d in r.Defects)
+            if (next.Attachment is { } attachment)
             {
-                yield return d;
-            }
-        }
-
-        foreach (MapiAttachment a in m.Attachments)
-        {
-            foreach (MapiDefect d in a.Defects)
-            {
-                yield return d;
-            }
-
-            if (a.EmbeddedMessage is { } e)
-            {
-                foreach (MapiDefect d in AllDefects(e, visited))
+                foreach (MapiDefect d in attachment.Defects)
                 {
                     yield return d;
                 }
+
+                if (attachment.EmbeddedMessage is { } embedded)
+                {
+                    pending.Push((embedded, null));
+                }
+
+                continue;
+            }
+
+            MapiMessage m = next.Message!;
+            if (!visited.Add(m))
+            {
+                continue;
+            }
+
+            // Loading the lists and the embedded messages adds defects to the message and its attachments, so it comes first.
+            _ = m.Recipients;
+            foreach (MapiAttachment a in m.Attachments)
+            {
+                _ = a.EmbeddedMessage;
+            }
+
+            foreach (MapiDefect d in m.Defects)
+            {
+                yield return d;
+            }
+
+            foreach (MapiDefect d in EntryIdDefects(m))
+            {
+                yield return d;
+            }
+
+            foreach (MapiRecipient r in m.Recipients)
+            {
+                foreach (MapiDefect d in r.Defects)
+                {
+                    yield return d;
+                }
+            }
+
+            for (int i = m.Attachments.Count - 1; i >= 0; i--)
+            {
+                pending.Push((null, m.Attachments[i]));
             }
         }
     }
@@ -447,7 +459,17 @@ internal sealed class MapiMailBody(MapiMessage owner, MapiProperty property, str
         return owner.String8Encoding;
     }
 
+    // Binary HTML in code page 1200 or 1201 is UTF-16, which has no entry among the 8-bit encodings.
+    private Encoding? Utf16() => property.Type != MapiType.Binary || contentType == "application/rtf" ? null
+        : owner.Properties.Get(MapiPid.InternetCodepage, MapiType.Integer32)?.AsInt32() switch
+        {
+            1200 => Encoding.Unicode,
+            1201 => Encoding.BigEndianUnicode,
+            _ => null,
+        };
+
     public override string? Charset => property.Type == MapiType.UnicodeString ? "utf-16le"
+        : Utf16() is { } utf16 ? utf16.WebName
         : contentType == "application/rtf" ? null
         : EncodingFor().Name.ToLowerInvariant();
 
@@ -461,14 +483,14 @@ internal sealed class MapiMailBody(MapiMessage owner, MapiProperty property, str
         }
 
         ReadOnlySpan<byte> b = property.GetBytes().Span;
+        if (Utf16() is { } utf16)
+        {
+            return utf16.GetString(MapiCodePages.TrimUtf16Terminator(b));
+        }
+
         while (b.Length > 0 && b[^1] == 0)
         {
             b = b[..^1];
-        }
-
-        if (contentType != "application/rtf" && owner.Properties.Get(MapiPid.InternetCodepage, MapiType.Integer32)?.AsInt32() is int cp and > 0 && MapiCodePages.IsUnicodeTransformation(cp) && cp == 1200)
-        {
-            return Encoding.Unicode.GetString(b);
         }
 
         return (Encoding8() ?? MailEncoding.Windows1252).GetString(b);

@@ -40,7 +40,7 @@ public sealed class RtfHtmlOptions
     /// </summary>
     public int MaxNodes { get; init; } = 4_000_000;
 
-    /// <summary>The most characters of text or HTML produced (each separately). Beyond it the rest is dropped with <see cref="RtfDefectKind.ContentLimitExceeded"/>. Default 64 Mi characters.</summary>
+    /// <summary>The most characters of text or HTML produced (each separately). Beyond it the rest is dropped with <see cref="RtfDefectKind.ContentLimitExceeded"/>; in HTML the tags open at that point still follow. Default 64 Mi characters.</summary>
     public int MaxOutputChars { get; init; } = 64 << 20;
 }
 
@@ -104,7 +104,12 @@ public sealed class RtfHtmlResult
     public string Html { get; }
 
     /// <summary>The same content as plain text: paragraphs on lines of their own (CR LF), lists with bullets or numbers, table cells separated by tabs, links as <c>text &lt;url&gt;</c>. Built on first use.</summary>
-    public string Text => _text ??= RtfTextWriter.Write(_document);
+    public string Text => _text ??= RtfTextWriter.Write(_document, int.MaxValue, out _);
+
+    internal string? Made
+    {
+        init => _text = value;
+    }
 
     /// <summary>The pictures in document order; see <see cref="RtfImage.IsDisplayable"/>.</summary>
     public IReadOnlyList<RtfImage> Images => _document.Images;
@@ -143,6 +148,19 @@ public static class RtfHtmlConverter
         var defects = new RtfDefectList();
         RtfDocument doc = RtfDocumentParser.Parse(rtf, options, defects);
         string html = RtfHtmlWriter.Write(doc, options, defects);
-        return new RtfHtmlResult(doc, html, defects.Items);
+        // The text is made when first asked for, unless it could be over the limit: then it is made now, so the cut is in the defects.
+        // A piece of text (a list label, a link target) is never four times as long as the HTML for the same piece.
+        string? text = null;
+        int max = Math.Max(0, options.MaxOutputChars);
+        if (html.Length > max / 4)
+        {
+            text = RtfTextWriter.Write(doc, max, out bool cut);
+            if (cut)
+            {
+                defects.Add(RtfDefectKind.ContentLimitExceeded, 0, "the text is longer than the limit; the rest is dropped");
+            }
+        }
+
+        return new RtfHtmlResult(doc, html, defects.Items) { Made = text };
     }
 }

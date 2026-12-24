@@ -4,6 +4,65 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-24
+
+### Security
+
+- PST editing: a message read from `PstWritableStore.View` whose recipients or attachments had not been looked at lost all of them, without an error, when it was written back with `ReplaceMessage` or `AddMessage` after a commit (`DeleteFolder` of an empty folder had the same effect). Messages and folders from `View` now stay usable after a commit. Content that a commit removed throws `InvalidOperationException` instead of reading as empty. In 1.0.0 to 1.0.2 an attachment could also be written back empty. Affects 1.0.0 to 1.0.3.
+- PST writing: a message, body or attachment copied from a damaged PST into another one (`AddMessage`, `ReplaceMessage`, `PstBuilder`) could be written short or empty without a word. The call now reports `SourceIncomplete` and leaves a cut value out, and `ReplaceMessage` refuses an item that would lose content. MSG and TNEF files written from such an item, and forwards of it, had the same fault and report it now. Affects 1.0.0 to 1.0.3.
+- `.Client`: SCRAM sign-in counted as successful when the server reported success without proving that it knows the password, and a mechanism object used twice repeated its nonce, so an earlier exchange could be replayed to it. GSSAPI sign-in could succeed without the requested identity being sent. GSS-SPNEGO sign-in could succeed before its security context was complete, and any mechanism before the client had sent its credentials. Sign-in now succeeds only when the exchange is complete, and a failed exchange closes the connection. Affects 1.0.0 to 1.0.3.
+- PST and OST: some small crafted stores could still take minutes to read, convert or recover. Messages and folders that share data are now limited together. Affects versions up to 1.0.3.
+- Calendar: recurrence rules that can never match end at once, and a long time zone name is no longer hashed again for each date. A program that expands many calendar objects from an untrusted file should still share one `ExpansionBudget` between them, see `docs/recurrence.md`.
+- Display HTML, PDF and PNG: the sender's text can no longer reorder or hide what stands around it in the header block, attachment list and calendar card, and a message body can no longer pass for the header block. The domain of a long address and the extension of a long file name are always shown.
+
+### Changed
+
+- **Every rendered message looks slightly different.** A thin grey line now runs beside the message body wherever a header block, card or attachment list is shown, in HTML, PDF and PNG. Table borders are drawn in grey, as browsers draw them. If you compare rendered pages with ones from an earlier version, they will differ.
+- Display HTML: the message body is wrapped in a new element, `div.omx-body`. `DisplayResult.BodyRange` and the sanitised body are unchanged.
+- PST and OST: a store whose messages share more than 1 GiB of data, or about 200,000 recipients and attachments, and more than 8 times the size of the file, is cut in one walk, and the cut is reported.
+- PST and OST: an item read from blocks that fail their checks shows it in its `Defects`.
+- PST and OST recovery: an item is `Live` only when everything in it was read. An item cut by a limit, a missing block or a broken structure is `Partial`, and bytes from a damaged block are no longer given as a body or attachment.
+- PST editing: the Deleted Items folder can't be deleted.
+- `onemail recover` writes only into an empty directory, and fails on a file that is not a store. `onemail convert` fails when the store can't be read whole or the folder asked for does not exist.
+- IMAP: calls that need an extension the server has not announced throw `NotSupportedException` before anything is sent. POP3 `ListAsync` and `UidlAsync` throw on a line they can't read, instead of leaving it out.
+- SMTP: a message given as bytes or as a stream with binary parts is sent with BINARYMIME when the server has it. Otherwise it is re-encoded or refused, and its line ends are no longer rewritten.
+- Composing: a recipient that is not an address ("not an address", `user@`) throws `ArgumentException` instead of being written as a different one.
+- Updated OneRender to 1.11.0, OneHtml to 1.12.0 and OneArchive to 1.2.2.
+
+### Added
+
+- `PstWriteDefectKind.SourceIncomplete` and `MsgWriteDefectKind.SourceIncomplete`: the source of an item written to a PST or MSG file could not be read whole.
+- `CompositionDefectKind.OriginalIncomplete`: something of the original did not read whole, and no other entry names it.
+- `PstEditFailure.Damaged`: an edit was refused because the folder it touches can't be read whole.
+
+### Fixed
+
+- PST editing: editing a damaged store could remove or alter messages other than the one edited, leave a file that could not be opened for editing again, or never return. An edit that touches a folder whose properties or tables can't be read whole is now refused, and the file stays as it was. Opening for writing refuses a store in which blocks share space, or in which blocks are counted as used by fewer items than use them (`NdbOpenRisks.Damage` allows that one and corrects the counts). A cancelled compaction leaves no partial file. Affects 1.0.0 to 1.0.3.
+- PST editing: an edit that fails part-way, because its source or the disk fails, no longer leaves a message missing from its folder or pointing at freed space. After a failed write the store can only be disposed, and the file holds the last commit. An unread item that is moved and then replaced is counted once.
+- PST editing: a folder name stored as an 8-bit string stays as it is when the folder is edited. `PstWritableStore.Database` refuses `Commit` and `Rollback` while the store has changes waiting.
+- Adding to an existing PST by conversion: the documentation says what a cancelled or failed run leaves in the file, and a write error reaches the caller as it is.
+- PST editing: replacing messages and committing while enumerating `View` stopped after the first message without an error.
+- Conversions report attachments, bodies and messages that a damaged or oversized source could not give whole (`AttachmentIncomplete`, `SourceDamaged`, `SourceLimit`, `SourceTruncated`). Files and folders that can't be read are named in the report, and the rest is converted.
+- A Maildir message that another program renames for its flags is found under its new name.
+- Converting a store no longer stops at folder names that are too long for the file system. They are shortened, and the report says so.
+- Recovery finds the last blocks of a truncated PST, reads Outlook for Mac entries with a wrong checksum, and gives the surviving bytes of cut attachments. It takes time in proportion to the file.
+- Calendar: a time zone with very frequent changes gives the right offset at any date (one gave a time four hours off), and time zone rules that can't be read are reported.
+- Calendar: rules and time zones work up to the last day of year 9999 and from the first of year 1, and a very large `INTERVAL` on a daily rule no longer throws.
+- Converting a partial Apple Mail message to Outlook formats no longer creates empty attachments.
+- Output, value and header limits hold exactly and report what they leave out (`MaxOutputChars`, `MaxMultiValueCount`, `MaxHeaderBytes`). RTF no longer drops the whole paragraph in which a limit stops.
+- UTF-16 HTML bodies of Outlook items keep their last character, and a damaged fixed value in a MSG file is read from its own entry.
+- Outlook for Mac archives: one entry over a limit no longer loses the entries after it.
+- Compacting a PST, or adding to one, keeps folders where they were, whatever its top folder is called.
+- Replies and forwards of an original that is not whole name what is missing, and a whole body is no longer reported as not available.
+- Flowed text: signature separators and quoted replies keep their lines.
+- Text can be written in iso-8859-10, -14 and -16. Delivery reports and encoded header lines follow RFC 3464 and RFC 2047 exactly.
+- Conversion to TNEF reports lost flags only where flags are lost.
+- vCard: values in ISO-2022-JP are decoded, and the preferred home address is used for an Outlook contact. iCalendar written from Outlook items and Outlook for Mac archives has no trailing NUL in `UID` and correct line ends in time zones.
+- SMTP and POP3 authentication keeps to the line limits, raw POP3 commands send UTF-8, and SCRAM with channel binding works with RSASSA-PSS certificates that use SHA-384 or SHA-512.
+- IMAP: a message that holds NUL bytes is appended unchanged where the server has BINARY, and refused where it does not.
+- Conversions between Outlook items and iCalendar carry a sender who is not the organizer, and bodies come back with CRLF line breaks. Properties of a task that iCalendar has no place for, and a contact photo that is left out, are reported. A Maildir target keeps the first 26 keywords, and a store conversion gives a result for a file it can't read.
+- IMAP: line and response limits are exact, invalid sequence sets are refused, skipped literals are reported, and the single part of an embedded message has the right number.
+
 ## [1.0.3] - 2026-12-23
 
 ### Security

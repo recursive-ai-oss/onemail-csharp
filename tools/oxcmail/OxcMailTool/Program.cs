@@ -572,6 +572,14 @@ internal static class Program
                 return;
             }
 
+            // Reply-to entry IDs differ between writers in padding and flag bytes, and the list of names in its separator; what counts is who they name.
+            if (q is not null && p.Name is null && p.Id is MapiPid.ReplyRecipientEntries or MapiPid.ReplyRecipientNames
+                && new MapiMailItem(a, default).ReplyTo is { Count: > 0 } ra0 && ra0.SequenceEqual(new MapiMailItem((MapiMessage)other, default).ReplyTo))
+            {
+                typeChanged++;
+                return;
+            }
+
             // A header value comes back with its folding white space as one space (RFC 5322 §2.2.3).
             if (q is not null && p.Name is { IsString: true } && Strings(p, a) is { } hp && Strings(q, other) is { } hq
                 && hp.Select(x => string.Join(' ', (x ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))).SequenceEqual(hq.Select(x => string.Join(' ', (x ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)))))

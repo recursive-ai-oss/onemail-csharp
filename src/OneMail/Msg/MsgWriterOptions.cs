@@ -130,6 +130,11 @@ public enum MsgWriteDefectKind
     PropertyAdjusted,
     /// <summary>A stream or storage of a raw object storage has a name the compound file cannot hold and was left out.</summary>
     RawStorageEntryDropped,
+    /// <summary>
+    /// The source of the item did not read whole, or read from blocks that fail their checks. A value of a store item that is known to be cut is left
+    /// out, never written short; anything else is written as it was read.
+    /// </summary>
+    SourceIncomplete,
 }
 
 /// <summary>One finding of the writer.</summary>

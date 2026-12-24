@@ -184,9 +184,22 @@ public sealed partial class NdbFile : IDisposable
 
     internal NdbOptions Options => _options;
 
+    /// <summary>
+    /// Set by recovery. A damaged block that holds structure (a heap, a table's rows, a subnode or data tree block) is still read, unless it is
+    /// certainly another block; the bytes of a value are taken only from blocks that pass every check (<see cref="NdbDataTree.CleanOnly"/>).
+    /// </summary>
+    internal bool Recovering { get; set; }
+
+    /// <summary>How many defects so far mean that something may not have been read; defects that only note an ambiguity are not counted.</summary>
+    internal long Losses { get; private set; }
+
     internal void Report(NdbDefectKind kind, long offset, string detail)
     {
         _capture?.Add(kind, offset, detail);
+        if (kind is not (NdbDefectKind.AmbiguousCompressedEncodedBlock or NdbDefectKind.AmbiguousPageSize))
+        {
+            Losses++;
+        }
 
         if (_defects.Count >= _options.MaxDefects)
         {
@@ -523,6 +536,14 @@ public sealed partial class NdbFile : IDisposable
             }
 
             check = new NdbCheck(sizeOk, sigOk, crcOk, bidOk);
+            // Another block's bytes: another BID with a good checksum, and a signature (made from the offset and BID) that is not this block's. A
+            // bit flipped in the trailer's BID leaves this block's signature. Bit 0 of a BID is reserved and does not tell blocks apart.
+            // The other block has its own size, so its checksum is taken over that.
+            if (Recovering && (bid & ~1UL) != (entry.Bid.Value & ~1UL) && sig != NdbChecksums.Signature((ulong)ib, entry.Bid.Value)
+                && (crcOk || (cb <= total - l.BlockTrailerSize && NdbChecksums.Crc32(block[..cb]) == crc)))
+            {
+                return false;
+            }
 
             int uncompressed = 0;
             if (l.Format == NdbFormat.Unicode4K)

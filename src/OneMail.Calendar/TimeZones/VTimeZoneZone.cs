@@ -7,6 +7,8 @@ namespace RecursiveAI.OneMail.Calendar.TimeZones;
 /// A time zone defined by a VTIMEZONE component (RFC 5545 §3.6.5): STANDARD and DAYLIGHT observances, each with its onset
 /// (DTSTART, RRULE, RDATE) and the offsets before and after. The onsets become a sorted list of UTC transitions, built
 /// up to a year horizon and extended on demand. Before the first transition the first one's TZOFFSETFROM applies.
+/// A rule with more onsets than the list holds (several changes a week over centuries) is listed only so far; for later
+/// times its onsets are worked out around the time asked about.
 /// </summary>
 internal sealed class VTimeZoneZone : IcsTimeZone
 {
@@ -19,6 +21,9 @@ internal sealed class VTimeZoneZone : IcsTimeZone
     // Above this many transitions around one local time, the zone's offsets are tried instead of the neighbourhood's.
     private const int DenseNeighbourhood = 32;
 
+    // The most onsets of one rule walked to answer about one time, past what the list holds.
+    private const int MaxOnsetsPerLookup = 50_000;
+
     private readonly string _id;
     private readonly Observance[] _observances;
     private readonly Onsets[] _onsets; // what each observance has produced so far
@@ -28,8 +33,13 @@ internal sealed class VTimeZoneZone : IcsTimeZone
     private readonly ExpansionReport _report;
     private int _kept;
     private bool _cut; // the shared budget ran out while this zone was being expanded
+    private long _completeUntil = long.MaxValue; // the list lacks onsets of some rule after this UTC instant
+    private bool _limitReported;
+    private bool _starved; // no work is left for onsets past the list
+    private readonly bool _offsetsCapped;
     private readonly long[] _offsets; // every distinct offset the observances name, capped
     private readonly long _maxOffset;
+    private readonly long _reach; // how far from a time the onsets that can matter to it lie
     private readonly object _gate = new();
     private Transition[] _transitions = [];
     private int _horizon;
@@ -42,8 +52,11 @@ internal sealed class VTimeZoneZone : IcsTimeZone
         _observances = observances;
         _budget = budget;
         _report = report;
-        _offsets = observances.SelectMany(o => new[] { o.From.Ticks, o.To.Ticks }).Distinct().Take(64).ToArray();
+        long[] offsets = observances.SelectMany(o => new[] { o.From.Ticks, o.To.Ticks }).Distinct().Take(65).ToArray();
+        _offsetsCapped = offsets.Length > 64;
+        _offsets = _offsetsCapped ? offsets[..64] : offsets;
         _maxOffset = observances.Max(o => Math.Max(o.From.Ticks, o.To.Ticks));
+        _reach = observances.Max(o => Math.Max(Math.Abs(o.From.Ticks), Math.Abs(o.To.Ticks))) + TimeSpan.TicksPerSecond;
         _onsets = new Onsets[observances.Length];
         for (int i = 0; i < observances.Length && !_cut; i++)
         {
@@ -61,12 +74,16 @@ internal sealed class VTimeZoneZone : IcsTimeZone
     internal static VTimeZoneZone? TryCreate(IcsComponent vtimezone, string id, ExpansionBudget budget, Func<bool> retain, ExpansionReport report)
     {
         List<Observance> list = [];
+        bool leftOut = false;
         foreach (IcsComponent o in vtimezone.Observances)
         {
             if (o.Start is not { } start || o.OffsetFrom is not { } from || o.OffsetTo is not { } to)
             {
+                leftOut = true;
                 continue;
             }
+
+            ReportUnreadable(o, report);
 
             list.Add(new Observance(start.Value, from.ToTimeSpan(), to.ToTimeSpan(), [.. o.RecurrenceRules], [.. o.RecurrenceDates], [.. o.RecurrencePeriods]));
         }
@@ -78,7 +95,36 @@ internal sealed class VTimeZoneZone : IcsTimeZone
 
         // A zone that could not be expanded as far as the first horizon is not used at all: half its history would give wrong times.
         VTimeZoneZone zone = new(id, [.. list], budget, retain, report);
+        if (leftOut)
+        {
+            // The times that observance governs are read with another one's offset.
+            report.Add(RecurrenceDefectKind.InvalidTimeZone, id);
+        }
+
         return zone._cut ? null : zone;
+    }
+
+    // An onset that cannot be read is a change of offset the zone will not have.
+    private static void ReportUnreadable(IcsComponent observance, ExpansionReport report)
+    {
+        foreach (ContentProperty p in observance.Component.FindProperties("RRULE"))
+        {
+            if (!RecurrenceRule.TryParse(p.Value, null, out _))
+            {
+                report.Add(RecurrenceDefectKind.InvalidRule, p.Value);
+            }
+        }
+
+        foreach (ContentProperty p in observance.Component.FindProperties("RDATE"))
+        {
+            foreach (string v in p.Value.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (!IcsTime.TryParse(v, null, out _) && !IcsPeriod.TryParse(v, null, out _))
+                {
+                    report.Add(RecurrenceDefectKind.InvalidRule, v);
+                }
+            }
+        }
     }
 
     // The explicit onsets of an observance, and a generator per rule that each later horizon carries on from.
@@ -103,11 +149,19 @@ internal sealed class VTimeZoneZone : IcsTimeZone
                 break;
             }
 
-            RuleEngine? engine = RuleEngine.Create(rule, o.Start, false, 100_000, new ExpansionReport(), rule.ToString());
+            ExpansionReport problems = new();
+            RuleEngine? engine = RuleEngine.Create(rule, o.Start, false, 100_000, problems, rule.ToString());
             if (engine is not null)
             {
                 engine.Share(_allowance);
                 onsets.Rules.Add(new OnsetRule(rule, engine));
+            }
+            else
+            {
+                foreach (RecurrenceDefect d in problems.Defects)
+                {
+                    _report.Add(d.Kind, d.Detail);
+                }
             }
         }
 
@@ -118,8 +172,14 @@ internal sealed class VTimeZoneZone : IcsTimeZone
     private void Keep(Onsets onsets, DateTime wall)
     {
         long utc = wall.Ticks - onsets.Observance.From.Ticks;
-        if (_cut || _kept >= MaxTransitionsPerZone || !onsets.Seen.Add(utc))
+        if (_cut || !onsets.Seen.Add(utc))
         {
+            return;
+        }
+
+        if (_kept >= MaxTransitionsPerZone)
+        {
+            ReportLimit(); // only dates written out one by one get here
             return;
         }
 
@@ -143,7 +203,15 @@ internal sealed class VTimeZoneZone : IcsTimeZone
             foreach (OnsetRule rule in onsets?.Rules ?? [])
             {
                 Extend(onsets!, rule, horizonYear);
-                finished &= rule.Engine is null || rule.Emitted >= MaxOnsetsPerObservance;
+                bool full = rule.Engine is not null && (rule.Emitted >= MaxOnsetsPerObservance || _kept >= MaxTransitionsPerZone)
+                    && !(rule.Rule.Count <= rule.Emitted);
+                if (full && !_cut)
+                {
+                    rule.Capped = true;
+                    _completeUntil = Math.Min(_completeUntil, rule.Last);
+                }
+
+                finished &= rule.Engine is null || full;
             }
         }
 
@@ -166,7 +234,16 @@ internal sealed class VTimeZoneZone : IcsTimeZone
     private void Cut()
     {
         _cut = true;
-        _report.Add(RecurrenceDefectKind.IterationLimit, _id);
+        ReportLimit();
+    }
+
+    private void ReportLimit()
+    {
+        if (!_limitReported)
+        {
+            _limitReported = true;
+            _report.Add(RecurrenceDefectKind.IterationLimit, _id);
+        }
     }
 
     private void Extend(Onsets onsets, OnsetRule r, int horizonYear)
@@ -210,12 +287,13 @@ internal sealed class VTimeZoneZone : IcsTimeZone
 
             _allowance.Credit();
             Keep(onsets, wall);
+            r.Last = wall.Ticks - onsets.Observance.From.Ticks;
         }
     }
 
     private void EnsureHorizon(int year)
     {
-        year = Math.Min(year, 9998); // nothing is built past it
+        year = Math.Min(year, 9999); // the last year there is
         if (year <= _horizon)
         {
             return;
@@ -226,8 +304,119 @@ internal sealed class VTimeZoneZone : IcsTimeZone
             if (year > _horizon)
             {
                 // Each step at least doubles the distance from 2000, so reaching year 9999 takes a handful of them.
-                Build(Math.Min(Math.Max(year + 20, _horizon + (_horizon - 2000)), 9998));
+                Build(Math.Min(Math.Max(year + 20, _horizon + (_horizon - 2000)), 9999));
             }
+        }
+    }
+
+    // The transitions that decide a time: the list, or past what it holds, its neighbourhood of the time plus that of each
+    // rule it could not list to the end.
+    private Transition[] Around(long ticks)
+    {
+        Transition[] all = _transitions;
+        if (_completeUntil == long.MaxValue || ticks + (4 * TimeSpan.TicksPerDay) + _reach < _completeUntil)
+        {
+            return all;
+        }
+
+        lock (_gate)
+        {
+            long low = ticks - _reach;
+            long high = ticks + _reach;
+            all = _transitions;
+            int first = Math.Max(0, FirstAfter(all, low) - 1);
+            List<Transition> near = [.. all.AsSpan(first, Math.Max(0, FirstAfter(all, high) - first))];
+            foreach (Onsets? onsets in _onsets)
+            {
+                foreach (OnsetRule rule in onsets?.Rules ?? [])
+                {
+                    if (rule.Capped && !(_starved || Lookup(onsets!.Observance, rule.Rule, rule, low, high, near)))
+                    {
+                        ReportLimit();
+                    }
+                }
+            }
+
+            if (_starved)
+            {
+                ReportLimit();
+            }
+
+            if (near.Count == 0)
+            {
+                return all;
+            }
+
+            near.Sort(static (a, b) => a.Utc.CompareTo(b.Utc));
+            return [.. near];
+        }
+    }
+
+    // Adds a rule's last onset before low and those up to high. False when they could not be worked out.
+    private bool Lookup(Observance o, RecurrenceRule rule, OnsetRule state, long low, long high, List<Transition> near)
+    {
+        if (rule.Count is not null)
+        {
+            return false; // counted rules can only be walked from the start
+        }
+
+        long from = o.From.Ticks;
+        long wallLow = low + from;
+        long wallHigh = high + from;
+        if (rule.Until is { } until)
+        {
+            long end = until.Value.Ticks + (until.Kind == IcsTimeKind.Utc ? from : 0);
+            wallLow = Math.Min(wallLow, end);
+            wallHigh = Math.Min(wallHigh, end);
+        }
+
+        // Twice the usual distance between onsets, then further back until one is found.
+        long back = Math.Max(TimeSpan.TicksPerSecond, 2 * ((state.Last + from - o.Start.Ticks) / Math.Max(1, state.Emitted)));
+        while (true)
+        {
+            long seek = Math.Clamp(wallLow - back, 0, DateTime.MaxValue.Ticks);
+            RuleEngine engine = RuleEngine.Create(rule, o.Start, false, 100_000, new ExpansionReport(), "")!;
+            engine.Share(_allowance, 0);
+            engine.SeekNear(new DateTime(seek));
+            long? previous = null;
+            int walked = 0;
+            int start = near.Count;
+            while (engine.TryNext(out DateTime wall) && wall.Ticks <= wallHigh)
+            {
+                if (++walked > MaxOnsetsPerLookup)
+                {
+                    return false;
+                }
+
+                if (wall.Ticks <= wallLow)
+                {
+                    previous = wall.Ticks;
+                }
+                else
+                {
+                    near.Add(new Transition(wall.Ticks - from, o.From, o.To));
+                }
+            }
+
+            if (engine.HitIterationLimit)
+            {
+                _starved = engine.OutOfBudget;
+                return false;
+            }
+
+            if (previous is { } p)
+            {
+                near.Add(new Transition(p - from, o.From, o.To));
+                return true;
+            }
+
+            if (seek <= o.Start.Ticks)
+            {
+                return true; // the rule has no onset before the time
+            }
+
+            near.RemoveRange(start, near.Count - start);
+            back = back > long.MaxValue / 4 ? long.MaxValue : back * 4;
         }
     }
 
@@ -260,19 +449,19 @@ internal sealed class VTimeZoneZone : IcsTimeZone
     public override TimeSpan GetUtcOffset(DateTime utc)
     {
         EnsureHorizon(utc.Year + 1);
-        return OffsetAt(_transitions, utc.Ticks);
+        return OffsetAt(Around(utc.Ticks), utc.Ticks);
     }
 
     public override DateTime ToUtc(DateTime local, out LocalTimeState state)
     {
         EnsureHorizon(local.Year + 1);
-        Transition[] tr = _transitions;
         long l = local.Ticks;
+        Transition[] tr = Around(l);
         long window = 2 * TimeSpan.TicksPerDay;
         int start = Math.Max(0, FirstAfter(tr, l - window) - 1);
 
         // Candidate offsets are the ones in force around l. An offset is right when it is still in force at the UTC instant it implies.
-        Span<long> near = stackalloc long[8];
+        Span<long> near = stackalloc long[(2 * DenseNeighbourhood) + 2];
         int n = 0;
         bool dense = tr.Length - start > DenseNeighbourhood && tr[start + DenseNeighbourhood].Utc <= l + window;
         if (!dense)
@@ -292,6 +481,11 @@ internal sealed class VTimeZoneZone : IcsTimeZone
             {
                 n = Offer(near, n, OffsetAt(tr, l));
             }
+        }
+
+        if (dense && _offsetsCapped)
+        {
+            ReportLimit();
         }
 
         ReadOnlySpan<long> offsets = dense ? _offsets : near[..n];
@@ -367,6 +561,10 @@ internal sealed class VTimeZoneZone : IcsTimeZone
         internal DateTime? Pending { get; set; } // generated past the horizon
 
         internal int Emitted { get; set; }
+
+        internal bool Capped { get; set; } // the list is full and the rule has more
+
+        internal long Last { get; set; } = long.MinValue; // the UTC instant of the last onset listed
     }
 
     private sealed record Observance(DateTime Start, TimeSpan From, TimeSpan To, RecurrenceRule[] Rules, IcsTime[] RDates, IcsPeriod[] RPeriods);

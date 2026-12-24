@@ -47,6 +47,10 @@ public sealed class SaslLogin : SaslMechanism
 
     /// <inheritdoc />
     public override void Reset() => _step = 0;
+
+    internal override void Begin() => Reset();
+
+    internal override string? Unfinished => _step >= 2 ? null : "before the password was sent.";
 }
 
 /// <summary>

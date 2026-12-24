@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using RecursiveAI.OneMail.Mapi;
 using RecursiveAI.OneMail.Mime.Reading;
 using RecursiveAI.OneMail.Msg;
@@ -53,9 +54,14 @@ public sealed class MailContainer : IAsyncEnumerable<IMailItem>, IDisposable, IA
     private readonly MboxReaderOptions? _mbox;
     private MboxReader? _messageReader;
     private PstStore? _pst;
+
+    // For a PST: the path of the store's top folder, or empty when it has none. Null for every other container.
+    internal string? StoreTopPath() => _pst is null ? null : _pst.TopOfStore()?.Path ?? string.Empty;
     private MsgFile? _msg;
     private OlmArchive? _olm;
     private Tnef.TnefMessage? _tnef;
+    private DbxReader? _dbx;
+    private DbxStoreFolder? _dbxStore;
     private bool _disposed;
 
     private MailContainer(MailFormat format, string? location, IRandomAccessSource? source, bool ownsSource, string? directory, MimeReaderOptions? mime, MboxReaderOptions? mbox)
@@ -68,6 +74,10 @@ public sealed class MailContainer : IAsyncEnumerable<IMailItem>, IDisposable, IA
         _mime = mime;
         _mbox = mbox;
     }
+
+    // Set before enumerating by a caller that goes on past folders and files that cannot be read, and says so. The path is relative to the
+    // store. With none, a read failure is thrown.
+    internal Action<string, Exception>? OnUnreadable { get; set; }
 
     /// <summary>The format found by sniffing the content.</summary>
     public MailFormat Format { get; }
@@ -202,7 +212,7 @@ public sealed class MailContainer : IAsyncEnumerable<IMailItem>, IDisposable, IA
                 // Normal messages of every folder, depth-first. Folder-associated messages (rules, views, settings) are not mail and are
                 // reached through PstStore. Search folders only list messages that live in other folders, so they are skipped.
                 int at = 0;
-                var walk = new Pst.Messaging.PstWalkState();
+                var walk = new Pst.Messaging.PstWalkState { LimitsBytes = true };
                 foreach (Pst.Messaging.PstFolder folder in _pst!.EnumerateFolders())
                 {
                     if (folder.IsSearchFolder)
@@ -238,7 +248,7 @@ public sealed class MailContainer : IAsyncEnumerable<IMailItem>, IDisposable, IA
 
                 break;
             case MailFormat.MaildirFolder or MailFormat.MaildirRoot:
-                MaildirStore store = new(new PhysicalStoreFileSystem(_directory!));
+                MaildirStore store = new(new PhysicalStoreFileSystem(_directory!)) { OnUnreadable = OnUnreadable };
                 int n = 0;
                 foreach (string folder in store.ListFolders())
                 {
@@ -251,7 +261,7 @@ public sealed class MailContainer : IAsyncEnumerable<IMailItem>, IDisposable, IA
                 break;
             case MailFormat.AppleMailBundle:
                 PhysicalStoreFileSystem fs = new(_directory!);
-                AppleMailBundle bundle = new(fs);
+                AppleMailBundle bundle = new(fs) { OnUnreadable = OnUnreadable };
                 int k = 0;
                 foreach (Stores.Emlx.EmlxItem it in bundle.Enumerate())
                 {
@@ -262,6 +272,7 @@ public sealed class MailContainer : IAsyncEnumerable<IMailItem>, IDisposable, IA
             case MailFormat.Dbx:
                 // Folders.dbx and the helper databases hold no mail: they enumerate as empty.
                 DbxReader dbx = new(_source!);
+                _dbx = dbx;
                 if (dbx.Kind == DbxFileKind.MessageDatabase)
                 {
                     foreach (DbxMessageEntry e in dbx.EnumerateMessages())
@@ -272,7 +283,8 @@ public sealed class MailContainer : IAsyncEnumerable<IMailItem>, IDisposable, IA
 
                 break;
             case MailFormat.DbxStore:
-                DbxStoreFolder dbxStore = new(new PhysicalStoreFileSystem(_directory!));
+                DbxStoreFolder dbxStore = new(new PhysicalStoreFileSystem(_directory!)) { OnUnreadable = OnUnreadable };
+                _dbxStore = dbxStore;
                 int m2 = 0;
                 foreach (DbxStoreMessage dm in dbxStore.EnumerateMessages())
                 {
@@ -280,6 +292,62 @@ public sealed class MailContainer : IAsyncEnumerable<IMailItem>, IDisposable, IA
                 }
 
                 break;
+        }
+    }
+
+    // What the store's reader could not return at all, so that no item carries it. Complete once the items have been enumerated.
+    internal IEnumerable<string> ContainerLosses()
+    {
+        if (_pst is not null)
+        {
+            foreach (MapiDefect d in _pst.ContainerLosses)
+            {
+                yield return d.ToString();
+            }
+        }
+
+        if (_olm is not null)
+        {
+            foreach (OlmDefect d in _olm.Defects)
+            {
+                if (d.Kind is OlmDefectKind.XmlMalformed or OlmDefectKind.XmlTooLarge or OlmDefectKind.XmlTooDeep or OlmDefectKind.XmlTooManyElements
+                    or OlmDefectKind.ElementCountMismatch or OlmDefectKind.EntryUnreadable or OlmDefectKind.ArchiveLimitExceeded
+                    or OlmDefectKind.ArchiveUnreadable or OlmDefectKind.EntryDamaged
+                    // An attachment that cannot be read is said by its item.
+                    && !d.Entry.Contains("com.microsoft.__Attachments/", StringComparison.Ordinal))
+                {
+                    yield return d.ToString();
+                }
+            }
+        }
+
+        StoreDefects dbx = (_dbx?.Defects ?? StoreDefects.None) | (_dbxStore?.Defects ?? StoreDefects.None);
+        dbx &= StoreDefects.DbxTruncatedHeader | StoreDefects.DbxBadPointer | StoreDefects.DbxBadObjectMarker | StoreDefects.DbxTreeLoop | StoreDefects.DbxBadTreeNode;
+        if (dbx != StoreDefects.None)
+        {
+            yield return dbx.ToString();
+        }
+    }
+
+    // The folders a store has, named as its items name them, whether or not they hold anything.
+    internal IEnumerable<string> FolderNames()
+    {
+        switch (Format)
+        {
+            case MailFormat.Pst or MailFormat.Ost:
+                return _pst!.EnumerateFolders().Select(f => f.Path);
+            case MailFormat.Olm:
+                return _olm!.GetFolders().Select(f => f.Path);
+            case MailFormat.MaildirFolder or MailFormat.MaildirRoot:
+                return new MaildirStore(new PhysicalStoreFileSystem(_directory!)).ListFolders().Select(f => f.Replace('.', '/'));
+            case MailFormat.AppleMailBundle:
+                return Directory.EnumerateDirectories(_directory!, "*.mbox", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
+                    .Select(d => BundleFolder(Path.GetRelativePath(_directory!, d).Replace('\\', '/') + "/Messages/0") ?? string.Empty);
+            case MailFormat.DbxStore:
+                _dbxStore ??= new DbxStoreFolder(new PhysicalStoreFileSystem(_directory!));
+                return _dbxStore.Folders.Select(_dbxStore.PathOf);
+            default:
+                return [];
         }
     }
 
@@ -425,6 +493,19 @@ public sealed class MailContainer : IAsyncEnumerable<IMailItem>, IDisposable, IA
         internal override ReadOnlyMemory<byte> LoadBytes()
         {
             owner.ThrowIfDisposed();
+            try
+            {
+                return Read();
+            }
+            catch (FileNotFoundException) when (store.TryFindRenamed(entry, out MaildirEntry now))
+            {
+                entry = now;
+                return Read();
+            }
+        }
+
+        private byte[] Read()
+        {
             using IRandomAccessSource s = store.Open(entry);
             return ReadRange(s, 0, s.Length);
         }
@@ -520,25 +601,28 @@ public sealed class MailContainer : IAsyncEnumerable<IMailItem>, IDisposable, IA
         private readonly PhysicalStoreFileSystem? _fs;
         private readonly string? _path;
         private readonly EmlxEntry _entry;
+        private readonly ExceptionDispatchInfo? _failure;
 
         public EmlxMimeItem(MailContainer owner, IRandomAccessSource? shared, PhysicalStoreFileSystem? fs, string? path, int index, string? folder = null)
-            : this(owner, shared, fs, path, index, folder, ReadEntry(shared, fs, path))
+            : this(owner, shared, fs, path, index, folder, TryReadEntry(shared, fs, path))
         {
         }
 
-        private EmlxMimeItem(MailContainer owner, IRandomAccessSource? shared, PhysicalStoreFileSystem? fs, string? path, int index, string? folder, EmlxEntry entry)
-            : base(owner._mime, new MailProvenance(MailFormat.Emlx, path ?? owner.Location, folder, entry.MessageOffset, entry.MessageLength, index))
+        private EmlxMimeItem(MailContainer owner, IRandomAccessSource? shared, PhysicalStoreFileSystem? fs, string? path, int index, string? folder, (EmlxEntry Entry, ExceptionDispatchInfo? Failure) read)
+            : base(owner._mime, new MailProvenance(MailFormat.Emlx, path ?? owner.Location, folder, read.Failure is null ? read.Entry.MessageOffset : -1, read.Failure is null ? read.Entry.MessageLength : -1, index))
         {
             _owner = owner;
             _shared = shared;
             _fs = fs;
             _path = path;
-            _entry = entry;
+            _entry = read.Entry;
+            _failure = read.Failure;
         }
 
         internal override ReadOnlyMemory<byte> LoadBytes()
         {
             _owner.ThrowIfDisposed();
+            _failure?.Throw();
             return WithFile(f => ReadRange(f, _entry.MessageOffset, _entry.MessageLength));
         }
 
@@ -556,6 +640,18 @@ public sealed class MailContainer : IAsyncEnumerable<IMailItem>, IDisposable, IA
         {
             _owner.ThrowIfDisposed();
             return (WithFile(f => EmlxReader.ReadMetadata(f, _entry).Marks), []);
+        }
+
+        private static (EmlxEntry, ExceptionDispatchInfo?) TryReadEntry(IRandomAccessSource? shared, PhysicalStoreFileSystem? fs, string? path)
+        {
+            try
+            {
+                return (ReadEntry(shared, fs, path), null);
+            }
+            catch (Exception e) when (shared is null && e is IOException or UnauthorizedAccessException)
+            {
+                return (default, ExceptionDispatchInfo.Capture(e));
+            }
         }
 
         private static EmlxEntry ReadEntry(IRandomAccessSource? shared, PhysicalStoreFileSystem? fs, string? path)

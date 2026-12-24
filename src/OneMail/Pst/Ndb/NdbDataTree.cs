@@ -38,6 +38,8 @@ public sealed class NdbDataTree : IDisposable
     // True when blocks listed again were left out, or the tree is over the leaf limit.
     internal bool Cut => _listing.Cut;
 
+    internal bool Short => _listing.Short;
+
     /// <summary>The number of data blocks.</summary>
     public int LeafCount => _leaves.Count;
 
@@ -128,11 +130,21 @@ public sealed class NdbDataTree : IDisposable
         return lo;
     }
 
+    /// <summary>Set on the data of a value while recovering: a block that fails any check gives no bytes.</summary>
+    internal bool CleanOnly { get; set; }
+
     private bool Load(int leaf)
     {
+        // A tree may list one block many times running; the decoded copy serves them all.
+        if (_cachedLeaf >= 0 && _leaves[leaf] == _leaves[_cachedLeaf])
+        {
+            _cachedLeaf = leaf;
+            return true;
+        }
+
         _cache ??= ArrayPool<byte>.Shared.Rent(_file.MaxBlockDataSize);
         _cachedLeaf = -1;
-        if (!_file.TryReadBlock(_leaves[leaf], _cache, out int length, out _))
+        if (!_file.TryReadBlock(_leaves[leaf], _cache, out int length, out NdbCheck check) || (CleanOnly && !(check.SignatureValid && check.CrcValid && check.BidValid)))
         {
             return false;
         }
@@ -174,6 +186,9 @@ internal sealed class DataListing
     public bool OverLimit { get; set; }
 
     public bool Cut => Repeats > 0 || OverLimit;
+
+    // The tree says it holds more than its blocks do, or lists a block that lies past the end of the file.
+    public bool Short { get; set; }
 
     public void Add(in BlockEntry leaf, int logicalSize)
     {
@@ -268,7 +283,7 @@ public sealed partial class NdbFile
     private readonly NdbListings<SubnodeTree> _subnodeListings = new();
 
     // What listing each data tree found, kept for as long as the index is: a few words for a block of the file, so never dropped.
-    private readonly Dictionary<ulong, (long Length, int Leaves, bool Cut, NdbDefect[] Defects)> _dataSizes = [];
+    private readonly Dictionary<ulong, (long Length, int Leaves, bool Cut, bool Short, NdbDefect[] Defects)> _dataSizes = [];
     private long _expandedBytes = -1;
 
     /// <summary>
@@ -337,6 +352,7 @@ public sealed partial class NdbFile
         if (!data.IsInternal)
         {
             listing.Add(root, LogicalSize(root));
+            listing.Short = PastEnd(root);
             return new NdbDataTree(this, data, listing);
         }
 
@@ -363,9 +379,10 @@ public sealed partial class NdbFile
             }
 
             listing.Seen = null;
+            listing.Short = declared < 0 || declared > listing.Length || listing.Leaves.Exists(b => PastEnd(b));
             NdbDefect[] wrong = mine.ToArray();
             _dataListings.Add(data, listing, wrong, listing.Leaves.Count + listing.XBlocks.Count);
-            _dataSizes[data.Normalized.Value] = (listing.Length, listing.Leaves.Count, listing.Cut, wrong);
+            _dataSizes[data.Normalized.Value] = (listing.Length, listing.Leaves.Count, listing.Cut, listing.Short, wrong);
             return new NdbDataTree(this, data, listing);
         }
         finally
@@ -377,19 +394,21 @@ public sealed partial class NdbFile
 
     // The length and leaf count OpenDataTree would give, with the defects it would report, without listing a tree a second time. Any number of
     // values may name a tree, and only their sizes are needed to count them. False when the tree cannot be opened.
-    internal bool TryGetDataSize(Bid data, out long length, out int leaves, out bool cut)
+    internal bool TryGetDataSize(Bid data, out long length, out int leaves, out bool cut, out bool incomplete)
     {
-        if (data.IsInternal && _dataSizes.TryGetValue(data.Normalized.Value, out (long Length, int Leaves, bool Cut, NdbDefect[] Defects) known))
+        if (data.IsInternal && _dataSizes.TryGetValue(data.Normalized.Value, out (long Length, int Leaves, bool Cut, bool Short, NdbDefect[] Defects) known))
         {
-            (length, leaves, cut) = (known.Length, known.Leaves, known.Cut);
+            (length, leaves, cut, incomplete) = (known.Length, known.Leaves, known.Cut, known.Short);
             Replay(known.Defects);
             return true;
         }
 
         using NdbDataTree? tree = OpenDataTree(data);
-        (length, leaves, cut) = tree is null ? (0, 0, false) : (tree.Length, tree.LeafCount, tree.Cut);
+        (length, leaves, cut, incomplete) = tree is null ? (0, 0, false, true) : (tree.Length, tree.LeafCount, tree.Cut, tree.Short);
         return tree is not null;
     }
+
+    private bool PastEnd(in BlockEntry block) => (long)block.Block.Ib < 0 || (long)block.Block.Ib > Length - block.Size;
 
     // On a 4 KiB file a compressed block stores its uncompressed size in the block trailer; elsewhere the size is cb.
     internal int LogicalSize(in BlockEntry entry)

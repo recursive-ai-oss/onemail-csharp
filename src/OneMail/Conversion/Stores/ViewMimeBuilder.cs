@@ -6,6 +6,8 @@ using RecursiveAI.OneMail.Mime.Transfer;
 using RecursiveAI.OneMail.Stores;
 using RecursiveAI.OneMail.Stores.Olm;
 
+using RecursiveAI.OneCompress;
+
 namespace RecursiveAI.OneMail.Conversion.Stores;
 
 /// <summary>
@@ -241,7 +243,8 @@ internal static class ViewMimeBuilder
         string type = FieldSyntax.IsMediaType(a.ContentType) ? a.ContentType : "application/octet-stream";
         string? name = a.FileName is null ? null : OneLine(a.FileName);
         var part = new MimePart(type + (name is null ? string.Empty : MimeHeaderValue.Parameter("name", name)));
-        using (Stream? s = a is ICarriedAttachment known ? known.TryOpen(out _) : a.Open())
+        long length = -1;
+        using (Stream? s = a is ICarriedAttachment known ? known.TryOpen(out length) : a.Open())
         {
             if (s is null)
             {
@@ -250,7 +253,28 @@ internal static class ViewMimeBuilder
             }
 
             using MemoryStream ms = new();
-            s.CopyTo(ms);
+            bool cut = false;
+            try
+            {
+                s.CopyTo(ms);
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or CompressionException)
+            {
+                cut = true;
+            }
+
+            // Nothing read, or every byte there and the check on them failed: there is no content to trust, so no attachment is written.
+            if (cut && (ms.Length == 0 || (length >= 0 && ms.Length >= length)))
+            {
+                report.Add("view", a.FileName ?? "attachment", LossKind.Dropped, "AttachmentWithoutData", "The attachment's data cannot be read; it is not written.");
+                return null;
+            }
+
+            if (cut || ms.Length < length)
+            {
+                report.Add("view", a.FileName ?? "attachment", LossKind.Dropped, "AttachmentIncomplete", "The attachment's data could not be read whole; only the part that survives is written.");
+            }
+
             part.SetDecodedContent(ms.GetBuffer().AsSpan(0, (int)ms.Length), ContentTransferEncoding.Base64);
         }
 

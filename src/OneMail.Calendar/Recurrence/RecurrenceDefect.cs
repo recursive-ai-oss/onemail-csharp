@@ -19,7 +19,7 @@ public enum RecurrenceDefectKind
     /// </summary>
     UnknownTimeZone,
 
-    /// <summary>A VTIMEZONE has no usable observance (none, or one without offsets). Resolution continues with the other sources.</summary>
+    /// <summary>A VTIMEZONE has no usable observance (none, or one without offsets), and resolution continues with the other sources; or one of several was left out.</summary>
     InvalidTimeZone,
 
     /// <summary>

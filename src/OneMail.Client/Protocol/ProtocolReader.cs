@@ -90,6 +90,13 @@ public sealed class ProtocolReader : IDisposable
             if (i >= 0)
             {
                 int len = scanned + i + 1;
+
+                // The limit holds for a line that arrived whole in the buffer as much as for one still being read.
+                if (len - 1 > max && len - (_buf[_start + len - 2] == (byte)'\r' ? 2 : 1) > max)
+                {
+                    throw new MailProtocolLimitException("A line is longer than " + max + " bytes.");
+                }
+
                 var mem = new ReadOnlyMemory<byte>(_buf, _start, len);
                 _start += len;
                 Consumed += len;

@@ -50,6 +50,38 @@ public abstract class SaslMechanism
 
     /// <summary>Forgets the exchange state so the object can authenticate again.</summary>
     public virtual void Reset() { }
+
+    // Called by the protocol layers as an exchange starts, so that state left by an earlier one cannot complete this one.
+    internal virtual void Begin() { }
+
+    // Why a success reply at this point would not end the exchange the mechanism defines, or null when it would.
+    internal virtual string? Unfinished => null;
+
+    // The server takes the session as signed in, but without what was still to be sent or checked: the client's credentials
+    // (RFC 4422 §3: an initial response the server did not take on the command line is still part of the exchange), the identity
+    // it acts for, or the server's own proof. sent: whether any response of this exchange went to the server.
+    internal void RequireFinished(bool sent)
+    {
+        if ((Unfinished ?? (sent ? null : "before the client had sent its first response.")) is { } why)
+        {
+            throw new SaslException(Name + ": the server reported success " + why);
+        }
+    }
+
+    // Runs an exchange for a protocol layer. After a SASL failure the session is in no known state: the server may be waiting for
+    // a response, or may already treat the session as signed in. The connection is closed so that nothing more can be done in it.
+    internal static async ValueTask<T> CloseOnFailureAsync<T>(bool sync, Protocol.ProtocolConnection connection, ValueTask<T> exchange)
+    {
+        try
+        {
+            return await exchange.ConfigureAwait(false);
+        }
+        catch (SaslException)
+        {
+            if (sync) { connection.Dispose(); } else { await connection.DisposeAsync().ConfigureAwait(false); }
+            throw;
+        }
+    }
 }
 
 /// <summary>PLAIN (RFC 4616): the authorization id, the authentication id and the password in one message. Needs an encrypted connection.</summary>

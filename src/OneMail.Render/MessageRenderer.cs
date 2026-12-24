@@ -35,9 +35,11 @@ public static class MessageRenderer
         display = item.ToDisplayHtml(effective);
         var sb = new StringBuilder(display.Html.Length + 512);
         sb.Append(Start(item, options)).Append("body{margin:0;font-family:sans-serif;font-size:14px;line-height:1.4;color:#000}"
-            // The display layer clips the message to its box so it cannot cover a page around it. A clipped block is cut at the first page
-            // break (its later pages come out blank), so it is lifted when printing; on screen it stays.
-            + "@media print{.omx-box{position:static!important;overflow:visible!important;contain:none!important;isolation:auto!important}}</style></head><body>")
+            // The display layer clips the message to its box so it cannot cover what is around it. A box with paint containment or hidden
+            // overflow is not broken across pages (its later pages come out blank), so printing clips it with overflow:clip, which is; flow-root keeps the message's margins
+            // inside the box, as paint containment did. An engine without overflow:clip keeps the
+            // declaration before it, so it loses the clip in print rather than the later pages.
+            + "@media print{.omx-box{display:flow-root!important;position:static!important;overflow:visible!important;overflow:clip!important;contain:none!important;isolation:auto!important}}</style></head><body>")
             .Append(display.Html).Append("</body></html>");
         return sb.ToString();
     }
@@ -126,7 +128,7 @@ public static class MessageRenderer
         var loader = new Loader(o.Resources);
         var images = new ImageStore(loader.Load);
         using CancellationTokenSource? timer = Timer(o, ct, out CancellationToken token);
-        string? title = item.Subject?.Trim();
+        string title = DisplayText.Clean(item.Subject).Trim();
         var pdf = new PdfOutputOptions
         {
             Title = string.IsNullOrEmpty(title) ? null : title,
@@ -206,7 +208,7 @@ public static class MessageRenderer
     }
 
     private static string Start(IMailItem item, RenderOptions o) =>
-        "<!DOCTYPE html><html lang=\"" + Escape(o.Language) + "\"><head><meta charset=\"utf-8\"><title>" + Escape(item.Subject ?? string.Empty) + "</title><style>";
+        "<!DOCTYPE html><html lang=\"" + Escape(o.Language) + "\"><head><meta charset=\"utf-8\"><title>" + Escape(DisplayText.Clean(item.Subject)) + "</title><style>";
 
     private static CancellationTokenSource? Timer(RenderOptions o, CancellationToken ct, out CancellationToken token)
     {

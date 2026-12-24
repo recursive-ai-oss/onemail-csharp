@@ -1890,7 +1890,7 @@ internal sealed class RtfDocumentParser
             _defects.Add(RtfDefectKind.LoneSurrogate, _offset, "unpaired surrogate replaced by U+FFFD");
         }
 
-        if (_segs.Count > 0 && !_stopped)
+        if (_segs.Count > 0) // also what was read of the paragraph a limit stopped in
         {
             _cur.Dest = Dest.Normal;
             Paragraph p = MakeParagraph();

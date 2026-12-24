@@ -3,6 +3,8 @@
 #
 #   userns.sh -n tools/servers/servers.sh [--servers dovecot,stalwart,...] -- <command...>
 #
+# The command does not run unless every server asked for started. A `dotnet test` command takes one server per run; its counts are
+# printed as one "server <name>: ..." line, and the run fails when no test ran or every test was skipped.
 # State lives under $ONEMAIL_SERVER_STATE (default ~/onemail/containers/state). The command gets ONEMAIL_SERVERS (the names
 # that came up) in its environment and the ports in ONEMAIL_<SERVER>_<PROTOCOL>_PORT variables (see each start_* function).
 set -uo pipefail
@@ -164,8 +166,42 @@ start_postfix() {
 # Stalwart first: its provisioning step needs port 8080, which Dovecot and Cyrus also open for their HTTP services.
 for s in stalwart dovecot cyrus postfix; do
   case ",$want," in *",$s,"*) ;; *) continue ;; esac
-  if "start_$s"; then UP+=("$s"); else echo "failed to start $s" >&2; fi
+  if "start_$s"; then UP+=("$s"); fi
 done
+
+asked=0
+failed=0
+for s in ${want//,/ }; do
+  asked=$((asked + 1))
+  case " ${UP[*]} " in *" $s "*) continue ;; esac
+  failed=1
+  # The logs go with the state directory when the script ends, so their ends are shown here.
+  tail -n 20 "$LOGS/$s"*.log >&2 2>/dev/null
+  echo "error: server $s did not start" >&2
+done
+[ "$asked" -gt 0 ] || { echo "error: no server asked for" >&2; exit 1; }
+[ "$failed" = 0 ] || exit 1
 export ONEMAIL_SERVERS="${UP[*]}"
-echo "servers up: ${ONEMAIL_SERVERS:-none}" >&2
-if [ "$#" -gt 0 ]; then "$@"; fi
+echo "servers up: $ONEMAIL_SERVERS" >&2
+[ "$#" -gt 0 ] || exit 0
+
+if [ "${1##*/} ${2:-}" != "dotnet test" ]; then
+  "$@"
+  exit
+fi
+
+[ "$asked" = 1 ] || { echo "error: one server per test run (asked for $want); see run-container-tests.sh" >&2; exit 2; }
+DOTNET_CLI_UI_LANGUAGE=en "$@" 2>&1 | tee "$STATE/test-output.log"
+rc=${PIPESTATUS[0]}
+# The test platform's summary has one "name: number" line per count.
+count() { sed 's/\x1b\[[0-9;]*m//g' "$STATE/test-output.log" | sed -n "s/^ *$1: *\([0-9][0-9]*\) *\r\{0,1\}$/\1/p" | tail -n 1; }
+total=$(count total) passed=$(count succeeded) bad=$(count failed) skipped=$(count skipped)
+echo "server $want: total=${total:-?} passed=${passed:-?} failed=${bad:-?} skipped=${skipped:-?}"
+if [ "${total:-0}" = 0 ]; then
+  echo "error: server $want: no tests ran" >&2
+  rc=1
+elif [ "${passed:-0}" = 0 ] && [ "${bad:-0}" = 0 ]; then
+  echo "error: server $want: every test was skipped" >&2
+  rc=1
+fi
+exit "$rc"

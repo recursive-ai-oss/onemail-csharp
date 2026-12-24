@@ -28,7 +28,7 @@ Defaults and choices (each is provisional until a client is observed; the ones w
 have an entry in `ambiguities.md`, section "Recurrence and time zones"):
 
 - **DTSTART is always the first instance**, even when it does not match its rule (RFC 5545 §3.8.5.3 leaves that undefined).
-  Defect `AmbiguousUnsynchronizedStart` (R3). It counts toward `COUNT`.
+  Defect `AmbiguousUnsynchronizedStart` (R3). It does not count toward `COUNT`, which counts what the rule produces: such a rule with `COUNT=3` yields DTSTART and three more.
 - **Parts that the table marks N/A** for the frequency (for example `BYWEEKNO` with `MONTHLY`) filter, not expand (R2).
 - **A BYDAY ordinal where it is not allowed** (not MONTHLY/YEARLY, or with BYWEEKNO) is ignored: `OrdinalIgnored`.
 - **`BYWEEKNO` with no day part** takes the weekday of DTSTART (R1).
@@ -108,6 +108,30 @@ a period shorter than a day, a further instant of a period, or a position of a B
 The cost of an input grows in proportion to its size. It is highest for a file made of many small events whose rules each need
 their whole reserve: every 100 bytes can then cost 10,000 units.
 
+**Over many calendar objects.** These limits are per call: each `CalendarRecurrence.Expand` call gets a whole budget of its own.
+To bound many calendar objects together, make one `ExpansionBudget`, give it to each object's `TimeZoneResolver` (`Budget`), and
+expand each series with `RecurrenceSet.ExpandWith`:
+
+```csharp
+ExpansionBudget budget = new();
+foreach (IcsComponent calendar in calendars)
+{
+    TimeZoneResolver zones = new(calendar, null, report) { Budget = budget };
+    foreach (IcsComponent e in calendar.Events) // group by UID and pass the overrides when there are any
+    {
+        foreach (Occurrence o in new RecurrenceSet(e, null, zones).ExpandWith(window, budget)) { /* ... */ }
+    }
+}
+```
+
+**Cancellation.** Expansion takes no `CancellationToken`. It is lazy, so a caller can stop between occurrences; there is no
+cancellation inside one step of the enumeration.
+
+A rule that can never produce an instance is recognised after a short walk and ended there, with the outcome walking it to the
+end would have had (`IterationLimit`, or nothing when the calendar ends first): day parts that fit no date, BYSETPOS positions
+past what a period can hold, and days or times of day that INTERVAL never lands on. Looking is charged like walking, and costs
+at most one 400-year cycle of days.
+
 A rule written more than once is expanded once. A rule that can never match still yields DTSTART (R3) and then ends at a limit.
 
 ## Time zones
@@ -117,7 +141,13 @@ A rule written more than once is expanded once. A rule that can never match stil
 1. **A VTIMEZONE in the file** with that `TZID` (`ZoneSource.VTimeZone`). Its STANDARD/DAYLIGHT observances (with their own
    RRULE/RDATE) are expanded, as are fixed ones. A VTIMEZONE without usable observances is `InvalidTimeZone`; then
    `TZID-ALIAS-OF` (RFC 7808) is tried.
-   A zone is expanded to at most 100,000 transitions, 20,000 per observance rule; later ones are left out. The zones of one
+   An observance or onset that cannot be read is left out and reported (`InvalidTimeZone`, `InvalidRule`, `UnsupportedRScale`).
+   A zone lists at most 100,000 transitions, 20,000 per observance rule, which no zone with a few changes a year reaches. A rule
+   with more (several changes a week over centuries) is listed as far as that; for later times its onsets are worked out around
+   the time asked about, from the same budget, so the offset is still right. Where that cannot be done the zone is reported
+   (`IterationLimit`, with the TZID) and the offsets it has listed are used: a rule with `COUNT` (it can only be walked from the
+   start), more than 50,000 onsets to walk for one time, or no work left. Dates written out one by one (`RDATE`) past 100,000 are
+   left out, with `IterationLimit`. So is a choice among more than 64 distinct offsets where changes are dense. The zones of one
    resolver also share limits (below).
 2. **UTC names** (`UTC`, `Etc/UTC`, `GMT`, `Z`, …).
 3. **The runtime's IANA database** (`ZoneSource.Iana`), when `UseRuntimeDatabase` is true (default).
@@ -152,8 +182,7 @@ never an exception. Set `TimeZones = new TimeZoneResolverOptions { UseRuntimeDat
 VTIMEZONEs; the AOT smoke app exercises that configuration. The browser smoke app also expands a rule through the runtime's database (`America/New_York` across the spring-forward day)
 and through a VTIMEZONE; both give the same instants in headless Chromium, so the database is present in the browser runtime as built.
 
-The limits are counts of work, not times, and the browser runtime interprets: a calendar with 2,000 costly series that spends the whole shared
-part can hold `Expand` for more than a minute there. Limit the size of the calendars an untrusted sender can have you expand in a browser. Calendar cards
+The limits are counts of work, not times, and the browser runtime interprets. Limit the size of the calendars an untrusted sender can have you expand in a browser. Calendar cards
 stay far below that: one call builds a limited number of cards, each with smaller limits.
 
 ## Method of the differential check

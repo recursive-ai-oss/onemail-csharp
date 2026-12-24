@@ -8,7 +8,7 @@ public sealed partial class CalendarCard
 {
     // Fixed markup: only div, p, ul, li, span, strong and (optionally) a, with class and style attributes whose values are constants.
     // Event text goes in through HtmlEncode only; the one attribute that carries event data is href, and only for a normalised http(s)/mailto URL.
-    private const string BoxStyle = "border:1px solid #c8c8c8;border-radius:4px;padding:8px 12px;margin:0 0 12px;font-family:sans-serif;font-size:14px;max-width:640px";
+    private const string BoxStyle = "border:1px solid #c8c8c8;border-radius:4px;padding:8px 12px;margin:0 0 12px;font-family:sans-serif;font-size:14px;max-width:640px;overflow-wrap:anywhere";
     private const string TitleStyle = "margin:0 0 4px;font-size:16px";
     private const string ActionStyle = "margin:0 0 2px;color:#555";
     private const string BadgeStyle = "margin-left:6px;padding:0 4px;border:1px solid #888;border-radius:3px;font-size:12px";
@@ -30,7 +30,7 @@ public sealed partial class CalendarCard
         }
 
         sb.Append("</p>");
-        sb.Append("<p class=\"onemail-card-title\" style=\"").Append(TitleStyle).Append("\"><strong>").Append(E(Summary)).Append("</strong></p>");
+        sb.Append("<p class=\"onemail-card-title\" style=\"").Append(TitleStyle).Append("\"><strong>").Append(E(DisplayText.Isolate(Summary))).Append("</strong></p>");
         sb.Append("<ul style=\"").Append(ListStyle).Append("\">");
         Row(sb, CalendarCardStrings.When, When.Length > 0 ? When : null);
         if (OriginalTime is not null)
@@ -50,17 +50,19 @@ public sealed partial class CalendarCard
             sb.Append("</ul></li>");
         }
 
-        Row(sb, CalendarCardStrings.Where, Location);
+        Row(sb, CalendarCardStrings.Where, Location is null ? null : DisplayText.Isolate(Location));
         foreach (CalendarCardLink l in Links)
         {
             sb.Append("<li style=\"").Append(ItemStyle).Append("\"><strong>").Append(E(l.Label)).Append(":</strong> ");
+            // Never through E(): a URL can keep an isolate from the message in its host or mail address, and it must not become markup.
+            string shown = WebUtility.HtmlEncode(DisplayText.Clean(l.Url, marks: false));
             if (linkUrls)
             {
-                sb.Append("<a href=\"").Append(E(l.Url)).Append("\" rel=\"noopener noreferrer\">").Append(E(l.Url)).Append("</a>");
+                sb.Append("<a href=\"").Append(WebUtility.HtmlEncode(l.Url)).Append("\" rel=\"noopener noreferrer\">").Append(shown).Append("</a>");
             }
             else
             {
-                sb.Append(E(l.Url));
+                sb.Append(shown);
             }
 
             sb.Append("</li>");
@@ -85,13 +87,13 @@ public sealed partial class CalendarCard
 
         if (Attachments.Count > 0)
         {
-            Row(sb, CalendarCardStrings.Attachments, string.Join(", ", Attachments));
+            Row(sb, CalendarCardStrings.Attachments, AttachmentText());
         }
 
         if (Description is not null)
         {
             sb.Append("<li style=\"").Append(ItemStyle).Append("\"><strong>").Append(E(CalendarCardStrings.Description)).Append(":</strong><p style=\"").Append(DescriptionStyle).Append("\">")
-                .Append(E(Description)).Append("</p></li>");
+                .Append(E(string.Join('\n', Description.Split('\n').Select(DisplayText.Isolate)))).Append("</p></li>");
         }
 
         sb.Append("</ul></div>");
@@ -109,7 +111,7 @@ public sealed partial class CalendarCard
             sb.Append(" [").Append(Status).Append(']');
         }
 
-        sb.Append('\n').Append(Summary).Append('\n');
+        sb.Append('\n').Append(DisplayText.Isolate(Summary)).Append('\n');
         Line(sb, CalendarCardStrings.When, When.Length > 0 ? When : null);
         Line(sb, CalendarCardStrings.OriginalTime, OriginalTime);
         Line(sb, CalendarCardStrings.Repeats, Recurrence);
@@ -118,7 +120,7 @@ public sealed partial class CalendarCard
             sb.Append("  ").Append(occ).Append('\n');
         }
 
-        Line(sb, CalendarCardStrings.Where, Location);
+        Line(sb, CalendarCardStrings.Where, Location is null ? null : DisplayText.Isolate(Location));
         foreach (CalendarCardLink l in Links)
         {
             Line(sb, l.Label, l.Url);
@@ -141,7 +143,7 @@ public sealed partial class CalendarCard
 
         if (Attachments.Count > 0)
         {
-            Line(sb, CalendarCardStrings.Attachments, string.Join(", ", Attachments));
+            Line(sb, CalendarCardStrings.Attachments, AttachmentText());
         }
 
         if (Description is not null)
@@ -149,14 +151,24 @@ public sealed partial class CalendarCard
             sb.Append(CalendarCardStrings.Description).Append(":\n");
             foreach (string line in Description.Split('\n'))
             {
-                sb.Append("  ").Append(line).Append('\n');
+                sb.Append("  ").Append(DisplayText.Isolate(line)).Append('\n');
             }
         }
 
         return sb.ToString();
     }
 
-    private static string E(string s) => WebUtility.HtmlEncode(s);
+    private string AttachmentText() => string.Join(", ", Attachments.Select(DisplayText.Segmented));
+
+    // For card text only: its only isolates are the ones DisplayText put there, around right-to-left text. Link URLs are not card text.
+    private static string E(string s)
+    {
+        string html = WebUtility.HtmlEncode(s);
+        return html.AsSpan().IndexOfAny(DisplayText.Fsi, DisplayText.Lri, DisplayText.Pdi) < 0 ? html : html
+            .Replace("\u2068", "<bdi>", StringComparison.Ordinal)
+            .Replace("\u2066", "<bdi dir=\"ltr\">", StringComparison.Ordinal)
+            .Replace("\u2069", "</bdi>", StringComparison.Ordinal);
+    }
 
     private static void Row(StringBuilder sb, string label, string? value)
     {
@@ -176,7 +188,8 @@ public sealed partial class CalendarCard
 
     private static string AttendeeText(CalendarCardAttendee a)
     {
-        string who = a.Name is { Length: > 0 } ? (a.Address.Length > 0 ? a.Name + " (" + a.Address + ")" : a.Name) : a.Address;
+        string name = DisplayText.Isolate(a.Name ?? string.Empty), address = DisplayText.Segmented(a.Address);
+        string who = name.Length > 0 ? (address.Length > 0 ? name + " (" + address + ")" : name) : address;
         string[] extra = [.. new[] { a.Kind, a.Role, a.Response }.Where(x => x is not null).Select(x => x!)];
         return extra.Length == 0 ? who : who + " – " + string.Join(", ", extra);
     }

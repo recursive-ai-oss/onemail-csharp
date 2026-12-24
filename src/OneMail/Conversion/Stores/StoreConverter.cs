@@ -22,6 +22,8 @@ namespace RecursiveAI.OneMail.Conversion.Stores;
 public sealed class StoreConverter
 {
     private readonly StoreConversionOptions _options;
+    private bool _folderFound;
+    private bool _sourceRead;
 
     /// <summary>Creates a converter.</summary>
     /// <param name="options">Options, or null for the defaults.</param>
@@ -66,19 +68,30 @@ public sealed class StoreConverter
         }
 
         long index = 0;
+        _folderFound = false;
+        _sourceRead = false;
         try
         {
             await foreach (SourceUnit u in Units(source, cancellationToken).ConfigureAwait(false))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!InFilter(u.Folder))
+                bool unread = u.Item is null && u.Document is null;
+                if (!unread && !InFilter(u.Folder))
                 {
                     continue;
                 }
 
-                StoreItemResult r = await ConvertUnitAsync(u, format, sink, index++, cancellationToken).ConfigureAwait(false);
+                StoreItemResult r = unread
+                    ? new StoreItemResult(index++, u.Folder, null, ItemOutcome.Skipped, "Unreadable", new LossReport(), null)
+                    : await ConvertUnitAsync(u, format, sink, index++, cancellationToken).ConfigureAwait(false);
                 Report.Add(r);
                 progress?.Report(r);
+            }
+
+            string? filter = _options.FolderFilter?.Trim('/');
+            if (!string.IsNullOrEmpty(filter) && !_folderFound && _sourceRead)
+            {
+                Report.AddError($"'{source}': there is no folder '{filter}'; nothing was converted.");
             }
         }
         finally
@@ -100,6 +113,11 @@ public sealed class StoreConverter
         ArgumentNullException.ThrowIfNull(item);
         LossReport report = new();
         Payload? p = ItemTranscoder.Convert(item, format, options ?? new StoreConversionOptions(), report, out _);
+        if (p is not null)
+        {
+            ItemTranscoder.AddSourceLosses(item, report);
+        }
+
         return new ConversionResult<byte[]?>(p?.Content, report);
     }
 
@@ -161,6 +179,7 @@ public sealed class StoreConverter
             Item = item,
             Kind = payload.Kind,
             Folder = u.Folder,
+            StoreFolder = u.StoreFolder,
             Content = payload.Content,
             Message = payload.Message,
             Extension = payload.Extension,
@@ -173,6 +192,18 @@ public sealed class StoreConverter
             Report = report,
         };
         string? where = await sink.WriteAsync(entry, ct).ConfigureAwait(false);
+        if (item is not null)
+        {
+            try
+            {
+                ItemTranscoder.AddSourceLosses(item, report);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                Report.AddError($"item {index} in '{u.Folder}': written, but what it lacks could not be checked: {e.GetType().Name}: {e.Message}");
+            }
+        }
+
         return new StoreItemResult(index, u.Folder, subject, ItemOutcome.Written, string.Empty, report, where);
     }
 
@@ -188,16 +219,33 @@ public sealed class StoreConverter
 
     private async IAsyncEnumerable<SourceUnit> Walk(string path, string prefix, bool top, [EnumeratorCancellation] CancellationToken ct)
     {
-        if (Directory.Exists(path) && MailFormatSniffer.SniffDirectory(path) == MailFormat.Unknown)
+        // A directory or file that cannot be read is said, and the walk goes on with the rest.
+        bool loose = false;
+        string[] entries = [];
+        try
+        {
+            if (Directory.Exists(path) && MailFormatSniffer.SniffDirectory(path) == MailFormat.Unknown)
+            {
+                loose = true;
+                entries = Directory.GetFileSystemEntries(path);
+            }
+        }
+        catch (Exception e) when (IsReadFailure(e))
+        {
+            NotRead(path, e);
+            yield break;
+        }
+
+        if (loose)
         {
             // Not a store: a tree of loose files, visited in name order so that the output is the same on every run.
-            string[] entries = Directory.GetFileSystemEntries(path);
             Array.Sort(entries, StringComparer.Ordinal);
             foreach (string e in entries)
             {
                 ct.ThrowIfCancellationRequested();
                 string name = Path.GetFileName(e);
                 string sub = Directory.Exists(e) ? Join(prefix, name) : prefix;
+                _folderFound |= InFilter(sub);
                 await foreach (SourceUnit u in Walk(e, sub, top: false, ct).ConfigureAwait(false))
                 {
                     yield return u;
@@ -209,22 +257,33 @@ public sealed class StoreConverter
 
         MailContainer? c = null;
         DocumentUnit? doc = null;
+        bool unreadable = false;
         try
         {
-            c = Mail.Open(path, _options.Mime);
+            try
+            {
+                c = Mail.Open(path, _options.Mime);
+            }
+            catch (UnsupportedMailFormatException e) when (DocumentUnit.IsDocument(e.Format))
+            {
+                doc = DocumentUnit.Read(path, e.Format);
+            }
         }
-        catch (UnsupportedMailFormatException e) when (DocumentUnit.IsDocument(e.Format))
-        {
-            doc = DocumentUnit.Read(path, e.Format);
-        }
-        catch (Exception e) when (e is UnsupportedMailFormatException or InvalidDataException or IOException)
+        catch (Exception e) when (e is UnsupportedMailFormatException or InvalidDataException || IsReadFailure(e))
         {
             Report.AddError($"'{path}': {e.Message}");
-            Report.Add(new StoreItemResult(-1, prefix, null, ItemOutcome.Skipped, "Unreadable", new LossReport(), null));
+            unreadable = true;
+        }
+
+        if (unreadable)
+        {
+            yield return new SourceUnit(null, null, prefix);
         }
 
         if (doc is not null)
         {
+            _sourceRead = true;
+            _folderFound |= InFilter(prefix);
             yield return new SourceUnit(null, doc, prefix);
             yield break;
         }
@@ -236,10 +295,29 @@ public sealed class StoreConverter
 
         using (c)
         {
+            _sourceRead = true;
             // A file holding many items (an mbox, a PST) is a folder of its own when it was found while walking a directory.
             string filePrefix = !top && c.IsStore && File.Exists(path) ? Join(prefix, Path.GetFileNameWithoutExtension(path)) : prefix;
-            await foreach (IMailItem item in c.WithCancellation(ct).ConfigureAwait(false))
+            c.OnUnreadable = (inside, e) => NotRead(Path.Combine(path, inside), e);
+            string? storeTop = c.StoreTopPath();
+            await using IAsyncEnumerator<IMailItem> items = c.GetAsyncEnumerator(ct);
+            while (true)
             {
+                try
+                {
+                    if (!await items.MoveNextAsync().ConfigureAwait(false))
+                    {
+                        break;
+                    }
+                }
+                catch (Exception e) when (IsReadFailure(e))
+                {
+                    // What could not be passed over ends this source; the other sources are still converted.
+                    NotRead(path, e);
+                    break;
+                }
+
+                IMailItem item = items.Current;
                 // Maildir++ names a subfolder ".Parent.Child": the dots are the levels.
                 string own = item.Provenance.Folder ?? string.Empty;
                 if (item.Provenance.Format is MailFormat.MaildirFolder or MailFormat.MaildirRoot)
@@ -247,14 +325,36 @@ public sealed class StoreConverter
                     own = own.Replace('.', '/');
                 }
 
-                yield return new SourceUnit(item, null, Join(filePrefix, own));
+                string folder = Join(filePrefix, own);
+                _folderFound |= InFilter(folder);
+                string? inStore = storeTop is null ? null
+                    : own == storeTop ? filePrefix
+                    : own.StartsWith(storeTop + "/", StringComparison.Ordinal) ? Join(filePrefix, own[(storeTop.Length + 1)..])
+                    : folder;
+                yield return new SourceUnit(item, null, folder, inStore);
+            }
+
+            // What the store lost outside any item it returned, and, for a folder asked for that held nothing, whether it is there at all.
+            foreach (string loss in c.ContainerLosses())
+            {
+                Report.AddError($"'{path}': part of the store was not read: {loss}");
+            }
+
+            if (!_folderFound)
+            {
+                _folderFound = c.FolderNames().Any(f => InFilter(Join(filePrefix, f)));
             }
         }
     }
 
+    private static bool IsReadFailure(Exception e) => e is IOException or UnauthorizedAccessException;
+
+    private void NotRead(string path, Exception e) => Report.AddError($"'{path}': part of the store was not read: {e.Message}");
+
     private static string Join(string a, string b) => a.Length == 0 ? b : b.Length == 0 ? a : a + "/" + b;
 
-    private readonly record struct SourceUnit(IMailItem? Item, DocumentUnit? Document, string Folder);
+    // With neither an item nor a document: a file that could not be read.
+    private readonly record struct SourceUnit(IMailItem? Item, DocumentUnit? Document, string Folder, string? StoreFolder = null);
 
     // A calendar or card file (ICS, vCard, jCal, jCard, xCal, xCard): one unit per file.
     private sealed class DocumentUnit

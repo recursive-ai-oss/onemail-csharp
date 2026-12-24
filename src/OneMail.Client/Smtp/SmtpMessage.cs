@@ -40,12 +40,17 @@ public sealed class SmtpMessage
         return new SmtpMessage { Entity = entity };
     }
 
-    /// <summary>A message held as bytes (a complete RFC 5322 message). The bytes are sent as they are, <c>Bcc</c> headers included: take them out first.</summary>
+    /// <summary>A message held as bytes (a complete RFC 5322 message). The bytes are sent as they are, <c>Bcc</c> headers included: take them out first. Line ends and <c>Content-Transfer-Encoding: binary</c> parts are treated as for a tree: with BINARYMIME they go as they are, and without it they are re-encoded as base64 or the send is refused.</summary>
     /// <param name="bytes">The message.</param>
     /// <returns>The message.</returns>
     public static SmtpMessage FromBytes(ReadOnlyMemory<byte> bytes) => new() { Bytes = bytes };
 
-    /// <summary>A message read from a stream, never held whole. The sender and recipients must be given.</summary>
+    /// <summary>
+    /// A message read from a stream, never held whole. The sender and recipients must be given. <c>Content-Transfer-Encoding: binary</c>
+    /// parts of a seekable stream are looked for before sending (the stream is read twice): with BINARYMIME they go as they are, and without
+    /// it the send throws <see cref="SmtpDowngradeRefusedException"/> if normalising line ends would change them. A stream that cannot seek, or one over 2 GiB,
+    /// is refused in the same way, during the data, at a bare CR or LF after such a declaration.
+    /// </summary>
     /// <param name="stream">The message; read once from its current position.</param>
     /// <param name="length">The number of bytes to read, when known (enables the SIZE check); null reads to the end. A seekable stream's remaining length is used when this is null.</param>
     /// <returns>The message.</returns>

@@ -32,6 +32,9 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
     private readonly SortedSet<string> _folders = new(StringComparer.Ordinal);
     private readonly List<OlmDefect> _defects = [];
     private readonly List<OlmDamage> _damage = [];
+    private readonly HashSet<OlmDamage> _damageSet = [];
+    private readonly List<OlmDamage> _lostEntries = [];
+    private const int MaxDamagePerItem = 64;
     private readonly Dictionary<string, List<OlmDamage>> _entryDamage = new(StringComparer.Ordinal);
     private readonly List<long> _headerOffsets = [];
     private readonly Dictionary<string, bool> _verified = new(StringComparer.Ordinal);
@@ -206,6 +209,15 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
             if (_options.Recovery && !Verify(entry, keep: true, out data))
             {
                 Report(OlmDefectKind.EntryDamaged, entry.Name, "records before the damage are kept");
+
+                // Where every byte the entry declares decodes without the checksum, only the checksum is wrong: all of its records are read, and
+                // their items say Partial.
+                if (ReadWhole(entry) is { } whole)
+                {
+                    data?.Dispose();
+                    data = whole;
+                    Report(OlmDefectKind.EntryUnreadable, entry.Name, "the data does not match its checksum; it is read as it decodes");
+                }
             }
 
             // On failure OpenEntry has already put the defect on the archive.
@@ -293,6 +305,8 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
         return ValueTask.CompletedTask;
     }
 
+    internal bool Recovering => _options.Recovery;
+
     internal void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);
 
     internal void Report(OlmDefectKind kind, string entry, string detail) => Report(new OlmDefect(kind, entry, detail));
@@ -302,13 +316,17 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
     internal bool TryGetAttachmentEntry(string name, out ArchiveEntry entry) => _attachments.TryGetValue(name, out entry!);
 
     // Opens an entry's content (a record file or an attachment) from the one zip reader. Returns null, with a defect on the archive, when it cannot be opened.
-    internal Stream? OpenEntry(ArchiveEntry entry, out OlmDefectKind? failure)
+    // With "reportReads" the stream records the defect of a read that fails; the record reader reports its own.
+    internal Stream? OpenEntry(ArchiveEntry entry, out OlmDefectKind? failure, bool reportReads = false)
     {
         ThrowIfDisposed();
         failure = null;
         try
         {
-            return _index.SupportsRandomAccess ? _index.OpenEntryStream(entry) : OpenForward(entry);
+            // Once the shared reader's expansion meter is spent it refuses everything, so each later entry has a reader of its own.
+            bool shared = _index.SupportsRandomAccess && !_meterSpent;
+            Stream s = shared ? _index.OpenEntryStream(entry) : OpenForward(entry, _options.VerifyChecksums);
+            return new OlmEntryStream(s, this, entry, shared, reportReads);
         }
         catch (Exception ex) when (OlmPaths.IsReadFailure(ex))
         {
@@ -318,9 +336,65 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
         }
     }
 
+    // OneArchive counts the expansion ratio over all a reader has read. After the shared reader refuses, entries are read one reader each,
+    // and what those produce together stays within the ratio times the file's own length, so many entries cannot multiply the allowance.
+    private bool _meterSpent;
+    private long _producedAlone;
+
+    internal Stream ReadAlone(ArchiveEntry entry)
+    {
+        ThrowIfDisposed();
+        _meterSpent = true;
+        return OpenForward(entry, _options.VerifyChecksums);
+    }
+
+    internal void ChargeAlone(int bytes)
+    {
+        _producedAlone += bytes;
+        long ratio = _options.MaxExpansionRatio;
+        long grace = 2 * ArchiveLimits.ExpansionRatioGraceBytes;
+        long length = Math.Max(1, _source.Length);
+        if (ratio > 0 && ratio <= (long.MaxValue - grace) / length && _producedAlone > grace + (ratio * length))
+        {
+            throw new CompressionLimitException("zip", nameof(ArchiveLimits.MaxExpansionRatio), ratio, _producedAlone / length);
+        }
+    }
+
+    // For recovery: an entry that failed its check, opened at its own local header with no checksum compared; null when that cannot be done.
+    internal Stream? OpenUnchecked(ArchiveEntry entry)
+    {
+        ThrowIfDisposed();
+        try
+        {
+            return OpenForward(entry, verify: false);
+        }
+        catch (Exception ex) when (OlmPaths.IsReadFailure(ex))
+        {
+            return null;
+        }
+    }
+
+    private OlmEntrySpool? ReadWhole(ArchiveEntry entry)
+    {
+        using Stream? s = entry.Size > 0 ? OpenUnchecked(entry) : null;
+        if (s is null)
+        {
+            return null;
+        }
+
+        OlmEntrySpool spool = OlmEntrySpool.Fill(s, OlmPaths.IsReadFailure, out Exception? failure);
+        if (failure is null && spool.Holds(entry.Size))
+        {
+            return spool;
+        }
+
+        spool.Dispose();
+        return null;
+    }
+
     // A zip read forward through its local headers cannot reopen an entry, so a fresh forward reader starts at the entry's own local header.
     // Its damage records are relative to that start and are moved to file offsets here.
-    private ForwardEntryStream OpenForward(ArchiveEntry entry)
+    private ForwardEntryStream OpenForward(ArchiveEntry entry, bool verify)
     {
         if (entry is not ZipEntry ze)
         {
@@ -335,7 +409,7 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
             var zo = new ZipReaderOptions
             {
                 Limits = new ArchiveLimits { MaxEntryCount = _options.MaxEntryCount, MaxTotalSize = _options.MaxTotalSize, MaxExpansionRatio = _options.MaxExpansionRatio },
-                VerifyChecksum = _options.VerifyChecksums,
+                VerifyChecksum = verify,
                 ForceStreaming = true,
                 Recovery = true,
             };
@@ -369,12 +443,16 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
         foreach (ZipDamage z in records)
         {
             var d = new OlmDamage((OlmDamageKind)(int)z.Kind, z.Offset + shift, z.Length, z.EntryName, z.Reason);
-            if (_damage.Contains(d))
+            if (!_damageSet.Add(d))
             {
                 continue;
             }
 
             _damage.Add(d);
+            if (d.Kind is OlmDamageKind.SkippedBytes or OlmDamageKind.Truncated or OlmDamageKind.DirectoryUnusable && _lostEntries.Count < MaxDamagePerItem)
+            {
+                _lostEntries.Add(d);
+            }
             if (d.Entry is not null)
             {
                 if (!_entryDamage.TryGetValue(d.Entry, out List<OlmDamage>? l))
@@ -384,6 +462,15 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
 
                 l.Add(d);
             }
+        }
+    }
+
+    // Indexed, so that taking the new records does not walk past the old ones each time.
+    private static IEnumerable<ZipDamage> From(IReadOnlyList<ZipDamage> list, int start)
+    {
+        for (int i = start; i < list.Count; i++)
+        {
+            yield return list[i];
         }
     }
 
@@ -397,7 +484,7 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
         IReadOnlyList<ZipDamage> z = _index.Damage;
         if (z.Count > _damageSeen)
         {
-            AddDamage(z.Skip(_damageSeen), 0);
+            AddDamage(From(z, _damageSeen), 0);
             _damageSeen = z.Count;
         }
     }
@@ -497,15 +584,10 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
         if (attachmentMissing)
         {
             SyncDamage();
-            foreach (OlmDamage d in _damage)
-            {
-                // Bytes skipped or a cut-off archive may have taken the attachment's entry with them.
-                if (d.Kind is OlmDamageKind.SkippedBytes or OlmDamageKind.Truncated or OlmDamageKind.DirectoryUnusable)
-                {
-                    partial = true;
-                    damage.Add(d);
-                }
-            }
+            // Bytes skipped or a cut-off archive may have taken the attachment's entry with them. Each item names the first of those places;
+            // Damage lists them all.
+            partial |= _lostEntries.Count > 0;
+            damage.AddRange(_lostEntries);
         }
 
         return Build(partial, ranges, damage, defects);
@@ -578,7 +660,9 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
     {
         var limits = new ArchiveLimits
         {
-            MaxEntryCount = o.MaxEntryCount,
+            // The reader would refuse the whole archive over its count. The index pass keeps the first MaxEntryCount entries instead; the
+            // recovery mode, which holds the directory in memory, keeps the zip reader's refusal.
+            MaxEntryCount = o.Recovery ? o.MaxEntryCount : int.MaxValue,
             MaxTotalSize = o.MaxTotalSize,
             MaxExpansionRatio = o.MaxExpansionRatio,
         };
@@ -609,6 +693,12 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
             ArchiveEntry? e;
             while ((e = _index.GetNextEntry()) is not null)
             {
+                if (seen >= _options.MaxEntryCount && !_options.Recovery)
+                {
+                    Report(OlmDefectKind.ArchiveLimitExceeded, string.Empty, $"more than {_options.MaxEntryCount} entries; the rest are not read");
+                    break;
+                }
+
                 seen++;
                 string name = e.Name;
                 if (_options.Recovery && e is ZipEntry zh)
@@ -775,6 +865,163 @@ internal static class OlmPaths
 
     public static OlmDefectKind Classify(Exception ex, OlmDefectKind fallback) =>
         ex is ArchiveSafetyException or CompressionLimitException ? OlmDefectKind.ArchiveLimitExceeded : fallback;
+}
+
+/// <summary>
+/// An entry's content. A read refused for the expansion ratio by the shared zip reader is taken up again, at the same place, by a reader
+/// of the entry's own: the refusal then stands only for an entry that is over the ratio by itself.
+/// </summary>
+internal sealed class OlmEntryStream(Stream inner, OlmArchive archive, ArchiveEntry entry, bool shared, bool report) : Stream
+{
+    private Stream _inner = inner;
+    private bool _shared = shared;
+    private long _delivered;
+
+    public override bool CanRead => true;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => false;
+
+    public override long Length => throw new NotSupportedException();
+
+    public override long Position
+    {
+        get => throw new NotSupportedException();
+        set => throw new NotSupportedException();
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+    public override int Read(Span<byte> buffer)
+    {
+        try
+        {
+            int n;
+            try
+            {
+                n = _inner.Read(buffer);
+            }
+            catch (CompressionLimitException ex) when (_shared && ex.LimitName == nameof(ArchiveLimits.MaxExpansionRatio))
+            {
+                TakeOver();
+                n = _inner.Read(buffer);
+            }
+
+            if (!_shared)
+            {
+                archive.ChargeAlone(n);
+            }
+
+            _delivered += n;
+            return n;
+        }
+        catch (Exception ex) when (report && OlmPaths.IsReadFailure(ex))
+        {
+            report = false;
+            archive.Report(OlmPaths.Classify(ex, OlmDefectKind.EntryUnreadable), entry.Name, ex.GetType().Name);
+            throw;
+        }
+    }
+
+    private void TakeOver()
+    {
+        _shared = false;
+        _inner.Dispose();
+        _inner = archive.ReadAlone(entry);
+        byte[] skip = new byte[1 << 16];
+        for (long left = _delivered; left > 0;)
+        {
+            int n = _inner.Read(skip, 0, (int)Math.Min(left, skip.Length));
+            if (n == 0)
+            {
+                break;
+            }
+
+            left -= n;
+        }
+    }
+
+    public override void Flush()
+    {
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _inner.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
+}
+
+/// <summary>An entry's stream in recovery: a read that fails on damage ends the stream and is reported once.</summary>
+internal sealed class OlmSurvivingStream(Stream inner, OlmArchive archive, string entry) : Stream
+{
+    private bool _ended;
+
+    public override bool CanRead => true;
+
+    public override bool CanSeek => false;
+
+    public override bool CanWrite => false;
+
+    public override long Length => throw new NotSupportedException();
+
+    public override long Position
+    {
+        get => throw new NotSupportedException();
+        set => throw new NotSupportedException();
+    }
+
+    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+    public override int Read(Span<byte> buffer)
+    {
+        if (_ended)
+        {
+            return 0;
+        }
+
+        try
+        {
+            return inner.Read(buffer);
+        }
+        catch (Exception ex) when (OlmPaths.IsReadFailure(ex))
+        {
+            _ended = true;
+            archive.Report(OlmPaths.Classify(ex, OlmDefectKind.EntryDamaged), entry, "the entry is damaged; the bytes that survive are returned");
+            return 0;
+        }
+    }
+
+    public override void Flush()
+    {
+    }
+
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            inner.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
 }
 
 /// <summary>

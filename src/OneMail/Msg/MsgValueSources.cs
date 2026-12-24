@@ -32,11 +32,11 @@ internal sealed class MsgMissingValue : MapiValueSource
 /// A fixed-length multi-valued property: one stream with the elements back to back (MS-OXMSG 2.1.4.1). A trailing partial element is
 /// kept as a last, short value so that nothing in the stream is dropped.
 /// </summary>
-internal sealed class MsgFixedMultiValue(MsgContainer container, CfbEntry stream, string location, int elementSize) : MapiValueSource
+internal sealed class MsgFixedMultiValue(MsgContainer container, CfbEntry stream, string location, int elementSize, int maxValues) : MapiValueSource
 {
     private byte[]? _data;
 
-    public override int Count => (int)Math.Min(int.MaxValue, (stream.Size + elementSize - 1) / elementSize);
+    public override int Count => (int)Math.Min(maxValues, (stream.Size + elementSize - 1) / elementSize);
 
     public override long GetLength(int index) => Math.Max(0, Math.Min(elementSize, stream.Size - ((long)index * elementSize)));
 

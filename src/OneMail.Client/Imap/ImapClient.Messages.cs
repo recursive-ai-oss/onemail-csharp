@@ -31,6 +31,7 @@ public sealed partial class ImapClient
     public async IAsyncEnumerable<ImapMessage> FetchAsync(ImapSet set, ImapFetchQuery query, bool uid = false, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
+        RequireFetchCapabilities(query);
         ImapCommand cmd = BuildFetch(set, query, uid);
         EnterBusy();
         _inFetch = true;
@@ -152,6 +153,30 @@ public sealed partial class ImapClient
         }
 
         return s;
+    }
+
+    private void RequireFetchCapabilities(ImapFetchQuery q)
+    {
+        if (q.ModSeq || q.ChangedSince is not null)
+        {
+            RequireCondStore();
+        }
+
+        if (q.Vanished && q.ChangedSince is not null)
+        {
+            RequireCapability("QRESYNC");
+        }
+
+        if (q.ObjectIds)
+        {
+            RequireCapability("OBJECTID");
+        }
+
+        if (q.Sections.Any(static s => s.Binary))
+        {
+            // RFC 9051 appendix E: the FETCH side of BINARY is part of IMAP4rev2.
+            RequireCapability("BINARY", "IMAP4rev2");
+        }
     }
 
     private static ImapCommand BuildFetch(ImapSet set, ImapFetchQuery q, bool uid)
@@ -295,7 +320,7 @@ public sealed partial class ImapClient
     /// <exception cref="NotSupportedException">The server has no BINARY.</exception>
     public ValueTask<long> DownloadBinaryAsync(long uid, string section, Stream destination, CancellationToken cancellationToken = default)
     {
-        RequireCapability("BINARY");
+        RequireCapability("BINARY", "IMAP4rev2");
         return DownloadCoreAsync(uid, section, null, null, true, async (ctx, lit, ct) =>
         {
             await lit.CopyToAsync(destination, ct).ConfigureAwait(false);
@@ -317,6 +342,7 @@ public sealed partial class ImapClient
     {
         ArgumentNullException.ThrowIfNull(destination);
         var query = new ImapFetchQuery { Sections = [new ImapSectionRequest(section ?? "", offset, count, binary)] };
+        RequireFetchCapabilities(query);
         ImapCommand cmd = BuildFetch(ImapSet.Of(uid), query, uid: true);
         var answer = new SectionAnswer(uid, section ?? "", binary);
         long written = -1;
@@ -514,6 +540,14 @@ public sealed partial class ImapClient
 
     // ---- search, sort, thread ----
 
+    private void RequireSearchCapabilities(ImapSearch criteria)
+    {
+        if (criteria.NeedsCondStore)
+        {
+            RequireCondStore();
+        }
+    }
+
     /// <summary>Searches the selected mailbox (<c>SEARCH</c>; with return options the ESEARCH form, RFC 4731, when offered).</summary>
     /// <param name="criteria">The criterion.</param>
     /// <param name="uid">True for <c>UID SEARCH</c> (results are UIDs). Default false.</param>
@@ -523,6 +557,7 @@ public sealed partial class ImapClient
     public async ValueTask<ImapSearchResult> SearchAsync(ImapSearch criteria, bool uid = false, ImapSearchReturn returns = ImapSearchReturn.None, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(criteria);
+        RequireSearchCapabilities(criteria);
         bool esearch = returns != ImapSearchReturn.None && HasCapability("ESEARCH");
         ImapCommand cmd = ImapCommand.Create(uid ? "UID" : "SEARCH");
         if (uid)
@@ -608,6 +643,7 @@ public sealed partial class ImapClient
         }
 
         RequireCapability("SORT");
+        RequireSearchCapabilities(criteria);
         ImapCommand cmd = ImapCommand.Create(uid ? "UID" : "SORT");
         if (uid)
         {
@@ -646,6 +682,7 @@ public sealed partial class ImapClient
         ArgumentNullException.ThrowIfNull(criteria);
         string name = algorithm == ImapThreadAlgorithm.References ? "REFERENCES" : "ORDEREDSUBJECT";
         RequireCapability("THREAD=" + name);
+        RequireSearchCapabilities(criteria);
         ImapCommand cmd = ImapCommand.Create(uid ? "UID" : "THREAD");
         if (uid)
         {
@@ -732,6 +769,7 @@ public sealed partial class ImapClient
         cmd.SequenceSet(set.Text);
         if (unchangedSince is { } us)
         {
+            RequireCondStore();
             cmd.Raw("(UNCHANGEDSINCE " + us.ToString(CultureInfo.InvariantCulture) + ")");
         }
 
@@ -913,6 +951,9 @@ public sealed partial class ImapClient
     /// <param name="items">The messages.</param>
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>The new UIDs in order when reported.</returns>
+    /// <exception cref="ArgumentException">A message holds NUL and the server does not offer BINARY (with it, such a message is sent as literal8, RFC 3516).
+    /// Bytes and seekable streams are checked before anything is sent. A stream that cannot seek is checked as it is sent: at a NUL the connection is
+    /// closed inside the message, so that it is not appended (without MULTIAPPEND, messages before it already are).</exception>
     public async ValueTask<ImapAppendResult> AppendAsync(string mailbox, IReadOnlyList<ImapAppendItem> items, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(mailbox);
@@ -926,6 +967,19 @@ public sealed partial class ImapClient
         if (limit is { } max && items.Any(i => i.Length > max))
         {
             throw new ArgumentException("A message is larger than the server's APPENDLIMIT of " + max.ToString(CultureInfo.InvariantCulture) + " octets.", nameof(items));
+        }
+
+        // RFC 9051 §9: a literal holds no NUL (CHAR8). Every message is looked at before the first is sent.
+        bool binary = HasCapability("BINARY");
+        if (!binary)
+        {
+            foreach (ImapAppendItem item in items)
+            {
+                if (HoldsNul(item))
+                {
+                    throw new ArgumentException("A message holds NUL, which an IMAP literal cannot carry, and the server does not offer BINARY.", nameof(items));
+                }
+            }
         }
 
         if (items.Count > 1 && !HasCapability("MULTIAPPEND"))
@@ -943,6 +997,7 @@ public sealed partial class ImapClient
         }
 
         ImapCommand cmd = ImapCommand.Create("APPEND").Mailbox(mailbox);
+        var guards = new List<NulGuardStream>();
         foreach (ImapAppendItem item in items)
         {
             if (item.Flags.Count > 0)
@@ -955,11 +1010,40 @@ public sealed partial class ImapClient
                 cmd.Quoted(FormatInternalDate(d));
             }
 
-            if (item.Stream is { } s) { cmd.Literal(s, item.Length); } else { cmd.Literal(item.Bytes); }
+            // RFC 3516 §4.4: with BINARY a message that holds NUL, or may (a stream that cannot be read ahead), goes as literal8.
+            if (item.Stream is not { } s)
+            {
+                if (binary && HoldsNul(item)) { cmd.BinaryLiteral(item.Bytes); } else { cmd.Literal(item.Bytes); }
+            }
+            else if (binary && (!s.CanSeek || HoldsNul(item)))
+            {
+                cmd.BinaryLiteral(s, item.Length);
+            }
+            else if (!s.CanSeek)
+            {
+                var guard = new NulGuardStream(s);
+                guards.Add(guard);
+                cmd.Literal(guard, item.Length);
+            }
+            else
+            {
+                cmd.Literal(s, item.Length);
+            }
         }
 
         ImapResponseCode? appendUid = null;
-        ImapCommandResult r = await RunAsync(cmd, throwOnFailure: false, ct: cancellationToken).ConfigureAwait(false);
+        ImapCommandResult r;
+        try
+        {
+            r = await RunAsync(cmd, throwOnFailure: false, ct: cancellationToken).ConfigureAwait(false);
+        }
+        catch (ArgumentException) when (guards.Any(static g => g.Found))
+        {
+            // Part of the command is out. Closing inside the literal leaves it incomplete, so the server appends nothing of it.
+            await _raw.Connection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+
         if (!r.IsOk)
         {
             throw new ImapCommandException(r.Completion);
@@ -1001,6 +1085,48 @@ public sealed partial class ImapClient
             }
 
             return null;
+        }
+    }
+
+    // A stream that can seek is read and put back; one that cannot is not looked at here (see NulGuardStream).
+    private static bool HoldsNul(ImapAppendItem item)
+    {
+        if (item.Stream is not { } stream)
+        {
+            return item.Bytes.Span.Contains((byte)0);
+        }
+
+        if (!stream.CanSeek)
+        {
+            return false;
+        }
+
+        long origin = stream.Position;
+        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
+        {
+            for (long left = item.Length; left > 0;)
+            {
+                int n = stream.Read(buffer, 0, (int)Math.Min(left, buffer.Length));
+                if (n == 0)
+                {
+                    break;
+                }
+
+                if (buffer.AsSpan(0, n).Contains((byte)0))
+                {
+                    return true;
+                }
+
+                left -= n;
+            }
+
+            return false;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+            stream.Position = origin;
         }
     }
 

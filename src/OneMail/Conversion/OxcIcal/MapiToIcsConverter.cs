@@ -61,6 +61,7 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
             report.Add("mapi", "PidTagMessageClass", LossKind.Dropped, "MessageClassNotCarried", $"'{source.MessageClass}' is not an appointment, meeting or task class; no iCalendar component was written.");
         }
 
+        SourceLosses.Add(source, report);
         return new ConversionResult<Calendar.ContentDocument>(doc, report);
     }
 
@@ -92,6 +93,18 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
     ];
 
     internal static readonly HashSet<ushort> DerivedTags = [0x0060, 0x0061, 0x0062, 0x0C17];
+
+    private static void Description(LossReport report, IcsComponent e, string body, string path = "")
+    {
+        string text = body.TrimEnd('\r', '\n');
+        if (text.Length < body.Length)
+        {
+            report.Add("mapi", "PidTagBody", LossKind.Internal, "TrailingLineBreaksNotCarried", "Line breaks at the end of the body are not written.", path);
+        }
+
+        TextLines.Report(report, text, path);
+        e.SetText("DESCRIPTION", text);
+    }
 
     private sealed class Exporter(OxcIcalExportOptions o, LossReport report, Calendar.Component cal, OutlookAppointment a)
     {
@@ -295,7 +308,11 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
             byte[]? g = a.GlobalObjectId;
             if (g is { Length: > 52 } && g.AsSpan(40).StartsWith("vCal-Uid\u0001\0\0\0"u8))
             {
-                return Encoding.UTF8.GetString(g.AsSpan(52));
+                // Outlook and Exchange end the data with NUL, which a content line cannot hold.
+                if (Encoding.UTF8.GetString(g.AsSpan(52)).TrimEnd('\0') is { Length: > 0 } uid)
+                {
+                    return uid;
+                }
             }
 
             if (g is { Length: >= 20 })
@@ -314,6 +331,7 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
         {
             MapiMessage m = a.Message;
             var org = a.Organizer;
+            Sender(e, m);
             bool response = a.Kind is OutlookAppointmentKind.MeetingResponseAccepted or OutlookAppointmentKind.MeetingResponseTentative or OutlookAppointmentKind.MeetingResponseDeclined;
             if (response)
             {
@@ -386,6 +404,45 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
             }
         }
 
+        // The organizer is the sent-representing group. A sender who is someone else (a delegate) is X-MS-OLK-SENDER, on meetings only
+        // (MS-OXCICAL 2.1.3.1.1.20.61); a sender who is the organizer is not written, and the import takes it from ORGANIZER.
+        private void Sender(IcsComponent e, MapiMessage m)
+        {
+            string? name = m.GetString(MapiPid.SenderName);
+            string? address = a.SenderSmtp;
+            string? forName = m.GetString(MapiPid.SentRepresentingName);
+            string? forAddress = a.SentRepresentingSmtp;
+            if ((name is null && address is null) || (forName is null && forAddress is null))
+            {
+                return; // no sender, or the sender stands as the organizer
+            }
+
+            void Lost(LossKind kind, string why) => report.Add("mapi", "PidTagSenderName", kind, "SenderNotCarried", why);
+
+            if (address is not null && string.Equals(address, forAddress, StringComparison.OrdinalIgnoreCase))
+            {
+                if (name is not null && name != forName)
+                {
+                    Lost(LossKind.Approximated, "The sender has the organizer's address under another name; the organizer's name is kept.");
+                }
+            }
+            else if (address is null)
+            {
+                if (name != forName || forAddress is not null)
+                {
+                    Lost(LossKind.Dropped, "The sender has no SMTP address.");
+                }
+            }
+            else if (forAddress is null || !a.IsMeeting || !o.MicrosoftExtensions)
+            {
+                Lost(LossKind.Dropped, "The sender is not the organizer, and X-MS-OLK-SENDER is not written for this item.");
+            }
+            else
+            {
+                e.Component.Add(Person("X-MS-OLK-SENDER", name, address));
+            }
+        }
+
         private static Calendar.ContentProperty Person(string name, string? cn, string address)
         {
             Calendar.ContentProperty p = new(name, "mailto:" + address);
@@ -411,7 +468,7 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
 
             if (m.Body is { Length: > 0 } body)
             {
-                e.SetText("DESCRIPTION", body.TrimEnd('\r', '\n'));
+                Description(report, e, body);
             }
 
             if (m.Properties.Get(MapiPid.Html) is { } html && HtmlText(html) is { Length: > 0 } ht)
@@ -537,7 +594,7 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
 
             if (em?.Body is { Length: > 0 } body)
             {
-                e.SetText("DESCRIPTION", body.TrimEnd('\r', '\n'));
+                Description(report, e, body, "exception");
             }
 
             uint? busy = em?.Properties.Get(OutlookNames.BusyStatus, MapiType.Integer32)?.AsInt32() is { } bi ? (uint)bi : x.Info.BusyStatus;
@@ -637,6 +694,19 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
 
     private sealed class TaskExporter(LossReport report, Calendar.Component cal, OutlookTask t)
     {
+        // What the VTODO below is written from. The appointment's sets hold much that a task does not write (location, reminder, organizer, HTML).
+        private static readonly HashSet<MapiNamedProperty> TaskCarried =
+        [
+            OutlookNames.TaskGlobalId, OutlookNames.TaskStatus, OutlookNames.PercentComplete, OutlookNames.TaskStartDate, OutlookNames.TaskDueDate,
+            OutlookNames.TaskDateCompleted, OutlookNames.TaskRecurrence, OutlookNames.TaskComplete,
+        ];
+
+        private static readonly HashSet<ushort> TaskCarriedTags =
+        [
+            MapiPid.MessageClass, MapiPid.Subject, MapiPid.NormalizedSubject, MapiPid.SubjectPrefix, MapiPid.Sensitivity, MapiPid.Importance, MapiPid.Body,
+            MapiPid.LastModificationTime,
+        ];
+
         public void Run()
         {
             Calendar.Component todo = new("VTODO");
@@ -654,7 +724,7 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
 
             if (m.Body is { Length: > 0 } body)
             {
-                e.SetText("DESCRIPTION", body.TrimEnd('\r', '\n'));
+                Description(report, e, body);
             }
 
             // MS-OXOTASK dates are calendar days: they are written as DATE values.
@@ -719,17 +789,19 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
             {
                 if (p.Name is { } n)
                 {
-                    if (Carried.Contains(n) || n == Exporter.Keywords)
+                    if (TaskCarried.Contains(n) || n == Exporter.Keywords)
                     {
                         continue;
                     }
 
-                    report.Add("mapi", n.ToString(), Derived.Contains(n) ? LossKind.Internal : LossKind.Dropped, Derived.Contains(n) ? "DerivedProperty" : "NoIcalMapping",
-                        Derived.Contains(n) ? "Recomputed from the iCalendar fields on import." : "MS-OXCICAL maps no VTODO field from this property.");
+                    // A reminder that is off is nothing to lose.
+                    bool derived = Derived.Contains(n) || (!t.ReminderSet && (n == OutlookNames.ReminderSet || n == OutlookNames.ReminderDelta));
+                    report.Add("mapi", n.ToString(), derived ? LossKind.Internal : LossKind.Dropped, derived ? "DerivedProperty" : "NoIcalMapping",
+                        derived ? "Recomputed from the iCalendar fields on import." : "MS-OXCICAL maps no VTODO field from this property.");
                     continue;
                 }
 
-                if (CarriedTags.Contains(p.Id) || p.Id == MapiPid.MessageClass)
+                if (TaskCarriedTags.Contains(p.Id))
                 {
                     continue;
                 }

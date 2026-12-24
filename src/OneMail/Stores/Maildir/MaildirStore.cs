@@ -104,6 +104,40 @@ public sealed class MaildirStore
         }
     }
 
+    // Set by a caller that goes on past what cannot be read and says so; with none, a read failure is thrown.
+    internal Action<string, Exception>? OnUnreadable { get; set; }
+
+    // Where the files of one folder are now, for messages another client has renamed since they were listed.
+    private const int MaxRelists = 64;
+    private string? _renamedFolder;
+    private Dictionary<string, MaildirEntry> _renamed = new(StringComparer.Ordinal);
+    private int _relists;
+
+    // A change of flags renames the file and keeps the unique part. The folder is listed again only when what is known is out of date, and at
+    // most 64 times, so that a client marking the whole folder while it is read does not make the reading quadratic.
+    internal bool TryFindRenamed(MaildirEntry gone, out MaildirEntry now)
+    {
+        if (_renamedFolder != gone.Folder)
+        {
+            (_renamedFolder, _relists) = (gone.Folder, 0);
+            _renamed.Clear();
+        }
+
+        if (!(_renamed.TryGetValue(gone.Name.Unique, out now) && now.Path != gone.Path && _fs.FileExists(now.Path)) && _relists < MaxRelists)
+        {
+            _relists++;
+            _renamed = new(StringComparer.Ordinal);
+            foreach (MaildirEntry e in Enumerate(gone.Folder))
+            {
+                _renamed[e.Name.Unique] = e;
+            }
+
+            _renamed.TryGetValue(gone.Name.Unique, out now);
+        }
+
+        return now.Path is not null && now.Path != gone.Path;
+    }
+
     /// <summary>The file system the store reads and writes.</summary>
     public IStoreFileSystem FileSystem => _fs;
 
@@ -132,6 +166,22 @@ public sealed class MaildirStore
             {
                 subs.Add(f.Name[1..]);
             }
+            else if (OnUnreadable is not null && f.IsDirectory && f.Name.Length > 1 && f.Name[0] == '.')
+            {
+                // A directory that cannot be searched does not look like a folder, and would be passed over without a word.
+                string dir = Join(_root, f.Name);
+                try
+                {
+                    if (_fs.List(dir).Any(c => c.Name is "cur" or "new"))
+                    {
+                        OnUnreadable(dir, new UnauthorizedAccessException("The folder cannot be searched."));
+                    }
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    OnUnreadable(dir, e);
+                }
+            }
         }
 
         subs.Sort(StringComparer.Ordinal);
@@ -157,20 +207,46 @@ public sealed class MaildirStore
 
     /// <summary>Enumerates the messages of one folder.</summary>
     /// <param name="folder">The folder name; empty for the Maildir itself.</param>
-    /// <returns>The entries, <c>cur</c> first, each directory by file name.</returns>
+    /// <returns>The entries, <c>cur</c> first, each directory by file name. Both directories are listed before the first entry, so that a message
+    /// a client moves from <c>new</c> to <c>cur</c> meanwhile is not missed; its entry may then name a file that has been renamed.</returns>
     public IEnumerable<MaildirEntry> Enumerate(string folder = "")
     {
         string dir = FolderPath(folder);
         FolderContext ctx = LoadContext(folder, dir);
-        foreach (MaildirSubdirectory sub in new[] { MaildirSubdirectory.Cur, MaildirSubdirectory.New })
+
+        // Both directories are listed before the first entry goes out, new first: a client moves a message from new to cur at any time, and
+        // listed the other way round, or only when its turn came, such a message would be in neither listing.
+        List<StoreFileInfo> fresh = ListMessages(Join(dir, "new"));
+        List<StoreFileInfo> current = ListMessages(Join(dir, "cur"));
+        if (fresh.Count > 0 && current.Count > 0)
         {
-            string subName = sub == MaildirSubdirectory.Cur ? "cur" : "new";
-            List<StoreFileInfo> files = [.. _fs.List(Join(dir, subName)).Where(f => !f.IsDirectory && f.Name[0] != '.')];
+            var moved = new HashSet<string>(current.Select(f => MaildirName.Parse(f.Name).Unique), StringComparer.Ordinal);
+            fresh.RemoveAll(f => moved.Contains(MaildirName.Parse(f.Name).Unique) && !_fs.FileExists(Join(Join(dir, "new"), f.Name)));
+        }
+
+        foreach (StoreFileInfo f in current)
+        {
+            yield return MakeEntry(folder, dir, MaildirSubdirectory.Cur, "cur", f, ctx);
+        }
+
+        foreach (StoreFileInfo f in fresh)
+        {
+            yield return MakeEntry(folder, dir, MaildirSubdirectory.New, "new", f, ctx);
+        }
+    }
+
+    private List<StoreFileInfo> ListMessages(string directory)
+    {
+        try
+        {
+            List<StoreFileInfo> files = [.. _fs.List(directory).Where(f => !f.IsDirectory && f.Name[0] != '.')];
             files.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
-            foreach (StoreFileInfo f in files)
-            {
-                yield return MakeEntry(folder, dir, sub, subName, f, ctx);
-            }
+            return files;
+        }
+        catch (Exception e) when (OnUnreadable is not null && e is IOException or UnauthorizedAccessException)
+        {
+            OnUnreadable(directory, e);
+            return [];
         }
     }
 
@@ -223,11 +299,7 @@ public sealed class MaildirStore
     public MaildirEntry Deliver(ReadOnlyMemory<byte> message, string folder = "", MessageMarks marks = MessageMarks.None, IEnumerable<string>? keywords = null)
     {
         (string unique, string tmp) = BeginDelivery(folder);
-        using (Stream s = _fs.CreateNew(tmp))
-        {
-            s.Write(message.Span);
-        }
-
+        WriteTmp(tmp, message);
         return FinishDelivery(folder, unique, tmp, marks, keywords);
     }
 
@@ -244,11 +316,7 @@ public sealed class MaildirStore
     public string DeliverPath(ReadOnlyMemory<byte> message, string folder = "", MessageMarks marks = MessageMarks.None, IEnumerable<string>? keywords = null)
     {
         (string unique, string tmp) = BeginDelivery(folder);
-        using (Stream s = _fs.CreateNew(tmp))
-        {
-            s.Write(message.Span);
-        }
-
+        WriteTmp(tmp, message);
         return PlaceDelivery(folder, unique, tmp, marks, keywords);
     }
 
@@ -367,22 +435,43 @@ public sealed class MaildirStore
 
     private FolderContext LoadContext(string folder, string dir)
     {
-        string[] names = LoadDovecotKeywords(dir);
+        string[] names = [];
+        try
+        {
+            names = LoadDovecotKeywords(dir);
+        }
+        catch (Exception e) when (OnUnreadable is not null && e is IOException or UnauthorizedAccessException)
+        {
+            OnUnreadable(Join(dir, "dovecot-keywords"), e);
+        }
+
         Dictionary<string, long> uids = new(StringComparer.Ordinal);
         string uidPath = Join(dir, "dovecot-uidlist");
         if (_fs.FileExists(uidPath))
         {
-            ParseUidList(ReadAll(uidPath), uids);
+            ReadControlFile(uidPath, b => ParseUidList(b, uids));
         }
 
         Dictionary<string, List<string>> courier = new(StringComparer.Ordinal);
         string courierPath = Join(Join(dir, "courierimapkeywords"), ":list");
         if (_fs.FileExists(courierPath))
         {
-            ParseCourierList(ReadAll(courierPath), courier);
+            ReadControlFile(courierPath, b => ParseCourierList(b, courier));
         }
 
         return new FolderContext { KeywordNames = names, Uids = uids, CourierKeywords = courier };
+    }
+
+    private void ReadControlFile(string path, Action<byte[]> parse)
+    {
+        try
+        {
+            parse(ReadAll(path));
+        }
+        catch (Exception e) when (OnUnreadable is not null && e is IOException or UnauthorizedAccessException)
+        {
+            OnUnreadable(path, e);
+        }
     }
 
     private byte[] ReadAll(string path)
@@ -570,14 +659,57 @@ public sealed class MaildirStore
 
     private string PlaceDelivery(string folder, string unique, string tmp, MessageMarks marks, IEnumerable<string>? keywords)
     {
-        string dir = FolderPath(folder);
-        marks &= ~MessageMarks.Recent;
-        string letters = KeywordLetters(folder, dir, keywords);
-        bool flagged = marks != MessageMarks.None || letters.Length > 0;
-        string name = flagged ? MaildirName.Build(unique, marks, letters, null, _options.InfoSeparator) : unique;
-        string target = Join(Join(dir, flagged ? "cur" : "new"), name);
-        _fs.Rename(tmp, target);
-        return target;
+        try
+        {
+            string dir = FolderPath(folder);
+            marks &= ~MessageMarks.Recent;
+            string letters = KeywordLetters(folder, dir, keywords);
+            bool flagged = marks != MessageMarks.None || letters.Length > 0;
+            string name = flagged ? MaildirName.Build(unique, marks, letters, null, _options.InfoSeparator) : unique;
+            string target = Join(Join(dir, flagged ? "cur" : "new"), name);
+            _fs.Rename(tmp, target);
+            return target;
+        }
+        catch
+        {
+            // Nothing was delivered, so nothing stays under tmp.
+            _fs.Delete(tmp);
+            throw;
+        }
+    }
+
+    private void WriteTmp(string tmp, ReadOnlyMemory<byte> message)
+    {
+        Stream s = _fs.CreateNew(tmp);
+        try
+        {
+            using (s)
+            {
+                s.Write(message.Span);
+            }
+        }
+        catch
+        {
+            _fs.Delete(tmp);
+            throw;
+        }
+    }
+
+    // Those of the keywords that have a Dovecot letter in the folder already, or can still be given one.
+    internal List<string> KeywordsThatFit(string folder, IEnumerable<string> keywords)
+    {
+        string[] names = LoadDovecotKeywords(FolderPath(folder));
+        int free = 26 - names.Count(n => !string.IsNullOrEmpty(n));
+        List<string> fit = [];
+        foreach (string keyword in keywords.Distinct(StringComparer.Ordinal))
+        {
+            if (names.Contains(keyword) || free-- > 0)
+            {
+                fit.Add(keyword);
+            }
+        }
+
+        return fit;
     }
 
     // Keyword names -> Dovecot letters, extending dovecot-keywords for names it does not hold yet.

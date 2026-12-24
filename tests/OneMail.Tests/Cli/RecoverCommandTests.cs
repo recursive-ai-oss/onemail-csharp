@@ -97,4 +97,49 @@ public sealed class RecoverCommandTests
         Assert.Equal(1, RecoverCommand.Run(["/no/such/file.olm", Path.Combine(Path.GetTempPath(), "never")], new StringWriter(), new StringWriter()));
         Assert.Equal(2, RecoverCommand.Run(["--bogus", "a", "b"], new StringWriter(), new StringWriter()));
     }
+
+    [Fact]
+    public void NothingAlreadyInTheOutputDirectoryIsReplacedAndAFileThatIsNoStoreFails()
+    {
+        string dir = Temp();
+        try
+        {
+            string input = Path.Combine(dir, "Inbox.dbx");
+            File.WriteAllBytes(input, DbxTestBuilder.MessageDatabase([new DbxTestMessage { Text = "Subject: a\r\n\r\nb"u8.ToArray(), Subject = "a" }], new DbxBuild { Deleted = new HashSet<int> { 0 } }));
+            string output = Path.Combine(dir, "out");
+            Directory.CreateDirectory(output);
+            string kept = Path.Combine(output, "recovery-report.json");
+            File.WriteAllText(kept, "mine");
+            StringWriter error = new();
+            Assert.Equal(1, RecoverCommand.Run([input, output], new StringWriter(), error));
+            Assert.Contains("not empty", error.ToString(), StringComparison.Ordinal);
+            Assert.Equal("mine", File.ReadAllText(kept));
+            Assert.Single(Directory.GetFileSystemEntries(output));
+
+            foreach ((string name, byte[] bytes) in new[] { ("one.eml", "Subject: a\r\n\r\nb"u8.ToArray()), ("other.zip", OtherZip()) })
+            {
+                string other = Path.Combine(dir, name);
+                File.WriteAllBytes(other, bytes);
+                error = new StringWriter();
+                Assert.Equal(1, RecoverCommand.Run([other, Path.Combine(dir, name + ".out")], new StringWriter(), error));
+                Assert.NotEmpty(error.ToString());
+            }
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static byte[] OtherZip()
+    {
+        using var ms = new MemoryStream();
+        using (var z = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using Stream s = z.CreateEntry("word/document.xml").Open();
+            s.Write("<document/>"u8);
+        }
+
+        return ms.ToArray();
+    }
 }

@@ -28,7 +28,7 @@ public sealed record TextToHtmlOptions
     /// <summary>The input is cut after this many characters (<see cref="BodyIssueKind.InputTruncated"/>). Default 16,777,216.</summary>
     public int MaxInputChars { get; init; } = 16 * 1024 * 1024;
 
-    /// <summary>The output stops growing at this many characters (<see cref="BodyIssueKind.OutputTruncated"/>). Default 64 MiChars.</summary>
+    /// <summary>No content is written past this many characters (<see cref="BodyIssueKind.OutputTruncated"/>); the tags open at that point, and the end of the document, still follow. Default 64 MiChars.</summary>
     public int MaxOutputChars { get; init; } = 64 * 1024 * 1024;
 
     /// <summary>Quote levels beyond this nest no deeper (<see cref="BodyIssueKind.QuoteDepthCapped"/>). Default 32.</summary>
@@ -91,12 +91,6 @@ public static class TextToHtml
         bool control = false;
         foreach (FlowedParagraph para in paragraphs)
         {
-            if (sb.Length > o.MaxOutputChars)
-            {
-                issues.Add(new BodyIssue(BodyIssueKind.OutputTruncated));
-                break;
-            }
-
             if (para.Text.Length == 0)
             {
                 if (inP)
@@ -106,6 +100,12 @@ public static class TextToHtml
                 }
 
                 continue;
+            }
+
+            if (sb.Length >= o.MaxOutputChars)
+            {
+                issues.Add(new BodyIssue(BodyIssueKind.OutputTruncated));
+                break;
             }
 
             int want = para.QuoteDepth;
@@ -147,7 +147,12 @@ public static class TextToHtml
                 inP = true;
             }
 
-            control |= AppendLine(sb, para.Text, o);
+            control |= AppendLine(sb, para.Text, o, out bool cut);
+            if (cut)
+            {
+                issues.Add(new BodyIssue(BodyIssueKind.OutputTruncated));
+                break;
+            }
         }
 
         if (inP)
@@ -173,14 +178,23 @@ public static class TextToHtml
         return new BodyConversion(sb.ToString(), issues);
     }
 
-    // Writes one line: escaped, spaces kept, links found. Returns true when it dropped a control character.
-    private static bool AppendLine(StringBuilder sb, string line, TextToHtmlOptions o)
+    // Writes one line: escaped, spaces kept, links found. Returns true when it dropped a control character. A link, an entity or a
+    // surrogate pair is written whole or not at all: "cut" says the output limit stopped the line.
+    private static bool AppendLine(StringBuilder sb, string line, TextToHtmlOptions o, out bool cut)
     {
+        cut = false;
         bool dropped = false;
         bool prevSpace = true; // a space at the start of the line must survive, so it is written as &nbsp;
         int i = 0;
+        int mark = sb.Length;
         while (i < line.Length)
         {
+            if (sb.Length > o.MaxOutputChars)
+            {
+                break;
+            }
+
+            mark = sb.Length;
             if (o.DetectLinks && TryLink(line, i, out int len, out string href))
             {
                 sb.Append("<a href=\"");
@@ -257,6 +271,12 @@ public static class TextToHtml
             }
 
             i++;
+        }
+
+        if (sb.Length > o.MaxOutputChars)
+        {
+            sb.Length = mark; // the last piece did not fit
+            cut = true;
         }
 
         return dropped;

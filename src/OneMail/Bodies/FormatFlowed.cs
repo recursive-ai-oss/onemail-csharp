@@ -17,7 +17,7 @@ public readonly record struct FlowedParagraph(int QuoteDepth, string Text);
 /// Neither direction throws. Line endings may be CRLF, LF or a lone CR is treated as text; a missing final line ending is accepted.
 /// The decoder follows RFC 3676 §4.5: a line is flowed when it ends in a space after the quote prefix and space-stuffing are
 /// removed, except the signature separator <c>"-- "</c>; a flowed line joins the line after it only when that line has the same quote
-/// depth; <c>DelSp=yes</c> removes the one trailing space of each soft break.
+/// depth and is not the separator; <c>DelSp=yes</c> removes the one trailing space of each soft break.
 /// </remarks>
 public static class FormatFlowed
 {
@@ -59,7 +59,8 @@ public static class FormatFlowed
             bool flowed = line.Length > 0 && line[^1] == ' ' && !signature;
             ReadOnlySpan<char> content = flowed && delSp ? line[..^1] : line;
 
-            if (open is not null && openDepth != depth)
+            // A change of quote depth ends a paragraph (RFC 3676 §4.5), and so does the signature separator (§4.3).
+            if (open is not null && (openDepth != depth || signature))
             {
                 result.Add(new FlowedParagraph(openDepth, open.ToString()));
                 open = null;

@@ -256,4 +256,19 @@ public class DbxRecoveryTests
             Assert.All(got, g => Assert.NotEqual(RecoveryStatus.Live, g.Provenance.Status));
         }
     }
+
+    [Fact]
+    public void APointerIntoBytesThatAreNoObjectEndsTheChainAsABadPointer()
+    {
+        List<DbxTestMessage> msgs = Messages(4);
+        byte[] file = DbxTestBuilder.MessageDatabase(msgs, new DbxBuild { Deleted = new HashSet<int> { 3 } });
+        int text = file.AsSpan().IndexOf(msgs[3].Text.AsSpan(0x200 + 4, 64));
+        Assert.True(text > 0);
+        file.AsSpan(text - 4 - 16, 0x210).Clear();   // the whole second segment, its header included
+
+        DbxRecoveredMessage head = Assert.Single(Recover(file), m => m.Content.Span.IndexOf("Subject: Message 3"u8) >= 0);
+        Assert.Equal(RecoveryStatus.Partial, head.Provenance.Status);
+        Assert.Contains(head.Provenance.Defects, d => d.Code == nameof(DbxRecoveryDefect.ChainEndsAtBadPointer));
+        Assert.DoesNotContain(head.Provenance.Defects, d => d.Code == nameof(DbxRecoveryDefect.ChainContinuesIntoOtherObject));
+    }
 }

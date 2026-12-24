@@ -94,6 +94,8 @@ public sealed class Pop3RawConnection : IAsyncDisposable, IDisposable
     /// <returns>The response.</returns>
     public Pop3Response ReadResponse() => Pop3Response.Parse(Connection.Reader.ReadLine().Span);
 
+    // The command word is ASCII. Arguments go out as UTF-8: a user name or password may be UTF-8 after UTF8 (RFC 6856 §2), and a
+    // server that does not take it refuses the command, where a substitute character would change what was asked.
     private static string Line(string command, string? arguments)
     {
         ArgumentNullException.ThrowIfNull(command);
@@ -114,7 +116,7 @@ public sealed class Pop3RawConnection : IAsyncDisposable, IDisposable
     public async ValueTask SendAsync(string command, string? arguments = null, bool flush = true, CancellationToken cancellationToken = default)
     {
         EnsureIdle();
-        Connection.Writer.WriteAscii(Line(command, arguments));
+        Connection.Writer.WriteUtf8(Line(command, arguments));
         Connection.Writer.WriteCrLf();
         if (flush)
         {
@@ -145,7 +147,7 @@ public sealed class Pop3RawConnection : IAsyncDisposable, IDisposable
     public async ValueTask<Pop3Response> CommandAsync(string command, string? arguments = null, CancellationToken cancellationToken = default)
     {
         EnsureIdle();
-        Connection.Writer.WriteAscii(Line(command, arguments));
+        Connection.Writer.WriteUtf8(Line(command, arguments));
         Connection.Writer.WriteCrLf();
         await Connection.Writer.FlushAsync(cancellationToken).ConfigureAwait(false);
         return await ReadResponseAsync(cancellationToken).ConfigureAwait(false);
@@ -158,7 +160,7 @@ public sealed class Pop3RawConnection : IAsyncDisposable, IDisposable
     public Pop3Response Command(string command, string? arguments = null)
     {
         EnsureIdle();
-        Connection.Writer.WriteAscii(Line(command, arguments));
+        Connection.Writer.WriteUtf8(Line(command, arguments));
         Connection.Writer.WriteCrLf();
         Connection.Writer.Flush();
         return ReadResponse();
@@ -229,21 +231,35 @@ public sealed class Pop3RawConnection : IAsyncDisposable, IDisposable
     /// <param name="uidl">True for UIDL (RFC 1939 §7), false for LIST.</param>
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>The response and, when +OK, the entries (lines that do not parse are skipped).</returns>
+    /// <remarks>A line that is not a number and a value is left out of the entries, and the returned response carries a <see cref="ProtocolDefectKind.Malformed"/> defect that says how many.</remarks>
     public async ValueTask<(Pop3Response Response, IReadOnlyList<Pop3ListEntry> Entries)> ListAsync(bool uidl = false, CancellationToken cancellationToken = default)
     {
         (Pop3Response r, Pop3DotStream? body) = await MultilineAsync(uidl ? "UIDL" : "LIST", null, cancellationToken).ConfigureAwait(false);
         var entries = new List<Pop3ListEntry>();
         if (body is not null)
         {
+            int index = 0, unread = 0, first = 0;
             foreach (string line in await ReadTextLinesAsync(body, cancellationToken).ConfigureAwait(false))
             {
                 // "number SP value" (RFC 1939 §5, §7): read in place, so a listing of thousands of messages makes one string per entry and no arrays.
                 ReadOnlySpan<char> text = line.AsSpan().TrimStart(' ');
+                index++;
                 int space = text.IndexOf(' ');
                 if (space > 0 && int.TryParse(text[..space], NumberStyles.None, CultureInfo.InvariantCulture, out int n) && text[(space + 1)..].Trim() is { Length: > 0 } value)
                 {
                     entries.Add(new Pop3ListEntry(n, value.ToString()));
                 }
+                else if (!text.IsWhiteSpace() && unread++ == 0)
+                {
+                    first = index;
+                }
+            }
+
+            if (unread > 0)
+            {
+                string message = unread.ToString(CultureInfo.InvariantCulture) + " line(s) of the listing are not \"number value\" and are not among the entries; the first is line "
+                    + first.ToString(CultureInfo.InvariantCulture) + ".";
+                r = new Pop3Response(r.Kind, r.Text, r.Code, [.. r.Defects, new ProtocolDefect(ProtocolDefectKind.Malformed, 0, message)]);
             }
         }
 
@@ -314,6 +330,7 @@ public sealed class Pop3RawConnection : IAsyncDisposable, IDisposable
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>The final status: +OK on success.</returns>
     /// <exception cref="InvalidOperationException">The mechanism needs an encrypted connection and this one is not.</exception>
+    /// <exception cref="SaslException">The mechanism refused what the server sent (for SCRAM, among others, a wrong proof), or the server reported success before the exchange had ended (SCRAM, GSSAPI). The connection is closed.</exception>
     public ValueTask<Pop3Response> AuthenticateAsync(SaslMechanism mechanism, CancellationToken cancellationToken = default) =>
         AuthenticateCore(false, mechanism, cancellationToken);
 
@@ -322,7 +339,10 @@ public sealed class Pop3RawConnection : IAsyncDisposable, IDisposable
     /// <returns>The final status.</returns>
     public Pop3Response Authenticate(SaslMechanism mechanism) => SyncBridge.Run(AuthenticateCore(true, mechanism, default));
 
-    private async ValueTask<Pop3Response> AuthenticateCore(bool sync, SaslMechanism mechanism, CancellationToken ct)
+    private ValueTask<Pop3Response> AuthenticateCore(bool sync, SaslMechanism mechanism, CancellationToken ct) =>
+        SaslMechanism.CloseOnFailureAsync(sync, Connection, Exchange(sync, mechanism, ct));
+
+    private async ValueTask<Pop3Response> Exchange(bool sync, SaslMechanism mechanism, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(mechanism);
         EnsureIdle();
@@ -332,23 +352,40 @@ public sealed class Pop3RawConnection : IAsyncDisposable, IDisposable
         }
 
         ProtocolWriter w = Connection.Writer;
+        mechanism.Begin();
         w.WriteAscii("AUTH " + mechanism.CheckedName);
-        bool initialSent = false;
+        byte[]? held = null;
         if (mechanism.ClientFirst)
         {
             byte[] init = mechanism.GetInitialResponse() ?? [];
-            w.WriteAscii(" ");
-            if (init.Length == 0) { w.WriteAscii("="); } else { w.WriteSecretAscii(Convert.ToBase64String(init)); }
-            initialSent = true;
+            string encoded = init.Length == 0 ? "=" : Convert.ToBase64String(init);
+
+            // RFC 5034 §4: an initial response that would take the AUTH line past 255 octets (RFC 2449 §4),
+            // with CRLF, is not sent on it; it answers the server's empty challenge instead.
+            if ("AUTH ".Length + mechanism.Name.Length + 1 + encoded.Length + 2 > 255)
+            {
+                held = init;
+            }
+            else
+            {
+                w.WriteAscii(" ");
+                if (init.Length == 0) { w.WriteAscii(encoded); } else { w.WriteSecretAscii(encoded); }
+            }
         }
 
         w.WriteCrLf();
+        bool sent = mechanism.ClientFirst && held is null;
         if (sync) { w.Flush(); } else { await w.FlushAsync(ct).ConfigureAwait(false); }
         while (true)
         {
             Pop3Response r = sync ? ReadResponse() : await ReadResponseAsync(ct).ConfigureAwait(false);
             if (r.Kind != Pop3StatusKind.Continuation)
             {
+                if (r.IsOk)
+                {
+                    mechanism.RequireFinished(sent);
+                }
+
                 return r;
             }
 
@@ -356,8 +393,8 @@ public sealed class Pop3RawConnection : IAsyncDisposable, IDisposable
             try
             {
                 byte[] challenge = r.Text.Length == 0 ? [] : Convert.FromBase64String(r.Text.Trim());
-                response = !initialSent && mechanism.ClientFirst && challenge.Length == 0 ? mechanism.GetInitialResponse() ?? [] : mechanism.Respond(challenge);
-                initialSent = true;
+                response = held is not null && challenge.Length == 0 ? held : mechanism.Respond(challenge);
+                held = null;
             }
             catch (FormatException)
             {
@@ -371,6 +408,7 @@ public sealed class Pop3RawConnection : IAsyncDisposable, IDisposable
             // RFC 4954 §4: an empty response to a challenge is an empty line; "=" means an empty response only in place of an initial response.
             if (response.Length > 0) { w.WriteSecretAscii(Convert.ToBase64String(response)); }
             w.WriteCrLf();
+            sent = true;
             if (sync) { w.Flush(); } else { await w.FlushAsync(ct).ConfigureAwait(false); }
         }
     }

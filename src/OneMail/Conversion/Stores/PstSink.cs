@@ -39,15 +39,18 @@ internal sealed class PstSink : IStoreSink
             throw new InvalidOperationException("the entry has no MAPI message");
         }
 
-        // A PST source names its folders from the root, so its top folder is the one the new store already has.
-        string folder = entry.Folder;
-        if (folder == TopFolder)
+        string folder = entry.StoreFolder ?? entry.Folder;
+        if (entry.StoreFolder is null)
         {
-            folder = string.Empty;
-        }
-        else if (folder.StartsWith(TopFolder + "/", StringComparison.Ordinal))
-        {
-            folder = folder[(TopFolder.Length + 1)..];
+            // A folder tree written out of a PST still carries the builder's top folder name.
+            if (folder == TopFolder)
+            {
+                folder = string.Empty;
+            }
+            else if (folder.StartsWith(TopFolder + "/", StringComparison.Ordinal))
+            {
+                folder = folder[(TopFolder.Length + 1)..];
+            }
         }
 
         if (!_folders.TryGetValue(folder, out PstFolderWriter? target))
@@ -72,6 +75,7 @@ internal sealed class PstSink : IStoreSink
                 PstWriteDefectKind.PropertyAdded => (LossKind.Internal, "PstPropertyAdded"),
                 PstWriteDefectKind.PropertyAdjusted => (LossKind.Internal, "PstPropertyAdjusted"),
                 PstWriteDefectKind.EmbeddingTooDeep => (LossKind.Dropped, "PstEmbeddingTooDeep"),
+                PstWriteDefectKind.SourceIncomplete => (LossKind.Dropped, "SourceDamaged"),
                 _ => (LossKind.Dropped, "PstTooManyChildren"),
             };
             entry.Report.Add("mapi", d.Detail, kind, code, d.Detail, d.Location);

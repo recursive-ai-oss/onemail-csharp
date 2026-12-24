@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using RecursiveAI.OneHtml;
 using RecursiveAI.OneMail.Calendar;
 using RecursiveAI.OneMail.Calendar.Ics;
@@ -220,6 +221,83 @@ public class CalendarCardTests
         AssertInertHtml(c.ToHtml(linkUrls: true), linksAllowed: true);
         Assert.DoesNotContain("<a ", c.ToHtml(), StringComparison.Ordinal);
         Assert.Contains("<a href=\"https://example.com/e?a=1&amp;b=2\"", c.ToHtml(linkUrls: true), StringComparison.Ordinal);
+    }
+
+    public static TheoryData<int, string, bool> IsolatesInUrls()
+    {
+        TheoryData<int, string, bool> data = [];
+        foreach (int c in new[] { 0x2066, 0x2068, 0x2069 })
+        {
+            foreach (string url in new[] { "https://x{0}y.test/", "mailto:a@x{0}y.test" })
+            {
+                data.Add(c, url, false);
+                data.Add(c, url, true);
+            }
+        }
+
+        return data;
+    }
+
+    // A URL can keep an isolate in its host or mail address. It is not one the card put there, so it must not become markup.
+    [Theory]
+    [MemberData(nameof(IsolatesInUrls))]
+    public void AnIsolateInALinkUrlNeverBecomesMarkup(int isolate, string url, bool linkUrls)
+    {
+        string mark = char.ToString((char)isolate);
+        CalendarCard c = One("REQUEST", ["DTSTART:20261130T140000Z", "URL:" + url.Replace("{0}", mark, StringComparison.Ordinal)]);
+        string link = Assert.Single(c.Links).Url;
+        Assert.Contains(mark, link, StringComparison.Ordinal);
+
+        string html = c.ToHtml(linkUrls);
+
+        Document doc = Document.Parse("<!DOCTYPE html><title>t</title>" + html, new ParseOptions { RecordErrors = true }, TestContext.Current.CancellationToken);
+        int anchors = 0;
+        foreach (Node element in doc.DocumentElement.DescendantElements)
+        {
+            List<string> names = [];
+            foreach (Attr attribute in element.Attributes)
+            {
+                names.Add(attribute.LocalName);
+                Assert.False(attribute.Value.Contains('<') || attribute.Value.Contains('>'), html);
+                if (attribute.LocalName == "href")
+                {
+                    Assert.Equal(link, attribute.Value);
+                }
+            }
+
+            if (element.LocalName == "a")
+            {
+                anchors++;
+                Assert.True(names.Order(StringComparer.Ordinal).SequenceEqual(["href", "rel"]), html);
+            }
+        }
+
+        Assert.Equal(linkUrls ? 1 : 0, anchors);
+        Assert.True(Regex.Count(html, "<bdi[ >]") == Regex.Count(html, "</bdi>"), html);
+        AssertInertHtml(html, linksAllowed: linkUrls);
+        Assert.DoesNotContain("<bdi", html, StringComparison.Ordinal);
+    }
+
+    // Every other field that can carry a sender's text is cleaned before the card isolates anything.
+    [Fact]
+    public void IsolatesInTheOtherFieldsNeverReachTheHtml()
+    {
+        const string X = "a\u2066b\u2068c\u2069d";
+        string[] lines =
+        [
+            "DTSTART;TZID=" + X + ":20261130T140000", "RRULE:FREQ=DAILY", "SUMMARY:" + X, "LOCATION:" + X, "DESCRIPTION:" + X + "\\n" + X,
+            "ORGANIZER;CN=" + X + ":mailto:" + X + "@" + X, "ATTENDEE;CN=" + X + ";PARTSTAT=ACCEPTED:mailto:" + X + "@" + X,
+            "ATTENDEE:mailto:" + X, "ATTACH;FILENAME=" + X + ":https://example.com/a", "ATTACH:https://example.com/" + X,
+        ];
+        foreach (string method in new[] { "REQUEST", "REPLY" })
+        {
+            CalendarCard c = One(method, lines, new CalendarCardOptions { DisplayTimeZone = X });
+            Assert.Equal("abcd", c.Summary);
+            string html = c.ToHtml(linkUrls: true);
+            Assert.DoesNotContain("<bdi", html, StringComparison.Ordinal);
+            Assert.Equal(-1, html.AsSpan().IndexOfAny('\u2066', '\u2068', '\u2069'));
+            AssertInertHtml(html);
+        }
     }
 
     [Fact]

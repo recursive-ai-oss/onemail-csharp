@@ -14,10 +14,10 @@ namespace RecursiveAI.OneMail.Pst.Ndb;
 /// </summary>
 /// <remarks>
 /// This is the node database layer: blocks and nodes. <c>RecursiveAI.OneMail.Pst.Messaging.PstWritableStore</c> builds folders and items on it. The
-/// commit path was reviewed by an engineer who did not write it, and Outlook and its repair tool <c>scanpst.exe</c> checked edited files (see
+/// commit path was reviewed within this project (not an outside audit), and Outlook and its repair tool <c>scanpst.exe</c> checked edited files (see
 /// <c>docs/pst-writing.md</c>). Keep a copy of files you cannot lose.
 /// </remarks>
-public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDisposable
+public sealed partial class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDisposable
 {
     private const int HeaderSize = 564;
 
@@ -36,6 +36,8 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
     private uint _unique;
     private long _committedRanges;
     private long _eof;
+    private long _fileLength;        // the length to go back to when a transaction that grew the file is dropped
+    private readonly List<(ulong Key, ushort Refs)> _corrections = [];
     private byte _densityFlags;
     private bool _changed;
     private bool _absoluteFree;
@@ -143,6 +145,12 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
             refusals.Add(new NdbRefusal(NdbRefusalReason.ProtectedContent, $"bCryptMethod 0x{h.CryptMethod:x2} cannot be written", false));
         }
 
+        // A block or page BID counter this far along cannot go on (the BIDs would wrap round to ones in use).
+        if (h.NextBlockBid > 1UL << 61 || h.NextPageBid > 1UL << 61)
+        {
+            refusals.Add(new NdbRefusal(NdbRefusalReason.Damage, "the header's next BID is implausibly large", false));
+        }
+
         if (refusals.Count > 0)
         {
             throw new NdbEditRefusedException(refusals);
@@ -181,9 +189,29 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         int other = 0;
         bool badMaps = false;
         bool badDensity = false;
+        badDensity = density is { Check.IsClean: false };
+        if (badDensity)
+        {
+            refusals.Add(new NdbRefusal(NdbRefusalReason.DensityList, "the density list fails its checks", true));
+        }
+
         foreach (NdbDefect d in file.Defects)
         {
-            switch (d.Kind)
+            // A map or density list page that fails a check is reported by the page reader too: it is that page's finding, not other damage.
+            if (density is not null && d.Offset == EditorMaps.DensityListOffset)
+            {
+                if (!badDensity)
+                {
+                    refusals.Add(new NdbRefusal(NdbRefusalReason.DensityList, d.Detail, true));
+                    badDensity = true;
+                }
+
+                continue;
+            }
+
+            bool mapPage = d.Offset >= EditorMaps.FirstAMap && (d.Offset - EditorMaps.FirstAMap) % EditorMaps.RangeLength == 0
+                && d.Kind is not NdbDefectKind.FileSizeMismatch;
+            switch (mapPage ? NdbDefectKind.AllocationPageInvalid : d.Kind)
             {
                 case NdbDefectKind.HeaderPartialCrcMismatch or NdbDefectKind.HeaderFullCrcMismatch or NdbDefectKind.BadSentinel or NdbDefectKind.UnknownClientMagic:
                 case NdbDefectKind.AMapFlagInvalid:
@@ -255,6 +283,14 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
                 throw new NdbEditRefusedException([new NdbRefusal(NdbRefusalReason.Damage, disordered, true)]);
             }
 
+            string? shared = CheckReferences(out ulong maxReferenced, out bool fatal);
+            if (shared is not null && (fatal || (NdbOpenRisks.Damage & ~_options.Allow) != 0))
+            {
+                throw new NdbEditRefusedException([new NdbRefusal(NdbRefusalReason.Damage, shared, !fatal)]);
+            }
+
+            maxBlockBid = Math.Max(maxBlockBid, maxReferenced);
+
             // A header whose bidNextB or bidNextP lags the trees (a write that was torn, or another program's) would have new blocks reuse BIDs that are in use.
             if (((maxBlockBid >> 2) + 1) << 2 > _nextBlock || maxPageBid + 1 > _pages.NextPageBid)
             {
@@ -275,6 +311,8 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
                 _rebuildPending = true;
                 RebuildMaps();
             }
+
+            CorrectReferences();
         }
         catch (InvalidDataException e)
         {
@@ -282,12 +320,8 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
             throw new NdbEditRefusedException([new NdbRefusal(NdbRefusalReason.Damage, e.Message, false)]);
         }
 
-        if (_io.Length > _eof)
-        {
-            // MS-PST: the header's ibFileEof is the end of the file; anything after it was written by a commit that never finished.
-            _io.SetLength(_eof);
-            _io.Barrier();
-        }
+        // Anything after ibFileEof was written by a commit that never finished. The next commit cuts it off: opening writes nothing.
+        _fileLength = _io.Length;
     }
 
     // The first page or block of either tree that is not inside [first allocation map, limit), described; null when all are. Also fails (InvalidDataException,
@@ -300,11 +334,31 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         string? notMarked = null;
         string? misordered = null;
         NdbFile file = _reader;
+        var claims = new Claims(limit);
+        for (long k = 0; k < _committedRanges; k++)
+        {
+            long at = EditorMaps.RangeStart(k);
+            long length = EditorMaps.ReservedSlots(k) * (long)EditorMaps.Slot;
+            claims.TryClaim(at, length);
+            if (notMarked is null && !file.IsAllocated(at, length))
+            {
+                notMarked = $"the allocation map at 0x{at:x} calls its own pages free";
+            }
+        }
+
         void Check(ulong ib, long length, string what)
         {
             if (found is null && (ib < (ulong)EditorMaps.FirstAMap || ib > (ulong)limit || (ulong)length > (ulong)limit - ib))
             {
                 found = $"{what} at 0x{ib:x} is not inside the allocated part of the file (0x{EditorMaps.FirstAMap:x} to 0x{limit:x})";
+            }
+            else if (found is null && (length > MaxBlockTotal || ib % (length == EditorMaps.PageSize && what != "a block" ? 512UL : 64UL) != 0))
+            {
+                found = $"{what} at 0x{ib:x} is not where or as long as the format allows";
+            }
+            else if (found is null && !claims.TryClaim((long)ib, length))
+            {
+                found = $"{what} at 0x{ib:x} shares its space with another block, B-tree page or allocation map";
             }
             else if (found is null && notMarked is null && !file.IsAllocated((long)ib, length))
             {
@@ -322,9 +376,17 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
             maxPage = Math.Max(maxPage, r.Bid.Value);
             Check(r.Ib, EditorMaps.PageSize, "a block tree page");
         }, d => misordered ??= d);
+        (ulong Key, ulong Ib) last = default;
         _bbt.ForEach((key, entry) =>
         {
             maxBlock = Math.Max(maxBlock, key | (BinaryPrimitives.ReadUInt64LittleEndian(entry) & 3));
+            (ulong, ulong) listed = (key, BinaryPrimitives.ReadUInt64LittleEndian(entry[8..]));
+            if (listed == last)
+            {
+                return;   // one block listed twice in a row (the tree is out of order, and refused for that unless allowed) is not two blocks
+            }
+
+            last = listed;
             Check(BinaryPrimitives.ReadUInt64LittleEndian(entry[8..]), EditorMaps.BlockTotal(BinaryPrimitives.ReadUInt16LittleEndian(entry[16..])), "a block");
         });
         if (found is null && (maxBlock > 1UL << 60 || maxPage > 1UL << 60))
@@ -408,6 +470,41 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
     /// <summary>The file as of the last commit (or as opened). It is replaced by each <see cref="Commit"/>; do not keep it across one.</summary>
     public NdbFile Committed => _reader;
 
+    /// <summary>Counts the commits and rollbacks, each of which replaces <see cref="Committed"/>.</summary>
+    internal long Generation { get; private set; }
+
+    internal bool Failed => _failed;
+
+    private List<Bid>? _placed;
+
+    /// <summary>Starts recording the blocks placed, so that an item that cannot be written whole leaves none behind.</summary>
+    internal void BeginItem() => _placed = [];
+
+    internal void EndItem() => _placed = null;
+
+    /// <summary>Frees every block placed since <see cref="BeginItem"/>. No node names them yet, and each is listed, so none is followed to its children.</summary>
+    internal void DiscardItem()
+    {
+        List<Bid>? placed = _placed;
+        _placed = null;
+        if (_failed || _disposed || placed is null)
+        {
+            return;
+        }
+
+        Guard(() =>
+        {
+            foreach (Bid bid in placed)
+            {
+                if (TryGetBlock(bid, out BlockEntry entry))
+                {
+                    _bbt.Remove(bid.Normalized.Value);
+                    _maps.Free((long)entry.Block.Ib, EditorMaps.BlockTotal(entry.Size));
+                }
+            }
+        });
+    }
+
     internal EditorIo Source => _io;
 
     /// <summary>True when something has been changed since the last commit.</summary>
@@ -437,6 +534,19 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         ArgumentNullException.ThrowIfNull(block);
         ThrowIfUnusable();
         _changed = true;
+        try
+        {
+            PlaceCore(block);
+        }
+        catch
+        {
+            _failed = true;   // space is taken, or the tree half changed; see Guard
+            throw;
+        }
+    }
+
+    private void PlaceCore(NdbBlock block)
+    {
         int total = block.TotalLength;
         long ib = _maps.Allocate(total, 1);
         byte[] buf = ArrayPool<byte>.Shared.Rent(total);
@@ -458,6 +568,7 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         BinaryPrimitives.WriteUInt16LittleEndian(e[16..], (ushort)block.DataLength);
         BinaryPrimitives.WriteUInt16LittleEndian(e[18..], (ushort)block.RefCount);
         _bbt.Upsert(block.Bid.Normalized.Value, e);
+        _placed?.Add(block.Bid);
     }
 
     /// <summary>The location and size of a block, from the block B-tree as it stands now (including blocks written since the last commit).</summary>
@@ -484,7 +595,22 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
     public void Release(Bid bid)
     {
         ThrowIfUnusable();
-        Release(bid, 0);
+        Guard(() => Release(bid, 0));
+    }
+
+    // A change that stops part-way (a page or block that cannot be read, a full disk) leaves the trees and maps half changed, and committing that could
+    // free what is still in use. The editor is then fit only to be disposed, and the file holds the last commit.
+    private void Guard(Action change)
+    {
+        try
+        {
+            change();
+        }
+        catch
+        {
+            _failed = true;
+            throw;
+        }
     }
 
     /// <summary>
@@ -548,7 +674,10 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
 
         long ib = (long)BinaryPrimitives.ReadUInt64LittleEndian(e[8..]);
         int cb = BinaryPrimitives.ReadUInt16LittleEndian(e[16..]);
-        _bbt.Remove(key);
+        while (_bbt.Remove(key))
+        {
+            // A tree that lists the block twice must not go on naming space that is now free.
+        }
 
         // The block's own trailer (MS-PST 2.2.2.8.1: cb, signature, CRC, BID) must agree with the tree entry before its space is freed, and so wiped. An entry
         // whose size is wrong would otherwise make the zeroing run over the neighbouring blocks; the space is left allocated instead (a leak, not a loss).
@@ -568,7 +697,6 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         _maps.Free(ib, total);
     }
 
-    // MS-PST 2.2.2.8.3: XBLOCK/XXBLOCK (btype 1) list data or XBLOCK BIDs; 2.2.2.8.3.3: SLBLOCK (btype 2, level 0) lists SLENTRYs and SIBLOCK (level 1) SIENTRYs.
     private void ReleaseChildren(long ib, int cb, int depth)
     {
         if (cb < 8)
@@ -576,35 +704,14 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
             return;
         }
 
-        byte[] data = new byte[cb];
-        if (_io.Read(ib, data) != cb)
+        // A damaged block's list cannot be believed: what it names may belong to something else, so it all stays allocated.
+        byte[] block = new byte[EditorMaps.BlockTotal(cb)];
+        if (_io.Read(ib, block) != block.Length || BinaryPrimitives.ReadUInt32LittleEndian(block.AsSpan(block.Length - 12)) != NdbChecksums.Crc32(block.AsSpan(0, cb)))
         {
             return;
         }
 
-        int count = BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(2));
-        if (data[0] == 1)
-        {
-            for (int i = 0; i < count && 8 + (i * 8) + 8 <= cb; i++)
-            {
-                Release(new Bid(BinaryPrimitives.ReadUInt64LittleEndian(data.AsSpan(8 + (i * 8)))), depth);
-            }
-        }
-        else if (data[0] == 2 && data[1] == 0)
-        {
-            for (int i = 0; i < count && 8 + (i * 24) + 24 <= cb; i++)
-            {
-                Release(new Bid(BinaryPrimitives.ReadUInt64LittleEndian(data.AsSpan(8 + (i * 24) + 8))), depth);
-                Release(new Bid(BinaryPrimitives.ReadUInt64LittleEndian(data.AsSpan(8 + (i * 24) + 16))), depth);
-            }
-        }
-        else if (data[0] == 2)
-        {
-            for (int i = 0; i < count && 8 + (i * 16) + 16 <= cb; i++)
-            {
-                Release(new Bid(BinaryPrimitives.ReadUInt64LittleEndian(data.AsSpan(8 + (i * 16) + 8))), depth);
-            }
-        }
+        ForEachChild(block.AsSpan(0, cb), bid => Release(new Bid(bid), depth));
     }
 
     // ---- nodes -------------------------------------------------------------------------------------------------------------------------
@@ -644,20 +751,23 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
     {
         ThrowIfUnusable();
         _changed = true;
-        bool had = TryGetNode(node.Nid, out NodeEntry old);
-        PutNode(node);
-        if (had)
+        Guard(() =>
         {
-            if (old.Data != node.Data)
+            bool had = TryGetNode(node.Nid, out NodeEntry old);
+            PutNode(node);
+            if (had)
             {
-                Release(old.Data);
-            }
+                if (old.Data != node.Data)
+                {
+                    Release(old.Data);
+                }
 
-            if (old.Sub != node.Sub)
-            {
-                Release(old.Sub);
+                if (old.Sub != node.Sub)
+                {
+                    Release(old.Sub);
+                }
             }
-        }
+        });
     }
 
     /// <inheritdoc/>
@@ -674,7 +784,7 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         }
 
         _changed = true;
-        PutNode(n with { Parent = parent });
+        Guard(() => PutNode(n with { Parent = parent }));
         return true;
     }
 
@@ -689,9 +799,12 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         }
 
         _changed = true;
-        _nbt.Remove(nid.Value);
-        Release(n.Data);
-        Release(n.Sub);
+        Guard(() =>
+        {
+            _nbt.Remove(nid.Value);
+            Release(n.Data);
+            Release(n.Sub);
+        });
         return true;
     }
 
@@ -709,7 +822,7 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         Nid nid;
         do
         {
-            if (++index >= 1u << 27)
+            if (index++ >= (1u << 27) - 1)
             {
                 throw new PstEditException(PstEditFailure.NidSpaceExhausted, $"every NID index of type {type} is in use");
             }
@@ -752,6 +865,24 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
     public void Commit()
     {
         ThrowIfUnusable();
+        ThrowIfHeld();
+        CommitOwned();
+    }
+
+    /// <summary>Set by a store built on this editor: true while it has changes that only it can commit or drop consistently.</summary>
+    internal Func<bool>? ChangesHeld { get; set; }
+
+    private void ThrowIfHeld()
+    {
+        if (ChangesHeld?.Invoke() == true)
+        {
+            throw new InvalidOperationException("the writable store has changes waiting; commit or roll back through the store, not its Database");
+        }
+    }
+
+    internal void CommitOwned()
+    {
+        ThrowIfUnusable();
         if (!_changed)
         {
             return;
@@ -784,7 +915,7 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         // 3. The maps record the new allocations and the frees; freed space is not wiped yet because the old tree still reaches it.
         List<(long Ib, int Length)> freed = _maps.ApplyFrees();
         long eof = Math.Max(_eof, _maps.RequiredEof);
-        if (_io.Length < eof)
+        if (_io.Length != eof)
         {
             _io.SetLength(eof);
         }
@@ -828,6 +959,8 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         _maps.Committed();
         _pages.Clear();
         _rebuildPending = false;
+        _corrections.Clear();
+        _fileLength = eof;
         Reopen();
     }
 
@@ -851,6 +984,7 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         BinaryPrimitives.WriteUInt64LittleEndian(r[52..], bbt.Bid.Value);
         BinaryPrimitives.WriteUInt64LittleEndian(r[60..], bbt.Ib);
         r[68] = valid;
+        h[512] = 0x80;   // bSentinel
         BinaryPrimitives.WriteUInt64LittleEndian(h.AsSpan(516), bidNextB);
         BinaryPrimitives.WriteUInt32LittleEndian(h.AsSpan(4), NdbChecksums.Crc32(h.AsSpan(8, 471)));
         BinaryPrimitives.WriteUInt32LittleEndian(h.AsSpan(524), NdbChecksums.Crc32(h.AsSpan(8, 516)));
@@ -867,6 +1001,7 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         }
 
         _reader = file;
+        Generation++;
         NdbDensityList? density = file.ReadDensityList();
         _densityFlags = density?.Flags ?? 1;
         LoadState(rebuildMaps: false, rebuildDensity: false, density);
@@ -874,6 +1009,13 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
 
     /// <summary>Discards everything since the last commit. Blocks written to free space stay there unreferenced; the maps on disk never recorded them.</summary>
     public void Rollback()
+    {
+        ThrowIfUnusable();
+        ThrowIfHeld();
+        RollbackOwned();
+    }
+
+    internal void RollbackOwned()
     {
         ThrowIfUnusable();
         if (!_changed)
@@ -891,12 +1033,14 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         }
 
         _reader = file;
+        Generation++;
         NdbDensityList? density = file.ReadDensityList();
         LoadState(rebuildMaps: _rebuildPending, rebuildDensity: false, density);
-        if (_io.Length > _eof)
+        CorrectReferences();
+        if (_io.Length > _fileLength)
         {
             // A transaction that grew the file left its writes past the recorded end; nothing refers to them.
-            _io.SetLength(_eof);
+            _io.SetLength(_fileLength);
             _io.Barrier();
         }
     }
@@ -906,7 +1050,7 @@ public sealed class NdbEditor : IBidAllocator, INdbBlockSink, INdbNodeSink, IDis
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_failed)
         {
-            throw new InvalidOperationException("a write failed; the editor can only be disposed");
+            throw new InvalidOperationException("a read or write failed part-way through a change; the editor can only be disposed");
         }
     }
 

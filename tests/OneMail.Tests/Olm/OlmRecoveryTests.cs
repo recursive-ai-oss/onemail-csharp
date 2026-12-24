@@ -300,4 +300,47 @@ public class OlmRecoveryTests
             }
         }
     }
+
+    private static int LocalHeader(byte[] zip, string suffix) => (int)HeaderOffsets(zip).Single(at =>
+        Encoding.ASCII.GetString(zip, (int)at + 30, zip[at + 26] | (zip[at + 27] << 8)).EndsWith(suffix, StringComparison.Ordinal));
+
+    [Fact]
+    public void ARecordEntryWithAWrongChecksumThatDecodesIsReadAndPartial()
+    {
+        byte[] zip = Archive();
+        int local = LocalHeader(zip, "F2/message_00000.xml");
+        zip[local + 14] ^= 0x5A;
+        int name = zip.AsSpan().LastIndexOf("F2/message_00000.xml"u8);
+        int central = zip.AsSpan(0, name).LastIndexOf("PK\x01\x02"u8);
+        zip[central + 16] ^= 0x5A;
+
+        (List<OlmItem> items, OlmArchive a) = Read(zip);
+        using (a)
+        {
+            Assert.Equal(Messages, items.Count);
+            OlmItem bad = Assert.Single(items, i => Subject(i) == "Message 2");
+            Assert.Equal(RecoveryStatus.Partial, bad.Recovery!.Status);
+            Assert.Contains(a.Defects, d => d.Kind == OlmDefectKind.EntryUnreadable);
+            Assert.Equal(Messages - 1, items.Count(i => i.Recovery!.Status == RecoveryStatus.Live));
+        }
+    }
+
+    [Fact]
+    public void ATruncatedAttachmentGivesTheBytesThatSurvive()
+    {
+        byte[] zip = Archive();
+        int local = LocalHeader(zip, "7_0001");
+        int data = local + 30 + (zip[local + 26] | (zip[local + 27] << 8)) + (zip[local + 28] | (zip[local + 29] << 8));
+        (List<OlmItem> items, OlmArchive a) = Read(zip.AsSpan(0, data + 1500).ToArray());
+        using (a)
+        {
+            OlmItem item = Assert.Single(items, i => Subject(i) == "Message 7");
+            Assert.Equal(RecoveryStatus.Partial, item.Recovery!.Status);
+            using Stream s = Assert.Single(item.Attachments).Open();
+            using var kept = new MemoryStream();
+            s.CopyTo(kept);
+            Assert.InRange(kept.Length, 1, 2999);
+            Assert.Contains(a.Defects, d => d.Kind == OlmDefectKind.EntryDamaged && d.Entry.EndsWith("7_0001", StringComparison.Ordinal));
+        }
+    }
 }

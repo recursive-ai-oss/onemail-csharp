@@ -11,7 +11,7 @@ mail depends on the view; code that needs every byte and every defect goes to th
 |---|---|
 | `Kind` | `Message`, `Appointment`, `Contact`, `Task`, `Note`, `Journal`, `DistributionList`, `Other`. MIME is always `Message`. |
 | `Subject` | Decoded subject, or null. |
-| `Sender`, `From`, `ToRecipients`, `Cc`, `Bcc`, `ReplyTo` | `MailAddress(Name, Address, X500Address)` (`X500Address` is only set for Outlook items whose address is an Exchange address); groups flattened (V7). Only the first field of each name is read (H2). |
+| `Sender`, `From`, `ToRecipients`, `Cc`, `Bcc`, `ReplyTo` | `MailAddress(Name, Address, X500Address)` (`X500Address` is only set for Outlook items whose address is an Exchange address); groups flattened (V7). Only the first field of each name is read (H2). `MailAddress` is a struct: `From.FirstOrDefault()` on an empty list is not null but a value with no name and a null `Address`, so test `Count` first. |
 | `Sent`, `TryGetDate(source, out value)` | A date and where it comes from: `DateHeader`, `ClientSubmit`, `Delivery`, `Creation`. MIME has `DateHeader`; a store adds `Delivery` (mbox envelope date, Maildir modification time, Apple Mail `date-received`). `ZoneKnown` is false when the source states no zone. MAPI items add the other two. |
 | `MessageId`, `InReplyTo`, `References` | Without angle brackets. |
 | `ConversationIndex`, `ConversationTopic` | MAPI properties; for MIME the `Thread-Index` (base64) and `Thread-Topic` headers when present, else empty/null. |
@@ -94,7 +94,7 @@ async enumeration (mbox messages are loaded before the item is yielded).
 
 | Evidence | Format |
 |---|---|
-| `D0 CF 11 E0 A1 B1 1A E1`, and the UTF-16 name `__properties_version1.0` in the first 16 MiB | `Msg` (MS-OXMSG); otherwise `CompoundFile` |
+| `D0 CF 11 E0 A1 B1 1A E1`, and a stream named `__properties_version1.0` in the root storage (the compound file's directory is read, wherever it lies in the file) | `Msg` (MS-OXMSG); otherwise, also when the directory cannot be read, `CompoundFile` |
 | `!BDN`, client magic `SO` at offset 8 / other | `Ost` / `Pst` |
 | `78 9F 3E 22` | `Tnef` |
 | first line is an mbox envelope line (`From ` + sender + date) | `Mbox`; `EMLX`: byte count, message, then end of file or a property list |

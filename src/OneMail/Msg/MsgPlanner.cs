@@ -1,3 +1,4 @@
+using RecursiveAI.OneMail.Pst.Messaging;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
@@ -415,6 +416,12 @@ internal sealed class MsgPlanner
             }
 
             MapiTag tag = p.Tag;
+            if (CarriedContent.IsCutValue(obj, p))
+            {
+                Warn(MsgWriteDefectKind.SourceIncomplete, dir + " " + tag, $"property {tag} is not whole in the source and was left out");
+                continue;
+            }
+
             // The attachment's object property stands for the storage that is written below (MS-OXMSG 2.2.2.1); its own bytes, a reference in other formats, are not stored.
             // With no storage to stand for it is an ordinary value.
             if (kind == Kind.Attachment && tag.Value == AttachObjectTag && hasObject)
@@ -611,7 +618,7 @@ internal sealed class MsgPlanner
             {
                 values[i] = p.GetBytes(i).ToArray();
             }
-            catch (Exception e) when (e is IOException or InvalidOperationException or InvalidDataException)
+            catch (Exception e) when (e is not PstContentGoneException && e is IOException or InvalidOperationException or InvalidDataException)
             {
                 Fail(MsgWriteDefectKind.ValueUnreadable, where, e.Message);
             }
@@ -668,7 +675,7 @@ internal sealed class MsgPlanner
             {
                 raw = p.GetBytes(i).ToArray();
             }
-            catch (Exception e) when (e is IOException or InvalidOperationException or InvalidDataException)
+            catch (Exception e) when (e is not PstContentGoneException && e is IOException or InvalidOperationException or InvalidDataException)
             {
                 Fail(MsgWriteDefectKind.ValueUnreadable, where, e.Message);
                 return null;

@@ -47,7 +47,7 @@ All in `HtmlToTextOptions`, all on by default, each reported as an issue:
 | Limit | Default | Issue |
 |---|---|---|
 | `MaxInputChars` | 16 Mi | `InputTruncated` (input cut) |
-| `MaxOutputChars` | 16 Mi | `OutputTruncated` (the rest is not converted) |
+| `MaxOutputChars` | 16 Mi | `OutputTruncated` (the text is cut there; the rest is dropped) |
 | `MaxNesting` (quote and list levels that add a prefix) | 32 | `NestingTooDeep` (deeper levels add no prefix) |
 | `MaxTableCells` | 100,000 | `TableTooLarge` (later cells skipped) |
 | `MaxWhitespaceRun` | 256 | `WhitespaceRunBounded` |
@@ -61,7 +61,7 @@ All in `HtmlToTextOptions`, all on by default, each reported as an issue:
 noncharacters are removed (`ControlCharactersRemoved`) so the output parses with no parse errors. Links are detected conservatively: `http://`,
 `https://`, `ftp://`, `mailto:` (with an `@`) and `www.` (with a dot) at the start of a word; trailing punctuation and unbalanced closing brackets stay out of the
 link; nothing else is linked. Options: `Flowed` / `DelSp` unwrap a `format=flowed` body first; `FullDocument` (default) writes `DOCTYPE`, `head` with the
-charset and `body`. Limits: `MaxInputChars`, `MaxOutputChars`, `MaxQuoteDepth` (32, `QuoteDepthCapped`).
+charset and `body`. Limits: `MaxInputChars`, `MaxOutputChars` (no content past it; open tags are still closed), `MaxQuoteDepth` (32, `QuoteDepthCapped`).
 
 ## `format=flowed` (RFC 3676)
 

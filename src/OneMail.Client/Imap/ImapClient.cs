@@ -392,8 +392,10 @@ public sealed partial class ImapClient : IAsyncDisposable, IDisposable
     /// <param name="clientInfo">Fields to send (name, version, ...), or null to send <c>NIL</c>.</param>
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>The server's fields; empty when it sent <c>NIL</c>.</returns>
+    /// <exception cref="NotSupportedException">The server does not offer ID.</exception>
     public async ValueTask<IReadOnlyDictionary<string, string>> IdAsync(IReadOnlyDictionary<string, string>? clientInfo = null, CancellationToken cancellationToken = default)
     {
+        RequireCapability("ID");
         var cmd = ImapCommand.Create("ID");
         if (clientInfo is null || clientInfo.Count == 0)
         {
@@ -432,8 +434,10 @@ public sealed partial class ImapClient : IAsyncDisposable, IDisposable
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>A task that completes when compression is on.</returns>
     /// <exception cref="ImapCommandException">The server refused (e.g. already active).</exception>
+    /// <exception cref="NotSupportedException">The server does not offer COMPRESS=DEFLATE.</exception>
     public async ValueTask CompressAsync(CancellationToken cancellationToken = default)
     {
+        RequireCapability("COMPRESS=DEFLATE");
         EnterBusy();
         try
         {
@@ -452,8 +456,10 @@ public sealed partial class ImapClient : IAsyncDisposable, IDisposable
     /// <summary>Reads the namespaces (<c>NAMESPACE</c>, RFC 2342).</summary>
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>The prefixes and delimiters.</returns>
+    /// <exception cref="NotSupportedException">The server does not offer NAMESPACE.</exception>
     public async ValueTask<ImapNamespaces> NamespaceAsync(CancellationToken cancellationToken = default)
     {
+        RequireCapability("NAMESPACE", "IMAP4rev2");
         ImapNamespaceData? ns = null;
         await RunAsync(ImapCommand.Create("NAMESPACE"), each: r =>
         {
@@ -592,7 +598,7 @@ public sealed partial class ImapClient : IAsyncDisposable, IDisposable
             case "VANISHED":
                 if (r.TryGetVanished(out ImapVanishedData v))
                 {
-                    var set = new ImapSet(v.UidSet);
+                    ImapSet set = ImapSet.FromServer(v.UidSet);
                     if (!v.Earlier && mb is not null)
                     {
                         mb.Exists = Math.Max(0, mb.Exists - set.Expand().Take(10_000_000).LongCount());
@@ -666,6 +672,9 @@ public sealed partial class ImapClient : IAsyncDisposable, IDisposable
         _collector?.Add(e);
         EventReceived?.Invoke(e);
     }
+
+    // RFC 7162 §3.2: a server with QRESYNC has CONDSTORE too.
+    private void RequireCondStore() => RequireCapability("CONDSTORE", "QRESYNC");
 
     private void RequireCapability(string capability, string? alternative = null)
     {

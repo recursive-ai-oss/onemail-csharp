@@ -134,7 +134,8 @@ public static class ContentCharsets
 
     internal static string Decode(ReadOnlySpan<byte> bytes, string? charset, long offset, int depth, List<CalendarDefect>? defects)
     {
-        if (Ascii.IsValid(bytes))
+        // ISO-2022 text is all ASCII bytes; its escape sequences are what tell it apart.
+        if (Ascii.IsValid(bytes) && (charset is null || !bytes.Contains((byte)0x1B)))
         {
             return Encoding.UTF8.GetString(bytes);
         }

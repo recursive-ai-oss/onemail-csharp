@@ -51,6 +51,7 @@ internal sealed class PstPropertySet : MapiObject
 /// <para>Reading never throws for malformed content: <see cref="Defects"/> (this layer), each object's <c>Defects</c> and
 /// <see cref="DatabaseDefects"/> (the node database) say what was repaired or skipped. Objects stay valid until the store is
 /// disposed; afterwards unread values throw <see cref="ObjectDisposedException"/>. Not thread-safe.</para>
+/// <para>The view of a writable store has its own rules across commits: see <see cref="PstWritableStore.View"/>.</para>
 /// <para>Search folders are read (their properties and result list) but never evaluated, and are skipped by
 /// <see cref="EnumerateMessages"/> because their results are messages that live in other folders.</para>
 /// </remarks>
@@ -117,6 +118,8 @@ public sealed partial class PstStore : IDisposable
 
     /// <summary>Defects of this layer, in the order found (capped by <see cref="PstReaderOptions.MaxDefects"/>).</summary>
     public IReadOnlyList<MapiDefect> Defects => _ctx.Defects;
+
+    internal IReadOnlyList<MapiDefect> ContainerLosses => _ctx.ContainerLosses;
 
     /// <summary>Defects not listed because the cap was reached.</summary>
     public int DroppedDefects => _ctx.Dropped;
@@ -203,7 +206,7 @@ public sealed partial class PstStore : IDisposable
         ctx.Names = PstNameMap.Read(ctx);
         if (file.Nodes.TryGet(new Nid(NidMessageStore), out NodeEntry se))
         {
-            PstFolderLoader.LoadProperties(ctx, s._props, PstNode.Of(se), "message store");
+            PstFolderLoader.LoadProperties(ctx, s._props, PstNode.Of(se), "message store", nid: NidMessageStore);
         }
         else
         {
@@ -234,6 +237,37 @@ public sealed partial class PstStore : IDisposable
         return folder is not null;
     }
 
+    // The top of the store's own folders (PidTagIpmSubTreeEntryId, MS-PST 2.4.3: the entry ID ends in the folder's NID). Each client names
+    // that folder its own way, so the name is used only where the property is missing or points nowhere.
+    internal PstFolder? TopOfStore()
+    {
+        uint named = Properties.Get(0x35E0, MapiType.Binary)?.GetBytes() is { Length: 24 } id ? BinaryPrimitives.ReadUInt32LittleEndian(id.Span[20..]) : 0;
+        PstFolder? byName = null;
+        foreach (PstFolder f in EnumerateFolders())
+        {
+            if (f.ParentFolder is null)
+            {
+                continue;
+            }
+
+            if (f.Nid.Value == named)
+            {
+                return f;
+            }
+
+            if (byName is null && f.ParentFolder.ParentFolder is null && f.Name is "Top of Personal Folders" or "Top of Outlook data file")
+            {
+                byName = f;
+                if (named == 0)
+                {
+                    break;
+                }
+            }
+        }
+
+        return byName;
+    }
+
     /// <summary>Opens a message by NID (a normal or folder-associated message).</summary>
     /// <param name="nid">The message NID.</param>
     /// <param name="message">The message, or null.</param>
@@ -246,7 +280,7 @@ public sealed partial class PstStore : IDisposable
 
     internal PstMessage? OpenMessage(Nid nid, PstFolder? folder, string location, PstWalkState? walk = null)
     {
-        if (!_file.Nodes.TryGet(nid, out NodeEntry e))
+        if (!_ctx.File.Nodes.TryGet(nid, out NodeEntry e))
         {
             _ctx.Report(null, MapiDefectKind.NodeMissing, location, 0, $"message node {nid} is listed by its folder but is not in the node tree");
             return null;
@@ -257,8 +291,16 @@ public sealed partial class PstStore : IDisposable
             _ctx.Report(null, MapiDefectKind.RowIdMismatch, location, 0, $"{nid} is listed as a message but its node type is {nid.Type}");
         }
 
+        // Outside a walk of the store, the message counts against what has been opened one by one.
+        walk ??= _ctx.Tally(folder?.Nid.Value ?? 0, nid);
         var m = new PstMessage(this, _ctx, nid, PstNode.Of(e), folder, 0, location, walk);
-        return m.Loaded ? m : null;
+        if (m.Loaded)
+        {
+            return m;
+        }
+
+        _ctx.Lose(new MapiDefect(MapiDefectKind.ContextUnreadable, location, 0, $"message {nid} cannot be read and is left out"));
+        return null;
     }
 
     /// <summary>Walks every folder depth-first, the root first. Search folders are included. A folder listed under several parents is returned once.</summary>
@@ -287,7 +329,10 @@ public sealed partial class PstStore : IDisposable
                 {
                     PstFolder f = top.Current;
                     yield return f;
-                    stack.Push(f.WalkSubfolders(walk, cancellationToken).GetEnumerator());
+                    if (!f.Deleted)
+                    {
+                        stack.Push(f.WalkSubfolders(walk, cancellationToken).GetEnumerator());
+                    }
                 }
                 else
                 {
@@ -322,7 +367,7 @@ public sealed partial class PstStore : IDisposable
     /// <returns>The messages; each valid until the store is disposed.</returns>
     public IEnumerable<PstMessage> EnumerateMessages(PstMessageSet set = PstMessageSet.Normal, CancellationToken cancellationToken = default)
     {
-        var walk = new PstWalkState();
+        var walk = new PstWalkState { LimitsBytes = true };
         foreach (PstFolder f in EnumerateFolders(cancellationToken))
         {
             if (f.IsSearchFolder)
@@ -360,7 +405,7 @@ public sealed partial class PstStore : IDisposable
     {
         int folders = 0, messages = 0, recipients = 0, attachments = 0, embedded = 0;
         long props = 0;
-        var walk = new PstWalkState();
+        var walk = new PstWalkState { LimitsBytes = true };
         foreach (PstFolder f in EnumerateFolders(cancellationToken))
         {
             folders++;
@@ -412,8 +457,11 @@ internal static class PstFolderLoader
     private const long MaxPlainWalk = 256 * 1024;
     private const long MaxPlainHeld = 1 << 20;
 
+    // PidTagDisplayName, PidTagContentCount, PidTagContentUnreadCount, PidTagSubfolders, PidTagContainerClass.
+    private static readonly ushort[] FolderBasics = [0x3001, 0x3602, 0x3603, 0x360A, 0x3613];
+
     /// <summary>Reads the properties of the property context at <paramref name="node"/> into <paramref name="target"/>.</summary>
-    public static bool LoadProperties(PstContext ctx, MapiObject target, PstNode node, string location, PstMessageBudget? budget = null)
+    public static bool LoadProperties(PstContext ctx, MapiObject target, PstNode node, string location, PstMessageBudget? budget = null, uint nid = 0)
     {
         if (!node.TryOpenHeap(ctx, out HeapNode? heap, out IReadOnlyList<LtpDefect> why) || heap is null)
         {
@@ -426,7 +474,7 @@ internal static class PstFolderLoader
         {
             if (budget is not null && !budget.TryTakeHeap(heap.Length))
             {
-                ctx.Report(target, MapiDefectKind.LimitReached, location, 0, $"the object is left out: one message, with the messages embedded in it, may load at most {budget.ByteLimit} bytes");
+                ctx.Report(target, MapiDefectKind.LimitReached, location, 0, $"the object is left out: {budget.Limit}");
                 return false;
             }
 
@@ -450,7 +498,23 @@ internal static class PstFolderLoader
                 mayHold = Math.Min(heap.Length + (64 * 1024), MaxPlainHeld);
             }
 
-            foreach (PcProperty p in pc)
+            IEnumerable<PcProperty> read = pc;
+            if (budget is null && !ctx.TryTakeFolder(nid, heap.Length))
+            {
+                var basics = new List<PcProperty>(FolderBasics.Length);
+                foreach (ushort id in FolderBasics)
+                {
+                    if (pc.TryGet(id, out PcProperty basic))
+                    {
+                        basics.Add(basic);
+                    }
+                }
+
+                read = basics;
+                ctx.Report(target, MapiDefectKind.LimitReached, location, 0, "only the name, container class and counts are read: the folders of this store hold together more than twice the file's content, which only folders sharing blocks do");
+            }
+
+            foreach (PcProperty p in read)
             {
                 if (++n > most)
                 {
@@ -476,7 +540,7 @@ internal static class PstFolderLoader
             {
                 ctx.Report(target, MapiDefectKind.LimitReached, location, 0, budget is null
                     ? $"{left} value(s) are left out: together they are larger than the heap that holds them, or than 1 MiB"
-                    : $"{left} value(s) are left out: one message, with the messages embedded in it, may load at most {budget.ByteLimit} bytes");
+                    : $"{left} value(s) are left out: {budget.Limit}");
             }
             return true;
         }

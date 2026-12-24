@@ -94,6 +94,8 @@ Text is escaped for 3.0/4.0 and a CR LF becomes `\n`. Every property of the sour
 | `NotInThisVersion` | Dropped | 3.0 has no `GENDER` or group; 4.0 has no `CLASS` |
 | `ExchangeAddressNotExported` | Dropped | an `EX` address with no SMTP form |
 | `AdditionalValuesNotCarried`, `UnsupportedPhotoType`, `AttachmentNotCarried`, `MemberNotCarried` | Dropped | a second value; a photo that is not bmp/gif/jpeg/png; any other attachment; a list member without SMTP address |
+| `PhotoNotIncluded`, `PhotoNotReadable` | Dropped | a photo left out because `IncludePhoto` is false; a photo attachment with no readable data |
+| `LineBreaksNormalized` | Approximated | a lone CR or LF in the notes reads back as CRLF |
 | `PhoneSlotChanged`, `EmailSlotChanged` | Approximated | a second number or an address after a gap moves up when imported: a vCard has no slot order |
 | `EmptyValueNotWritten` | Internal | the property is the empty string; a vCard property is not written for it (an empty and an absent text mean the same), and it is absent after import |
 | `DefaultValueNotWritten` | Internal | `PidLidPostalAddressId` is 0 (no mailing address) |

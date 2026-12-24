@@ -36,6 +36,12 @@ public enum PstWriteDefectKind
 
     /// <summary>A property the item carried disagreed with the rest of the item, so the builder changed its value: <c>PidTagMessageFlags</c> without MSGFLAG_HASATTACH on a message that has attachments (Outlook shows no attachments then).</summary>
     PropertyAdjusted,
+
+    /// <summary>
+    /// The source of the item did not read whole, or read from blocks that fail their checks. A value of a store item that is known to be cut is left
+    /// out, never written short; anything else is written as it was read. The item in the source is the only complete copy there may be.
+    /// </summary>
+    SourceIncomplete,
 }
 
 /// <summary>One thing the builder changed or left out while writing an item.</summary>

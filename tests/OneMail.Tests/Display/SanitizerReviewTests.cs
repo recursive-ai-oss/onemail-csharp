@@ -10,6 +10,7 @@ namespace RecursiveAI.OneMail.Tests.Display;
 /// Vectors from the sanitiser review (testdata/sanitizer/review.txt, one finding or attack category each) and the hostile-callback cases.
 /// The output is parsed again and held to the allowlists of elements, attributes and URL schemes, whatever the input or the caller's callbacks said.
 /// </summary>
+[Collection(ProcessorTimeTests.Name)]
 public class SanitizerReviewTests
 {
     private const string Host = "leak.invalid:8080";
@@ -320,9 +321,8 @@ public class SanitizerReviewTests
     public void LongRunsOfClosingBracketsInPlainTextCostLinearTime()
     {
         string body = "http://x.test/a" + new string(')', 400_000) + " and http://y.test/b" + new string(']', 400_000) + " " + new string('h', 300_000);
-        System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+        ProcessorClock sw = ProcessorClock.StartNew();
         DisplayResult d = Mail.Parse(Encoding.UTF8.GetBytes("Subject: s\r\nContent-Type: text/plain\r\n\r\n" + body + "\r\n")).ToDisplayHtml();
-        sw.Stop();
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"took {sw.Elapsed}");
         AssertAllowlisted(d.Html, "bracket run");
     }
@@ -360,9 +360,8 @@ public class SanitizerReviewTests
         }
 
         m.Append("--b--\r\n");
-        System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+        ProcessorClock sw = ProcessorClock.StartNew();
         DisplayResult d = Mail.Parse(Encoding.UTF8.GetBytes(m.ToString())).ToDisplayHtml();
-        sw.Stop();
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(20), $"took {sw.Elapsed}");
         Assert.Contains("p4999", d.ResolvedAttachments);
     }

@@ -247,7 +247,10 @@ public sealed class DisplayOptions
     /// <summary>How <c>cid:</c> and <c>Content-Location</c> references resolve. Default <see cref="ContentReferenceForm.DataUri"/>.</summary>
     public ContentReferenceForm ReferenceForm { get; init; } = ContentReferenceForm.DataUri;
 
-    /// <summary>For <see cref="ContentReferenceForm.Callback"/>: the URL for an attachment (null drops the reference).</summary>
+    /// <summary>
+    /// For <see cref="ContentReferenceForm.Callback"/>: the URL for an attachment the body shows as an image, background or other loaded content
+    /// (null drops the reference). It is not called for links, or for the attachments in the attachment list, which has no download links.
+    /// </summary>
     public Func<IMailAttachment, string?>? AttachmentUrl { get; init; }
 
     /// <summary>Largest image turned into a data URI, in bytes. Default 5,000,000. Larger images are left unresolved.</summary>

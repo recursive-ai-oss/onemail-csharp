@@ -132,8 +132,14 @@ public sealed class ImapResponseReader
 
                 if (!handled)
                 {
-                    if (size <= limits.MaxBufferedLiteral && total + size <= limits.MaxResponseSize)
+                    if (size <= limits.MaxBufferedLiteral)
                     {
+                        // Held literals count with the lines; one over the buffering limit is skipped, not held.
+                        if (total + size > limits.MaxResponseSize)
+                        {
+                            throw new MailProtocolLimitException("A response is longer than " + limits.MaxResponseSize + " bytes.");
+                        }
+
                         var data = new byte[size];
                         int got = 0;
                         while (got < data.Length)

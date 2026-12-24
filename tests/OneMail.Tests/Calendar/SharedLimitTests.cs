@@ -91,7 +91,7 @@ public sealed class SharedLimitTests
         var events = new StringBuilder();
         for (int i = 0; i < 12; i++)
         {
-            events.Append(Event("never" + i, "DTSTART:20200101T100000Z", "FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30"));
+            events.Append(Event("never" + i, "DTSTART:20200101T100000Z", "FREQ=SECONDLY;BYHOUR=23;BYMINUTE=59;BYSECOND=59;COUNT=999999"));
         }
 
         events.Append(Event("ancient", "DTSTART:19000101T100000Z", "FREQ=DAILY;COUNT=60000"));
@@ -106,14 +106,14 @@ public sealed class SharedLimitTests
     [Fact]
     public void PositionsOfALongSetPositionListAreCountedAsWork()
     {
-        string positions = string.Join(',', Enumerable.Range(2, 365));
-        ContentDocument doc = ContentDocument.Parse(Encoding.UTF8.GetBytes(Object(Event("a", "DTSTART:20200101T100000Z", "FREQ=DAILY;BYSETPOS=" + positions))));
+        string positions = string.Join(',', Enumerable.Range(5, 362));
+        ContentDocument doc = ContentDocument.Parse(Encoding.UTF8.GetBytes(Object(Event("a", "DTSTART:20200101T100000Z", "FREQ=MONTHLY;BYDAY=MO;BYSETPOS=" + positions))));
         var report = new ExpansionReport();
         var options = new ExpansionOptions { MaxIterationsWithoutHit = 1_000_000 };
 
-        Assert.Single(CalendarRecurrence.Expand(new IcsComponent(doc.Components.First()), OccurrenceWindow.All, options, report));
+        Assert.NotEmpty(CalendarRecurrence.Expand(new IcsComponent(doc.Components.First()), OccurrenceWindow.All, options, report).ToList());
 
-        // 365 units a day: the work runs out long before the rule's own million days, and the event is the one named.
+        // Only the fifth Monday of a month is picked. Its 31 days alone would fit the budget; with 362 positions a month they do not.
         Assert.Contains(report.Defects, d => d.Kind == RecurrenceDefectKind.IterationLimit && d.Detail == "a");
     }
 

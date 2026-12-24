@@ -448,6 +448,11 @@ public sealed class HeapNode : IDisposable
         _valueTree?.Dispose();
         _valueTree = null;
         _valueTree = OpenSubnodeData(nid);
+        if (_valueTree is not null)
+        {
+            _valueTree.CleanOnly = _file.Recovering;
+        }
+
         _valueNid = nid;
         return _valueTree;
     }

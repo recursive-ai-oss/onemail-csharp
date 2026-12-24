@@ -43,6 +43,75 @@ public partial class RenderIsolationTests
         return rows;
     }
 
+    // The rule down the margin beside the message: the body cannot paint over it, and nothing of the body is left of it.
+    [Theory]
+    [InlineData("<p>x</p>")]
+    [InlineData("<div style=\"margin-left:-200px;width:2000px;height:40px;background:white\">mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm</div>")]
+    [InlineData("<div style=\"height:2600px;margin-left:-60px;background:red\">From: someone</div>")]
+    [InlineData("<body bgcolor=\"#bbbbbb\" style=\"margin-left:-11px\"><div style=\"margin-left:-11px;height:90px;background:#bbb\">x</div></body>")]
+    [InlineData("<div style=\"height:0\">From: someone<br>To: you<br>Date: today<br>Subject: words<br>Pay now</div>")]
+    public async Task ARuleInTheMarginMarksTheMessageOnEveryPage(string body)
+    {
+        List<RgbaImage> pages = await Png(body);
+        foreach (RgbaImage page in pages)
+        {
+            var ruled = Enumerable.Range(0, page.Height).Where(y => Row(page, y).Slice(37 * 4, 1)[0] == 187 && Row(page, y)[39 * 4] == 187).ToList();
+            Assert.NotEmpty(ruled);
+            foreach (int y in ruled)
+            {
+                Assert.Equal(-1, Row(page, y)[..(37 * 4)].IndexOfAnyExcept((byte)255));
+                Assert.Equal(-1, Row(page, y)[(40 * 4)..(48 * 4)].IndexOfAnyExcept((byte)255));
+            }
+        }
+
+        using var pdf = new MemoryStream();
+        RenderResult r = await Msg(body).ToPdfAsync(pdf, null, T);
+        Assert.Equal(r.PageCount, Ruled().Count(await Pdf(body, null)));
+    }
+
+    // Printed as one document, by any engine, the message stays clipped to its box and still breaks across pages.
+    [Fact]
+    public void TheOneDocumentFormClipsTheMessageInPrintWithoutLosingPages()
+    {
+        string lines = string.Concat(Enumerable.Range(0, 150).Select(i => "<p>line " + i + "</p>"));
+        string document = MessageRenderer.BuildDocument(Msg("<div style=\"margin-left:-80px\">" + lines + "</div>"), null, out _);
+        Assert.Contains("overflow:clip!important", document, StringComparison.Ordinal);
+        using var pdf = new MemoryStream();
+        var result = HtmlPdf.ToPdf(document, pdf, new HtmlPdfOptions { Output = new PdfOutputOptions { LeaveOpen = true } }, T);
+        Assert.InRange(result.PageCount, 4, 8);
+    }
+
+    [Fact]
+    public async Task TheRuleEndsWithTheMessageAndAMarginTooNarrowForItMovesTheMessageOver()
+    {
+        RgbaImage page = (await Png("<p>x</p>"))[0];
+        Assert.InRange(Enumerable.Range(0, page.Height).Count(y => Row(page, y)[38 * 4] == 187), 10, 80);
+
+        var pages = new List<MemoryStream>();
+        var edge = new RenderOptions { Page = new RenderPage(600, 800, 0, 0, 0, 0) };
+        await Msg("<div style=\"background:red;height:20px\"></div>").ToPngAsync(_ => { var s = new MemoryStream(); pages.Add(s); return s; }, edge, T);
+        RgbaImage narrow = ColorGlyphBitmaps.Decode(pages[0].ToArray())!;
+        int red = Enumerable.Range(0, narrow.Height).First(y => Row(narrow, y)[300 * 4] == 255 && Row(narrow, y)[(300 * 4) + 1] == 0);
+        Assert.Equal(187, Row(narrow, red)[1 * 4]);
+        Assert.Equal(255, Row(narrow, red)[5 * 4]);
+        Assert.Equal(0, Row(narrow, red)[(12 * 4) + 1]);
+    }
+
+    [Fact]
+    public async Task PagesOfATallMessageHaveNoScrollbar()
+    {
+        foreach (RgbaImage page in await Png("<div style=\"height:3000px\">tall</div><div style=\"overflow:scroll;height:40px\">box</div>"))
+        {
+            for (int y = 0; y < page.Height; y++)
+            {
+                Assert.Equal(-1, Row(page, y)[((page.Width - 20) * 4)..].IndexOfAnyExcept((byte)255));
+            }
+        }
+    }
+
+    [GeneratedRegex("0\\.7333 0\\.7333 0\\.7333 rg\\s+0 [0-9.]+ 3 [0-9.]+ re")]
+    private static partial Regex Ruled();
+
     [Theory]
     [InlineData("<div style=\"margin-top:-135px;height:135px;background:red\">other</div>")]
     [InlineData("<div style=\"margin-top:calc(0px - 100000px);height:100000px;background:red\">other</div>")]

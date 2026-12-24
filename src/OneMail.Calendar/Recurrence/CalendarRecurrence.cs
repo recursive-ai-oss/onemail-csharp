@@ -12,6 +12,10 @@ public static class CalendarRecurrence
     /// whose UID has no master is yielded as a single occurrence with <see cref="RecurrenceDefectKind.OrphanOverride"/>.
     /// Zones are resolved through the calendar's own VTIMEZONE components first (see <see cref="TimeZoneResolver"/>).
     /// </summary>
+    /// <remarks>
+    /// The work limits are per call. To bound the work over many calendar objects together, expand their series with
+    /// <see cref="RecurrenceSet.ExpandWith"/> and one <see cref="ExpansionBudget"/>. There is no cancellation inside one step of the enumeration.
+    /// </remarks>
     /// <param name="calendar">A VCALENDAR component.</param>
     /// <param name="window">The window.</param>
     /// <param name="options">Limits and choices; null for the defaults.</param>

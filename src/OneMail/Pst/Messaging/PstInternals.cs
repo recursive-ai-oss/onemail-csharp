@@ -16,18 +16,84 @@ internal sealed class PstContext
 
     public PstContext(NdbFile file, PstReaderOptions options)
     {
-        File = file;
+        _file = file;
         Options = options;
         Ltp = options.Ltp ?? new LtpOptions();
     }
 
-    public NdbFile File { get; }
+    private readonly NdbFile _file;
+
+    /// <summary>Set for the view of a writable store.</summary>
+    public PstViewLink? Link { get; set; }
+
+    public NdbFile File => Link?.File ?? _file;
+
+    /// <summary>How often the file has changed under this context; 0 unless a writable store has committed or rolled back.</summary>
+    public long Version => Link?.Editor.Generation ?? 0;
+
+    /// <summary>
+    /// Notes, when an object is read from a writable store's view, which of its blocks are already missing, so that <see cref="EnsureHeld"/> does not
+    /// take damage for a removal. Reading such a part then reports the damage, as it would have before any commit.
+    /// </summary>
+    public PstNode AsRead(PstNode node) => Link is null ? node : node with { DataMissing = !Holds(node.Data), SubMissing = !Holds(node.Sub) };
+
+    /// <summary>
+    /// Called before anything is read on demand through an object's node. Blocks are never rewritten and BIDs never reused (MS-PST 2.2.2.2),
+    /// so while the object's blocks are in the block tree, what it reads is what it was when the object was read.
+    /// </summary>
+    public void EnsureHeld(in PstNode node)
+    {
+        if (Link is null)
+        {
+            return;
+        }
+
+        EnsureOpen();
+        if (Link.Editor.Generation != 0 && !((node.DataMissing || Holds(node.Data)) && (node.SubMissing || Holds(node.Sub))))
+        {
+            throw new PstContentGoneException("A commit has replaced or deleted this item since it was read from the writable store's View, and the part asked for was not read before then. Open the item again from View.");
+        }
+    }
+
+    public bool FolderDeleted(Nid folder) => Link is { Closed: false } && Link.Editor.Generation != 0 && !File.Nodes.TryGet(folder, out _);
+
+    /// <summary>The same for a folder's tables, which are listed again after every change to them.</summary>
+    public void EnsureFolder(Nid folder)
+    {
+        if (Link is null)
+        {
+            return;
+        }
+
+        EnsureOpen();
+        if (FolderDeleted(folder))
+        {
+            throw new PstContentGoneException("This folder was deleted by a commit since it was read from the writable store's View.");
+        }
+    }
+
+    private void EnsureOpen()
+    {
+        ObjectDisposedException.ThrowIf(Link!.Closed, typeof(PstWritableStore));
+        if (Link.Editor.Failed)
+        {
+            throw new PstContentGoneException("A write to this store failed, so what was not read before then cannot be trusted. Open the file again.");
+        }
+    }
+
+    private bool Holds(Bid bid) => bid.IsNull || File.Blocks.TryGet(bid, out _);
 
     public PstReaderOptions Options { get; }
 
     public LtpOptions Ltp { get; }
 
-    public PstNameMap Names { get; set; } = PstNameMap.Empty;
+    private PstNameMap _names = PstNameMap.Empty;
+
+    public PstNameMap Names
+    {
+        get => Link?.Names ?? _names;
+        set => _names = value;
+    }
 
     /// <summary>Whether a folder table row that names no node may be answered by the folder's unlisted nodes.</summary>
     public bool NodesDecide { get; set; } = true;
@@ -35,13 +101,78 @@ internal sealed class PstContext
     /// <summary>The expanded size of the file's content, at most <paramref name="times"/> its length.</summary>
     public long ContentBytes(int times) => File.ContentBytes(times);
 
+    // What has been opened one by one, by NID or through a folder's own list, rather than by a walk over the store. Each is counted once.
+    private PstWalkState _opened = new() { LimitsBytes = true };
+
+    // The version of the file the tallies count. A commit changes what there is to count, so they start over.
+    private long _tallied;
+
+    private void Renew()
+    {
+        if (_tallied != Version)
+        {
+            _tallied = Version;
+            _opened = new() { LimitsBytes = true };
+            _folders.Clear();
+            _folderBytes = 0;
+        }
+    }
+
+    /// <summary>
+    /// The tally a message opened outside a walk counts against: by NID (folder 0) or through a folder's own list. It runs on while the caller
+    /// goes on to messages it has not opened, as a pass over the store does, and starts again when the caller comes back to one: a message
+    /// opened again, or a folder listed again. So a store held open for long does not run into the limit by being used.
+    /// </summary>
+    public PstWalkState Tally(uint folder, Nid message)
+    {
+        Renew();
+        if (!_opened.Add(message, folder))
+        {
+            _opened = new() { LimitsBytes = true };
+            _opened.Add(message, folder);
+        }
+
+        return _opened;
+    }
+
+    private const long FolderFloor = 32L << 20;
+    private const long MostPerFolder = 2 << 20;
+    private readonly HashSet<uint> _folders = [];
+    private long _folderBytes;
+
+    /// <summary>
+    /// Counts the heap of a folder (or the store) about to be read in full, once for each NID. Folders may share one heap, so together they
+    /// are bounded: at twice the file's content, which folders each with a heap of its own stay under, or 32 MiB.
+    /// </summary>
+    public bool TryTakeFolder(uint nid, long heap)
+    {
+        Renew();
+        if (_folders.Contains(nid))
+        {
+            return true;
+        }
+
+        // No folder costs more than this: its walk and the values it holds are limited.
+        long bytes = Math.Min(heap, MostPerFolder);
+        if (bytes > FolderFloor - _folderBytes && bytes > (2 * Math.Min(ContentBytes(32), long.MaxValue / 2)) - _folderBytes)
+        {
+            return false;
+        }
+
+        _folderBytes += bytes;
+        _folders.Add(nid);
+        return true;
+    }
+
     private Dictionary<uint, List<Nid>>? _childNodes;
+    private NdbFile? _childNodesOf;
 
     /// <summary>The folder and message nodes whose node tree entry names <paramref name="folder"/> as parent. The index is built on first use, which only a damaged file needs.</summary>
     public IReadOnlyList<Nid> ChildNodes(Nid folder)
     {
-        if (_childNodes is null)
+        if (_childNodes is null || _childNodesOf != File)
         {
+            _childNodesOf = File;
             _childNodes = [];
             foreach (NodeEntry e in File.Nodes)
             {
@@ -62,6 +193,22 @@ internal sealed class PstContext
 
     public IReadOnlyList<MapiDefect> Defects => _defects;
 
+    /// <summary>When set (by recovery), collects the values that could not be read and are kept empty.</summary>
+    public HashSet<(MapiObject Owner, ushort Id)>? Unreadable { get; set; }
+
+    private readonly List<MapiDefect> _containerLosses = [];
+
+    /// <summary>What was lost outside any one message: folders, and messages that could not be returned at all.</summary>
+    public IReadOnlyList<MapiDefect> ContainerLosses => _containerLosses;
+
+    public void Lose(MapiDefect defect)
+    {
+        if (_containerLosses.Count < 100 && !_containerLosses.Contains(defect))
+        {
+            _containerLosses.Add(defect);
+        }
+    }
+
     public int Dropped { get; private set; }
 
     public void Report(MapiObject? owner, MapiDefectKind kind, string location, long offset, string detail)
@@ -71,6 +218,14 @@ internal sealed class PstContext
         if (owner is not null && owner.Defects.Count < (_defects.Count < Options.MaxDefects ? MaxObjectDefects : MaxObjectDefectsOnceFull))
         {
             owner.AddDefect(d);
+        }
+
+        // A value of a folder is its name or its like, not a message; a folder nested past the limit takes its messages with it.
+        if (owner is null or PstFolder
+            && ((kind != MapiDefectKind.ValueUnreadable && Conversion.SourceLosses.IsLoss(d))
+                || (kind == MapiDefectKind.FolderLoop && detail.Contains("nested deeper", StringComparison.Ordinal))))
+        {
+            Lose(d);
         }
 
         if (_defects.Count >= Options.MaxDefects)
@@ -107,6 +262,12 @@ internal sealed class PstContext
 /// <summary>Where a heap-on-node lives: the data and subnode blocks of a node or subnode.</summary>
 internal readonly record struct PstNode(Bid Data, Bid Sub)
 {
+    /// <summary>Blocks the node named that the block tree did not list when the object was read: damage, which no commit caused.</summary>
+    public bool DataMissing { get; init; }
+
+    /// <summary>The same for the subnode block.</summary>
+    public bool SubMissing { get; init; }
+
     public bool TryOpenHeap(PstContext ctx, out HeapNode? heap, out IReadOnlyList<LtpDefect> defects) =>
         HeapNode.TryOpen(ctx.File, Data, Sub, out heap, out defects, ctx.Ltp);
 
@@ -349,6 +510,7 @@ internal static class PstProperties
                 if (read is null)
                 {
                     ctx.Report(owner, MapiDefectKind.ValueUnreadable, location, 0, $"the value of property 0x{id:X4}{type:X4} cannot be read; it is kept empty");
+                    ctx.Unreadable?.Add((owner, id));
                 }
 
                 bytes = read ?? [];
@@ -375,10 +537,20 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
 
     private bool IsMulti => LtpPropertyTypes.IsMultiValue(type);
 
+    /// <summary>True once the value is known not to be whole: blocks of it are gone or cannot be read. Set by the first use of the value.</summary>
+    public bool IsIncomplete { get; private set; }
+
+    private void Incomplete(string why)
+    {
+        IsIncomplete = true;
+        ctx.Report(owner, MapiDefectKind.ValueUnreadable, location, 0, why);
+    }
+
     public override int Count => IsMulti ? Elements().Length : 1;
 
     public override long GetLength(int index)
     {
+        ctx.EnsureHeld(node);
         if (IsMulti)
         {
             return Elements()[index].Length;
@@ -405,6 +577,8 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
         }
     }
 
+    private PstDamageWatch Watch() => new(ctx, Budget, owner, location);
+
     /// <summary>
     /// Counts the value against what its message may load, once, before its first use. The size is that of the blocks the data tree lists;
     /// no size the file declares is used. A value that does not fit reads as empty, with a <see cref="MapiDefectKind.LimitReached"/> defect.
@@ -417,6 +591,8 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
             return !_refused;
         }
 
+        using var watch = Watch();
+
         if (!node.TryOpenHeap(ctx, out HeapNode? h, out _) || h is null)
         {
             _length = 0;
@@ -425,15 +601,16 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
 
         using (h)
         {
-            (long bytes, long blocks, bool cut, bool sized) = Measure(h);
+            (long bytes, long blocks, bool cut, bool sized, bool incomplete) = Measure(h);
             if (Budget is { } budget)
             {
 
                 // Each block listed costs something too: a tree may list an empty block any number of times.
-                if (!budget.TryTake(bytes + (PstMessageBudget.BlockCost * blocks)))
+                if (!budget.TryTake(bytes, PstMessageBudget.BlockCost * blocks))
                 {
-                    ctx.Report(owner, MapiDefectKind.LimitReached, location, 0, $"a value of {bytes} bytes is left empty: one message, with the messages embedded in it, may load at most {budget.ByteLimit} bytes");
+                    ctx.Report(owner, MapiDefectKind.LimitReached, location, 0, $"a value of {bytes} bytes is left empty: {budget.Limit}");
                     _refused = true;
+                    IsIncomplete = true;
                     _length = 0;
                     return false;
                 }
@@ -441,6 +618,11 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
 
             // A tree that could not be opened is asked for again, so that the heap says what is wrong with the value.
             _length = sized ? bytes : Math.Max(0, h.GetValueLength(value));
+            if (incomplete)
+            {
+                Incomplete("a subnode value is not whole: blocks of it are missing");
+            }
+
             if (cut)
             {
                 ctx.Report(owner, MapiDefectKind.LimitReached, location, 0, $"a value is cut to {_length} bytes: its data tree lists blocks again beyond what the file holds, or more blocks than the limit");
@@ -450,15 +632,16 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
         }
     }
 
-    private (long Bytes, long Blocks, bool Cut, bool Sized) Measure(HeapNode h)
+    private (long Bytes, long Blocks, bool Cut, bool Sized, bool Incomplete) Measure(HeapNode h)
     {
         if (value.Kind == LtpValueKind.Subnode && h.Subnodes is { } subs && subs.TryGet(new Nid(value.Hnid), out SubnodeEntry entry))
         {
-            bool sized = ctx.File.TryGetDataSize(entry.Data, out long length, out int leaves, out bool cut);
-            return (length, leaves, cut, sized);
+            bool sized = ctx.File.TryGetDataSize(entry.Data, out long length, out int leaves, out bool cut, out bool incomplete);
+            return (length, leaves, cut, sized, incomplete);
         }
 
-        return (Math.Max(0, h.GetValueLength(value)), 0, false, false);
+        // A value outside the node's own heap names a subnode (MS-PST 2.3.3.2); here there is none by that name.
+        return (Math.Max(0, h.GetValueLength(value)), 0, false, false, value.Kind == LtpValueKind.Subnode);
     }
 
     /// <summary>
@@ -467,6 +650,7 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
     /// </summary>
     public long EncodedLength()
     {
+        ctx.EnsureHeld(node);
         if (!node.TryOpenHeap(ctx, out HeapNode? h, out _) || h is null)
         {
             return 0;
@@ -478,8 +662,39 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
         }
     }
 
+    /// <summary>
+    /// The stored size, and whether the value is all there: its subnode exists and its data tree lists every block, none cut off. Found without
+    /// reading the data; a block that fails only when read is not seen here.
+    /// </summary>
+    public (bool Complete, long Length) Inspect()
+    {
+        ctx.EnsureHeld(node);
+        if (!node.TryOpenHeap(ctx, out HeapNode? h, out _) || h is null)
+        {
+            return (false, 0);
+        }
+
+        using (h)
+        {
+            if (value.Kind != LtpValueKind.Subnode)
+            {
+                return (true, Math.Max(0, h.GetValueLength(value)));
+            }
+
+            if (h.Subnodes is not { } subs || !subs.TryGet(new Nid(value.Hnid), out SubnodeEntry entry))
+            {
+                return (false, 0);
+            }
+
+            long losses = ctx.File.Losses;
+            bool opened = ctx.File.TryGetDataSize(entry.Data, out long length, out _, out bool cut, out bool incomplete);
+            return (opened && !cut && !incomplete && ctx.File.Losses == losses, length);
+        }
+    }
+
     public override byte[] Read(int index)
     {
+        ctx.EnsureHeld(node);
         if (IsMulti)
         {
             return Elements()[index];
@@ -490,6 +705,7 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
             return [];
         }
 
+        using var watch = Watch();
         if (!node.TryOpenHeap(ctx, out HeapNode? h, out _) || h is null)
         {
             ctx.Report(owner, MapiDefectKind.ValueUnreadable, location, 0, "the heap holding a subnode value cannot be reopened; the value is empty");
@@ -510,6 +726,8 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
 
     public override Stream OpenRead(int index)
     {
+        ctx.EnsureHeld(node);
+        using var watch = Watch();
         if (IsMulti)
         {
             return new MemoryStream(Elements()[index], writable: false);
@@ -520,7 +738,7 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
             return new MemoryStream([], writable: false);
         }
 
-        return new PstValueStream(h, value, Math.Max(0, h.GetValueLength(value)));
+        return new PstValueStream(ctx, node, h, value, Math.Max(0, h.GetValueLength(value)), () => Incomplete("a subnode value cannot be read to its end"), Watch);
     }
 
     private byte[][] Elements()
@@ -528,11 +746,26 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
         if (_elements is null)
         {
             byte[] whole = [];
+            using var watch = Watch();
             if (Admit() && node.TryOpenHeap(ctx, out HeapNode? h, out _) && h is not null)
             {
                 using (h)
                 {
-                    whole = h.ReadValue(value) ?? [];
+                    if (h.ReadValue(value) is { } read)
+                    {
+                        whole = read;
+                    }
+                    else
+                    {
+                        ctx.Report(owner, MapiDefectKind.ValueUnreadable, location, 0, "a multi-valued property cannot be read; it has no elements");
+                        foreach (MapiProperty p in owner.Properties)
+                        {
+                            if (ReferenceEquals(p.Source, this))
+                            {
+                                ctx.Unreadable?.Add((owner, p.Tag.Id));
+                            }
+                        }
+                    }
                 }
             }
 
@@ -579,8 +812,9 @@ internal sealed class PstLazyValue(PstContext ctx, PstNode node, LtpValueRef val
 }
 
 /// <summary>A read-only seekable stream over one value held by a heap. It owns the heap and closes it on dispose.</summary>
-internal sealed class PstValueStream(HeapNode heap, LtpValueRef value, long length) : Stream
+internal sealed class PstValueStream(PstContext ctx, PstNode node, HeapNode heap, LtpValueRef value, long length, Action onShort, Func<PstDamageWatch> watching) : Stream
 {
+    private long _version = ctx.Version;
     private long _position;
     private HeapNode? _heap = heap;
 
@@ -601,12 +835,33 @@ internal sealed class PstValueStream(HeapNode heap, LtpValueRef value, long leng
     public override int Read(Span<byte> buffer)
     {
         ObjectDisposedException.ThrowIf(_heap is null, this);
+        if (_version != ctx.Version)
+        {
+            // A commit since the last read: the old heap reads through a block tree whose pages may have been freed.
+            long version = ctx.Version;
+            ctx.EnsureHeld(node);
+            if (!node.TryOpenHeap(ctx, out HeapNode? again, out _) || again is null)
+            {
+                throw new IOException("The value cannot be reopened after a commit.");
+            }
+
+            _heap.Dispose();
+            _heap = again;
+            _version = version;
+        }
+
         if (_position >= length || buffer.IsEmpty)
         {
             return 0;
         }
 
+        using PstDamageWatch watch = watching();
         int n = _heap.ReadValue(value, _position, buffer[..(int)Math.Min(buffer.Length, length - _position)]);
+        if (n <= 0)
+        {
+            onShort();
+        }
+
         _position += Math.Max(0, n);
         return Math.Max(0, n);
     }

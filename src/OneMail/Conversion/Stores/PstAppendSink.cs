@@ -4,8 +4,10 @@ using RecursiveAI.OneMail.Pst.Ndb;
 namespace RecursiveAI.OneMail.Conversion.Stores;
 
 /// <summary>
-/// Adds converted items to a PST that already exists, in place: each item goes into the folder it came from under "Top of Personal Folders" (made if
-/// it is not there), with every property it has. Nothing is committed until the conversion completes.
+/// Adds converted items to a PST that already exists, in place: each item goes into the folder it came from under the store's top folder, whatever
+/// its name (made if it is not there), with every property it has.
+/// The store commits as it goes (so that memory stays bounded) and at the end. A conversion that is cancelled or fails keeps the items added up to then,
+/// each whole, and the folders made for them; after a failed write, or if the process is stopped, only what the last commit held.
 /// </summary>
 internal sealed class PstAppendSink : IStoreSink
 {
@@ -15,14 +17,19 @@ internal sealed class PstAppendSink : IStoreSink
     private readonly Dictionary<string, Nid> _folders = new(StringComparer.Ordinal);
 
     public PstAppendSink(string path)
+        : this(PstStore.OpenForWriting(path))
     {
-        _store = PstStore.OpenForWriting(path);
+    }
+
+    internal PstAppendSink(PstWritableStore store)
+    {
+        _store = store;
         try
         {
-            PstFolder? top = _store.View.EnumerateFolders().FirstOrDefault(static f => f.Name == TopFolder && f.ParentFolder is not null);
+            PstFolder? top = _store.View.TopOfStore();
             if (top is null)
             {
-                throw new InvalidOperationException("the PST has no \"" + TopFolder + "\" folder to add to");
+                throw new InvalidOperationException("the PST has no top-of-store folder to add to");
             }
 
             _top = top.Nid;
@@ -42,14 +49,18 @@ internal sealed class PstAppendSink : IStoreSink
             throw new InvalidOperationException("the entry has no MAPI message");
         }
 
-        string folder = entry.Folder;
-        if (folder == TopFolder)
+        string folder = entry.StoreFolder ?? entry.Folder;
+        if (entry.StoreFolder is null)
         {
-            folder = string.Empty;
-        }
-        else if (folder.StartsWith(TopFolder + "/", StringComparison.Ordinal))
-        {
-            folder = folder[(TopFolder.Length + 1)..];
+            // A folder tree written out of a PST still carries the builder's top folder name.
+            if (folder == TopFolder)
+            {
+                folder = string.Empty;
+            }
+            else if (folder.StartsWith(TopFolder + "/", StringComparison.Ordinal))
+            {
+                folder = folder[(TopFolder.Length + 1)..];
+            }
         }
 
         Nid target = FolderFor(folder);
@@ -69,6 +80,7 @@ internal sealed class PstAppendSink : IStoreSink
                 PstWriteDefectKind.PropertyAdded => (LossKind.Internal, "PstPropertyAdded"),
                 PstWriteDefectKind.PropertyAdjusted => (LossKind.Internal, "PstPropertyAdjusted"),
                 PstWriteDefectKind.EmbeddingTooDeep => (LossKind.Dropped, "PstEmbeddingTooDeep"),
+                PstWriteDefectKind.SourceIncomplete => (LossKind.Dropped, "SourceDamaged"),
                 _ => (LossKind.Dropped, "PstTooManyChildren"),
             };
             entry.Report.Add("mapi", d.Detail, kind, code, d.Detail, d.Location);
@@ -117,7 +129,12 @@ internal sealed class PstAppendSink : IStoreSink
 
     public ValueTask CompleteAsync(CancellationToken cancellationToken)
     {
-        _store.Commit();
+        // After a failed write there is nothing left to commit, and trying would replace the caller's exception with another.
+        if (_store.Usable)
+        {
+            _store.Commit();
+        }
+
         return ValueTask.CompletedTask;
     }
 

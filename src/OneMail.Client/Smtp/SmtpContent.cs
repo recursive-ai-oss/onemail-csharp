@@ -177,6 +177,15 @@ internal static class SmtpContent
     /// Works on the tree it is given; callers pass a private copy.
     /// </summary>
     /// <returns>False when some 8-bit content cannot be re-encoded (a <c>message/rfc822</c> declared 8bit or binary).</returns>
+    // A leaf declared binary, anywhere in the tree (RFC 3030 §3): what Inspect finds for a tree, without reading any body.
+    public static bool HasBinaryPart(MimeEntity e) => e switch
+    {
+        MimePart part => part.TransferEncoding == ContentTransferEncoding.Binary,
+        MimeMultipart multipart => multipart.Children.Any(HasBinaryPart),
+        MimeMessagePart message => message.Message is { } inner && HasBinaryPart(inner),
+        _ => false,
+    };
+
     public static bool Downgrade(MimeEntity e)
     {
         switch (e)

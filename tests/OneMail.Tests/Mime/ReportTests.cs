@@ -290,6 +290,30 @@ public class DeliveryStatusTests
     }
 }
 
+public class WrittenDeliveryStatusTests
+{
+    [Theory]
+    [InlineData(1, "From: a@example.org\r\n\r\nbody\r\n", false)]
+    [InlineData(2, "From: a@example.org\r\n\r\nbody\r\n", true)]
+    [InlineData(2, "", false)]
+    public void TheReportReadsBackWithTheRecipientsItWasGiven(int count, string original, bool headersOnly)
+    {
+        var perMessage = new ReportFieldBlock();
+        perMessage.Add("Reporting-MTA", "dns; mx.example.org");
+        var status = new DeliveryStatusReport(perMessage, [.. Enumerable.Range(0, count).Select(i => RecipientStatus.Create($"x{i}@example.org", DsnAction.Failed, new EnhancedStatusCode(5, 1, 1)))]);
+
+        byte[] written = MimeReport.CreateDeliveryStatus("text", status, System.Text.Encoding.ASCII.GetBytes(original), headersOnly, "b").ToArray();
+
+        MimeReport read = MimeReport.TryCreate(MimeEntity.Parse(written))!;
+        DeliveryStatusReport back = read.GetDeliveryStatus()!;
+        Assert.Equal(count, back.Recipients.Count);
+        Assert.All(back.Recipients, r => Assert.NotNull(r.FinalRecipient));
+        Assert.Empty(read.Defects);
+        Assert.Contains("Status: 5.1.1\r\n\r\n--b", System.Text.Encoding.ASCII.GetString(written), StringComparison.Ordinal);
+        Assert.DoesNotContain("Status: 5.1.1\r\n\r\n\r\n", System.Text.Encoding.ASCII.GetString(written), StringComparison.Ordinal);
+    }
+}
+
 public class DispositionAndFeedbackTests
 {
     [Theory]
@@ -511,5 +535,15 @@ public class MimeReportTests
         _ = e.GetAuthenticationResults();
         _ = e.GetReceivedSpf();
         Assert.Equal(data, e.ToArray());
+    }
+
+    [Fact]
+    public void CreatedFieldsCarryTheirTypeAndEveryBlockEndsWithABlankLine()
+    {
+        RecipientStatus r = RecipientStatus.Create("a@example.org", DsnAction.Failed, new EnhancedStatusCode(5, 1, 1), "550 no such user; try later", "mx.example.net");
+
+        Assert.Equal("dns; mx.example.net", r.Fields.Get("Remote-MTA"));
+        Assert.Equal("smtp; 550 no such user; try later", r.Fields.Get("Diagnostic-Code"));
+        Assert.EndsWith("try later\r\n\r\n", System.Text.Encoding.ASCII.GetString(new DeliveryStatusReport(new ReportFieldBlock(), [r]).ToBytes()), StringComparison.Ordinal);
     }
 }

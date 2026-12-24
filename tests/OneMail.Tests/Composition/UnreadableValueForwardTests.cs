@@ -86,7 +86,7 @@ public class UnreadableValueForwardTests
     }
 
     // The reader lists the blocks the file still has, so the value is shorter and nothing on the attachment says so.
-    [Fact(Skip = "Not yet met.")]
+    [Fact]
     public void APstValueWithABlockNoLongerListedIsNotCarriedShort()
     {
         string path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.pst");

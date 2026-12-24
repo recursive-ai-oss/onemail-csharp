@@ -94,7 +94,8 @@ line. `AppendRecord` and `WritePreamble` copy bytes of another file verbatim, so
 ## Maildir
 
 A Maildir folder holds `cur`, `new` and `tmp`. `MaildirStore` reads `cur` then `new`, each by file name (ordinal); `tmp` is
-never listed; names starting with `.` inside `cur` and `new` are ignored.
+never listed; names starting with `.` inside `cur` and `new` are ignored. `new` and `cur` are both listed before the first entry is given,
+so a message a client takes from `new` into `cur` meanwhile is still enumerated.
 
 - **Names.** `unique[:2,flags[,extra]]`. The separator before `2,` is `:` in the Maildir specification, which Windows file names cannot
   hold; Windows tools use `;` (isync's `InfoDelimiter` defaults to `;` on Windows and `:` elsewhere). **Reading accepts both on every

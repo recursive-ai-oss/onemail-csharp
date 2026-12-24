@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fuzzes several targets side by side for the same time: builds and instruments once, then starts one libFuzzer process per target
-# and prints one line per target (executions, features, findings).
+# and prints one line per target (executions, features, findings). Exits non-zero when a target ran no input or left a finding.
 #
 #   tools/fuzz/campaign.sh <seconds> <target>...
 #
@@ -22,10 +22,13 @@ for t in "$@"; do
   "$root/fuzz/run.sh" "$t" "$seconds" > "$work/logs/$t.log" 2>&1 &
 done
 wait || true
+rc=0
 for t in "$@"; do
   log="$work/logs/$t.log"
   execs=$(grep -oE 'stat::number_of_executed_units: *[0-9]+' "$log" | tail -1 | grep -oE '[0-9]+$' || true)
   ft=$(grep -oE 'ft: *[0-9]+' "$log" | tail -1 | grep -oE '[0-9]+$' || true)
   found=$(find "$work/findings/$t" -type f 2>/dev/null | wc -l)
   printf 'FUZZ\t%s\texec=%s\tft=%s\tfindings=%s\n' "$t" "${execs:-?}" "${ft:-?}" "$found"
+if [ "${execs:-0}" = 0 ] || [ "$found" != 0 ]; then echo "error: $t ran no input or left a finding; see $log" >&2; rc=1; fi
 done
+exit $rc

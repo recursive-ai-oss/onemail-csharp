@@ -70,23 +70,42 @@ its parent folder, 2.3.1 heap-on-node headers) and from files in the corpus.
 
 | Tag | When |
 |---|---|
-| `Live` | the node tree's own walk reaches the node, its folder's contents table lists it (or that table cannot be read: `ListingUnknown`), and the blocks found for it read back whole. It can still have lost content without a defect: see *Known faults* below |
+| `Live` | the node tree's own walk reaches the node, its folder's contents table lists it (or that table cannot be read: `ListingUnknown`), and everything it holds read back whole: every block, value, recipient, attachment and embedded message |
 | `SoftDeleted` | (forensic) the node tree reaches the node, but its folder's contents table (read cleanly) does not list it (`NotListedByFolder`), or its folder is not in the folder hierarchy (`FolderNotInHierarchy`) |
 | `Orphaned` | the node tree does not reach it. With a damaged tree: the entry was rebuilt from the newest leaf page (`IndexEntryRebuilt`), and a repaired copy files the item in its folder; a deleted node whose page survived looks the same, which cannot be told once the tree's root is gone. With an intact tree (forensic): the node is only named by an older page (stale), or an earlier version of a live node's data (`SupersededVersion`, only with `IncludeSuperseded`), or a message block no node names that the block tree still lists. Stale and superseded items are filed under `Recovered` |
 | `FreeSpace` | (forensic) a message block no node names and the block tree no longer lists, so the space is free (`SubnodesNotFound`) |
-| `Partial` | the item needs a block that is missing, fails its checks or lies past the end of a truncated file (`BlockMissing`, `BlockDamaged`), or the messaging layer repaired or skipped part of it (`MessageDamaged`). Replaces the tags above except `FreeSpace` |
+| `Partial` | the item needs a block that is missing, fails its checks or lies past the end of a truncated file (`BlockMissing`, `BlockDamaged`), the messaging layer repaired or skipped part of it (`MessageDamaged`), or a limit left part of it out or unchecked (`LimitReached`). Replaces `Live` when anything is wanting, and every tag except `FreeSpace` when a block is |
 
 `Live` is claimed only for nodes the store's own structure reaches, so a damaged store with no walkable tree has no `Live` items at all: everything the
 scan rebuilds is `Orphaned` and says so. This is deliberate: the one thing recovery must not do is call a deleted item live.
 `Ranges` are the whole blocks (data tree, subnode tree, and their internal blocks) the item was read from; `Lost` the blocks that failed their checks (clipped
 to the file); `Nid` is null for items with no node; `Bid` is the data block.
 
+**Damaged blocks.** A block whose signature, checksum, size or BID does not match makes its item `Partial` and is in `Lost`. What is taken from it
+depends on what it holds:
+
+- *Structure* (the heap of a message, recipient or attachment property context, with the values kept inside it; table rows; subnode and data tree
+  blocks): it is used where it still reads as what it should be, so that one flipped bit does not cost the whole message. What does not parse is
+  left out. Treat the content of such an item as doubtful: where newer data was written over a heap, its short values can hold that data.
+- *The bytes of a value kept outside the heap* (a long body, attachment data): never taken from a block that fails a check. The value ends before
+  the block or is empty, and a repaired copy drops it and lists it.
+- *Another block* (another BID under a good checksum, and a signature that is not this block's): never used.
+
+Where the store's own block tree or the scan has no clean copy of a block, the damaged one is indexed, so a file whose block checksums are wrong
+throughout gives its items as `Partial`. A message that cannot be read even so is reported as `NodeUnreadable` and not returned. `PstStore` reads
+damaged blocks, value bytes included, with a defect, for a caller who wants them anyway. If the name-to-ID map is damaged, an item that uses a
+name which is gone is `Partial`.
+
+Before an item is tagged, its recipients, attachments and embedded messages are loaded and every large value is sized, under the limits of
+`PstRecoveryOptions.Reader`. An item of which a limit (recipients, attachments, value size, what one message may load) leaves something out, or
+whose blocks pass `MaxBlocksPerItem`, is `Partial` with `LimitReached`.
+
 ### Repair into a new store
 
 `PstRecovery.RepairTo(path, reportPath)` (or to streams) writes a Unicode PST through `PstBuilder` and a JSON report. Items go in their folders
 (folder names and container classes are kept; other folder properties are not); items that are not `PlaceInFolder` go under
-`Top of Personal Folders/Recovered/<tag>/<original folder>`. A value of a damaged item that cannot be read in full is dropped and listed in the
-report (`droppedProperties`); the rest of the item is written. Each item carries three named properties in the property set
+`Top of Personal Folders/Recovered/<tag>/<original folder>`. A value of a damaged item that cannot be read in full (a block missing, damaged or no
+longer listed) is dropped and listed in the report (`droppedProperties`); the rest of the item is written. Each item carries three named properties in the property set
 `6f1c2f4e-0a39-4bd1-9d5e-6a1e3d9c5b01`: `OneMailRecoveryStatus`, `OneMailRecoverySource` (`nid=0x..;bid=0x..;ranges=offset+length,..;lost=..`) and
 `OneMailRecoveryReason`. Writing to the file being recovered is refused.
 
@@ -101,18 +120,6 @@ checked: neither protects anything (both are fixed, public tables or a public ch
 The index is held in memory: about 60 bytes per block and per node, so the peak working set grows with the store (660 MiB for a 926 MiB file with
 250,000 messages; about 165 MiB at 80,000 messages with a small allocation budget). Everything else streams, one item at a time. A message whose heap spans several blocks is lost with its node entry (only its first block can be found, and it reads incomplete). 4 KiB compressed blocks are found by the scan like any other; ANSI stores are
 scanned and parsed from the layout; the one real ANSI store we have (`testdata/pst/outlook-ansi.pst`, written by Outlook) goes through the damage campaign below like the Unicode ones.
-
-### Known faults (PST and OST)
-
-Recovery reads the source and never changes it. In the result:
-
-- **Overwritten blocks.** When newer data was written over part of a block an item used, the item is `Partial` and the block is in `Lost`, but its
-  bytes are still returned as part of the value, and `RepairTo` copies them. The value can therefore hold bytes of another item. Treat a value
-  as unverified when `Lost` is not empty.
-- **`Live` items that are short.** A message whose subnode index refers to itself, or one that passes a limit the caller set in the reader
-  options (data tree blocks, recipients, attachments, value size), loses that content and is still tagged `Live` with no defect.
-- **The end of a truncated file.** A block that ends inside the last incomplete 512 bytes of the file is not found by the scan, so a message
-  that needs it is `Partial` or missing.
 
 ### Checked against Outlook
 
@@ -197,6 +204,9 @@ when an attachment is missing from an archive that skipped bytes, was truncated 
 costs one extra decompression of each record entry, and of an item's attachments on first use of `Recovery`; recovery is opt-in for that reason.
 
 A truncated XML record is not repaired: the record being read when the data ended is dropped (`EntryUnreadable`), earlier records are kept.
+Where every byte an entry declares decodes and only its checksum is wrong, all of it is read, with `EntryUnreadable`. A damaged or cut attachment
+gives the bytes that survive, with `EntryDamaged` on the archive; its item is `Partial`. An item that may have lost an attachment names at most the
+first 64 places where bytes were skipped or cut; `OlmArchive.Damage` lists them all.
 
 ## Span-level TryParse
 
@@ -234,6 +244,9 @@ Generated deleted DBX stores (`tools/dbx/DbxTool gen-deleted`, seed 2026) and `t
 entry per item with file, source, status, bytes, ranges, lost ranges and defects, the OLM damage records and defects, and a count per tag.
 The output directory must be outside the input. Use an empty one: files of the same name are replaced without asking.
 
+The output directory must be empty or not exist yet: nothing that is there is replaced. An input that is not a DBX file or a directory holding one,
+an Outlook for Mac archive, or a PST or OST is an error. Both exit with status 1.
+
 For a PST or OST (`!BDN` at the start, or `--pst` when the header is destroyed) it writes `recovered.pst` and `recovery-report.json` (the library's
 report: file format, inferred header, scan counts, defects, and per item: status, folders, locators, ranges, lost ranges, defects, dropped
 properties) and ignores `--format`; `--forensic` adds the deleted, stale and free-space items.
@@ -243,7 +256,9 @@ properties) and ignores `--format`; `--forensic` adds the deleted, stale and fre
 A folder listed under several parents is walked once. A block tree that many nodes use is walked once for their byte ranges. Reading is
 bounded as `docs/pst-messaging.md` says (the items of one enumeration count as one walk for `MaxWalkObjects`), and what that cuts from a
 recovered item is a `LimitReached` defect here too. The byte ranges listed over all items of an enumeration are bounded by one for each 16
-bytes of the source, plus 65,536; past that an item lists 16 and has a `LimitReached` defect. The report names at most 1,000 things left out
+bytes of the source, plus 65,536; past that an item lists 16 and has a `LimitReached` defect.
+A block tree that many items share is walked once and a data block read once, and the lists copied from one walk to another are limited to four
+times that bound; past it an item still says what is missing, lists fewer ranges and has a `LimitReached` defect. The report names at most 1,000 things left out
 of one item. A repair also copies at
 most `PstRecoveryOptions.MaxRepairBytes` of values over all items (by default 16 times the length of the source, or, where blocks are compressed, a
 quarter more than they expand to, counted at most 128 times the length; at least 64 MiB), counted once for each object that uses them. Past the limit each item keeps up to 64 KiB; what

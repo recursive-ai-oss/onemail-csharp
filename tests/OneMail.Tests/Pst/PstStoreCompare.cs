@@ -15,7 +15,8 @@ namespace RecursiveAI.OneMail.Tests.Pst;
 public static class PstStoreCompare
 {
     // The properties MS-PST says every message (2.4.5.1.1) and attachment (2.4.6.2.1) must have; the builder adds them when the source lacks them.
-    private static readonly HashSet<ushort> AddedOnMessages = [0x001A, 0x0E07, 0x0E08, 0x0E17, 0x3007, 0x3008, 0x300B, 0x3FFD];
+    // PidTagDisplayBcc, ...Cc and ...To (0x0E02 to 0x0E04) are added from the recipients, as the repair tool of Outlook expects.
+    private static readonly HashSet<ushort> AddedOnMessages = [0x001A, 0x0E02, 0x0E03, 0x0E04, 0x0E07, 0x0E08, 0x0E17, 0x3007, 0x3008, 0x300B, 0x3FFD];
     private static readonly HashSet<ushort> AddedOnAttachments = [0x0E20, 0x3705, 0x370B];
 
     public sealed class Result

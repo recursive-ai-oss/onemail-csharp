@@ -225,7 +225,7 @@ public class OlmReaderTests
             + OlmTestArchive.El("OPFRecurrencePatternInterval", "2") + OlmTestArchive.El("OPFRecurrencePatternType", "OPFRecurrencePatternWeekly") + "</OPFRecurrencePattern></OPFCalendarEventCopyRecurrence>";
         string appt = OlmTestArchive.El("OPFCalendarEventCopySummary", "Weekly; sync, ok") + OlmTestArchive.El("OPFCalendarEventCopyStartTime", "2020-03-02T09:00:00")
             + OlmTestArchive.El("OPFCalendarEventCopyEndTime", "2020-03-02T10:00:00") + OlmTestArchive.El("OPFCalendarEventCopyUUID", "u-1")
-            + OlmTestArchive.El("OPFCalendarEventGetHasReminder", "1") + OlmTestArchive.El("OPFCalendarEventCopyReminderDelta", "900") + OlmTestArchive.El("OPFCalendarEventGetStartTimeZoneICSData", tz)
+            + OlmTestArchive.El("OPFCalendarEventGetHasReminder", "1") + OlmTestArchive.El("OPFCalendarEventCopyReminderDelta", "900") + OlmTestArchive.El("OPFCalendarEventGetStartTimeZoneICSData", tz.Replace("\r", ""))
             + OlmTestArchive.El("OPFCalendarEventCopyModDate", "2020-01-01T00:00:00") + OlmTestArchive.El("OPFCalendarEventCopyTravelTime", "0") + rec;
         byte[] zip = new OlmTestArchive().Add("Local/Calendar/Calendar.xml", $"<appointments{OlmTestArchive.X} elementCount=\"1\"><appointment{OlmTestArchive.X}>{appt}</appointment></appointments>").Build();
         using OlmArchive olm = Open(zip);
@@ -236,6 +236,7 @@ public class OlmReaderTests
         Assert.Contains("DTSTART;TZID=Mountain Standard Time:20200302T090000", ics);
         Assert.Contains("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=6", ics);
         Assert.Contains("BEGIN:VTIMEZONE", ics);
+        Assert.DoesNotContain('\n', ics.Replace("\r\n", "", StringComparison.Ordinal));
         Assert.Contains("TRIGGER:-PT900S", ics);
         Assert.Contains(r.Report, e => e.Name == "OPFCalendarEventCopyTravelTime" && e.Code == "Unmapped");
     }

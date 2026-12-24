@@ -57,6 +57,8 @@ PST, OST and MSG files.
 | Embedded-message depth | `MaxEmbeddingDepth` | 32 |
 | Named properties | `MaxNamedProperties` | 32,768 |
 | Bytes of values one message may load, embedded messages included, plus 512 bytes for each recipient, attachment and embedded message | `MaxExpandedBytes` | 64 MiB, 4 times the file, or a quarter more than its compressed blocks expand to (at most 40 times the file) |
+| Bytes of values the messages of one enumeration or walk load together | `MaxExpandedBytes` (times 4) | 1 GiB, or 8 times the file or what its compressed blocks expand to |
+| What the objects, block lists and heaps of those messages cost | `MaxExpandedBytes` (times 4), `MaxWalkObjects` (times 1,024) | 128 MiB, or 8 times the file or what its compressed blocks expand to |
 | Embedded messages under one message, every level together | `MaxEmbeddedMessages` | 4,096, or one per 256 bytes the file holds (at most 16 times its length) |
 | Recipients, attachments and embedded messages the messages of one enumeration or walk load together | `MaxWalkObjects` | 2,097,152, or one per 64 bytes the file holds (at most 32 times its length) |
 | Defects kept (the rest are counted in `DroppedDefects`) | `MaxDefects` | 10,000 |
@@ -80,17 +82,26 @@ Reading is bounded so that its cost follows the size of the file:
   only when what it loads, these charges for objects, properties and heaps included, passes 64 MiB, 4 times the file and what its compressed
   blocks expand to.
 - **A folder and the store** read up to 4,096 properties, and hold values no larger together than their heap, and no more than 1 MiB.
+- **All folders together.** Folders may share one heap, so the heaps of the folders read in full add up to no more than twice the file's
+  content or 32 MiB (each counted once, at most 2 MiB). A folder past that reads its name, container class and counts only (`LimitReached`).
 - **A folder's text.** A folder name or container class over 64 KiB is left out. A name that would take a folder's path past 32,768
   characters or 512 folders is left out of the path (not of `Name`).
 - **Lists.** A child listed by two rows of a table is returned once (`DuplicateListing`). Walks over every folder
   (`PstStore.EnumerateMessages`, `ReadEverything`, `MailContainer` and what is built on it) also return a message listed by several folders
   once, and read the tables of all folders only up to twice the file's content, 64 MiB or `MaxExpandedBytes`, whichever is most, which
   only folders whose tables share blocks exceed.
-- **Objects of a walk** are bounded by `MaxWalkObjects`, so that many messages naming the same attachments cannot each load them all.
+- **The messages of a walk** are bounded together, so that many messages naming the same blocks cannot each load as much as one message may.
+  Copies of a message share their blocks, so a store can hold far more than its size: bytes of values, which are only read and copied, may
+  come to 1 GiB or 8 times the file. Objects (512 bytes each, and `MaxWalkObjects`), block lists (64 bytes a block) and heaps are what takes
+  time to work through, and may come to 128 MiB or 8 times the file. A message past a limit still loads 16 KiB, which usually holds its
+  subject, sender and a short text; what is left out is reported (`LimitReached`).
+- **Messages opened one by one,** by NID or through `PstFolder.EnumerateMessages`, count together in the same way for as long as the caller
+  goes on to messages it has not opened. Opening one again, or listing a folder again, starts the count afresh, so an application that keeps a
+  store open does not reach the limit by using it. Each walk of the store has its own count.
 - **Defects** of one object are at most 1,000, and 16 once the store's list is full.
 
-The limits on values are per message: many messages that share large values cost up to the limit for each, and converting such a store can
-write many times its size. Give an untrusted store a disk and time budget.
+Converting a store is a walk, so what it writes follows the walk's limit: a small store whose messages share large values converts to little
+more than 1 GiB of values (about 1.4 GiB in a text format). Recovery walks a store the same way, under the same limit, and also limits what a repair copies (`recovery.md`).
 
 Reading never throws on malformed content. Beyond the limits, what is within them is kept, the rest is skipped and `LimitReached` is raised (`DefectLimitReached` when the defect list itself is full).
 `TryOpen` returns false with defects only when no usable header or root exists.
@@ -100,7 +111,8 @@ Reading never throws on malformed content. Beyond the limits, what is within the
 `MapiDefect` carries a kind, a message, the node where known, and an offset when the lower layer gave one. Added by this layer:
 `NodeMissing`, `ContextUnreadable`, `ValueUnreadable`, `LowerLayerDefect` (a node database or LTP defect met while reading an
 object), `FolderLoop`, `DuplicateListing`, `LimitReached`, `RowIdMismatch`, and the two ambiguities `AmbiguousAttachmentTableMissing` and
-`AmbiguousObjectReference` (P1, P2 in `docs/ambiguities.md`). Store-wide node database defects are on `DatabaseDefects`.
+`AmbiguousObjectReference` (P1, P2 in `docs/ambiguities.md`). An object for which a block was read that fails its checks also gets a `LowerLayerDefect`
+(`BlockChecksFailed`) when it is read, so it shows in the item's own defects. Store-wide node database defects are on `DatabaseDefects`.
 
 ## How it is checked
 

@@ -86,8 +86,10 @@ public sealed class StoreConversionOptions
 
     /// <summary>
     /// For <see cref="ConvertFormat.Pst"/>: add the items to the existing Unicode PST at the destination, in place, instead of making a new file. The
-    /// file is opened exclusively and refused if it looks suspicious (see <see cref="Pst.Ndb.NdbOpenRisks"/>); the changes are committed once, when the
-    /// conversion completes, and dropped if it fails. Items go in the folder of the same path under "Top of Personal Folders", created as needed.
+    /// file is opened exclusively and refused if it looks suspicious (see <see cref="Pst.Ndb.NdbOpenRisks"/>). The changes are committed as the conversion
+    /// runs and at its end: one that is cancelled or fails leaves in the file the items added up to then (those reported to the progress callback), each
+    /// whole, and the folders made for them. After a failed write (a full disk, an I/O error), or if the process is stopped, only what the last commit
+    /// held is there, which may be fewer. Running the same conversion again adds those items a second time. Items go in the folder of the same path under the store's top folder, whatever that is named, created as needed.
     /// </summary>
     public bool AddToExistingPst { get; init; }
 
@@ -167,7 +169,7 @@ public sealed class StoreConversionReport
     public IReadOnlyList<LossTotal> Losses => [.. _losses.Select(p => new LossTotal(p.Key.Item1, p.Key.Item2, p.Key.Item3, p.Value.Items, p.Value.Example))
         .OrderByDescending(t => t.Items).ThenBy(t => t.Family, StringComparer.Ordinal).ThenBy(t => t.Code, StringComparer.Ordinal)];
 
-    /// <summary>Why items failed, with their position; at most <see cref="StoreConversionOptions.MaxErrors"/>.</summary>
+    /// <summary>Why items failed, with their position, and what of the source was not read at all (a damaged store, a folder filter that names no folder); at most <see cref="StoreConversionOptions.MaxErrors"/>.</summary>
     public IReadOnlyList<string> Errors => _errors;
 
     internal void Add(StoreItemResult r)

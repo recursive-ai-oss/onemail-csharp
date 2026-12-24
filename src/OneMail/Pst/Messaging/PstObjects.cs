@@ -84,7 +84,7 @@ public sealed class PstFolder : MapiObject
         }
 
         var f = new PstFolder(store, ctx, nid, parent, depth);
-        if (!PstFolderLoader.LoadProperties(ctx, f, PstNode.Of(e), location))
+        if (!PstFolderLoader.LoadProperties(ctx, f, PstNode.Of(e), location, nid: nid.Value))
         {
             return null;
         }
@@ -212,6 +212,45 @@ public sealed class PstFolder : MapiObject
     public IEnumerable<Nid> EnumerateMessageIds(PstMessageSet set = PstMessageSet.Normal, CancellationToken cancellationToken = default) =>
         MessageIds(set, null, cancellationToken);
 
+    // True once a commit of the writable store has deleted this folder. A walk of the whole store passes over it; asking the folder itself throws.
+    internal bool Deleted => _ctx.FolderDeleted(Nid);
+
+    // A writable store's view can change while a listing of it is being consumed. The listing is then taken whole, as the folder stands now, and
+    // what a commit deletes before its turn comes is passed over.
+    private IEnumerable<Nid> Listed(IEnumerable<Nid> ids)
+    {
+        if (_ctx.Link is null)
+        {
+            return ids;
+        }
+
+        return Snapshot();
+
+        IEnumerable<Nid> Snapshot()
+        {
+            _ctx.EnsureFolder(Nid);
+            long version = _ctx.Version;
+            foreach (Nid id in ids.ToArray())
+            {
+                if (_ctx.Version != version)
+                {
+                    if (Deleted)
+                    {
+                        yield break;
+                    }
+
+                    _ctx.EnsureFolder(Nid);
+                    if (!_ctx.File.Nodes.TryGet(id, out _))
+                    {
+                        continue;
+                    }
+                }
+
+                yield return id;
+            }
+        }
+    }
+
     internal IEnumerable<Nid> MessageIds(PstMessageSet set, PstWalkState? walk, CancellationToken cancellationToken)
     {
         if ((set & PstMessageSet.Normal) != 0)
@@ -220,11 +259,12 @@ public sealed class PstFolder : MapiObject
             if (IsSearchFolder)
             {
                 var once = new PstWalkState();
-                foreach (uint id in PstFolderLoader.RowIds(_ctx, this, TableNid(NidType.SearchContentsTable), "contents of " + Nid, cancellationToken, walk: walk))
+                IEnumerable<Nid> rows = PstFolderLoader.RowIds(_ctx, this, TableNid(NidType.SearchContentsTable), "contents of " + Nid, cancellationToken, walk: walk).Select(static id => new Nid(id));
+                foreach (Nid id in Listed(rows))
                 {
-                    if (once.Add(new Nid(id)))
+                    if (once.Add(id))
                     {
-                        yield return new Nid(id);
+                        yield return id;
                     }
                 }
             }
@@ -251,7 +291,10 @@ public sealed class PstFolder : MapiObject
     // for such rows and come last, provided there are no more of them than of those rows. With more, which node a row meant cannot be told, and the
     // rows are left as missing.
     // A child listed by two rows is returned once.
-    private IEnumerable<Nid> ChildIds(Nid table, string location, NidType type, Action<int, int, HashSet<uint>?>? complete, PstWalkState? walk, CancellationToken cancellationToken)
+    private IEnumerable<Nid> ChildIds(Nid table, string location, NidType type, Action<int, int, HashSet<uint>?>? complete, PstWalkState? walk, CancellationToken cancellationToken) =>
+        Listed(TableChildIds(table, location, type, complete, walk, cancellationToken));
+
+    private IEnumerable<Nid> TableChildIds(Nid table, string location, NidType type, Action<int, int, HashSet<uint>?>? complete, PstWalkState? walk, CancellationToken cancellationToken)
     {
         List<Nid>? missing = null;
         int rows = 0;
@@ -321,10 +364,9 @@ public sealed class PstFolder : MapiObject
     /// <returns>The messages; one whose node is missing or unreadable is skipped with a defect.</returns>
     public IEnumerable<PstMessage> EnumerateMessages(PstMessageSet set = PstMessageSet.Normal, CancellationToken cancellationToken = default)
     {
-        var counted = new PstWalkState();
         foreach (Nid id in EnumerateMessageIds(set, cancellationToken))
         {
-            if (Store.OpenMessage(id, this, "message " + id, counted) is { } m)
+            if (Store.OpenMessage(id, this, "message " + id) is { } m)
             {
                 yield return m;
             }
@@ -343,6 +385,12 @@ public sealed class PstFolder : MapiObject
             }
 
             Nid table = TableNid(tableType);
+            if (Deleted)
+            {
+                yield break;
+            }
+
+            _ctx.EnsureFolder(Nid);
             if (!_ctx.File.Nodes.TryGet(table, out NodeEntry entry))
             {
                 continue;
@@ -426,12 +474,13 @@ public sealed class PstMessage : MapiMessage
         Store = store;
         _ctx = ctx;
         Nid = nid;
-        _node = node;
+        _node = ctx.AsRead(node);
         Folder = folder;
         _depth = depth;
         _location = location;
         Budget = parent is PstAttachment { Parent: PstMessage outer } ? outer.Budget : new PstMessageBudget(ctx, walk);
-        Loaded = PstFolderLoader.LoadProperties(ctx, this, node, location, Budget);
+        using var watch = new PstDamageWatch(ctx, Budget, this, location);
+        Loaded = PstFolderLoader.LoadProperties(ctx, this, _node, location, Budget);
     }
 
     // Shared by a message and everything embedded in it.
@@ -445,7 +494,7 @@ public sealed class PstMessage : MapiMessage
             return true;
         }
 
-        _ctx.Report(this, MapiDefectKind.LimitReached, location, 0, $"{what} are left out: one message, with the messages embedded in it, may load at most {Budget.ByteLimit} bytes, and the messages of one walk only so many objects (PstReaderOptions.MaxWalkObjects)");
+        _ctx.Report(this, MapiDefectKind.LimitReached, location, 0, $"{what} are left out: {Budget.Limit}, and the messages of one walk only so many objects (PstReaderOptions.MaxWalkObjects)");
         return false;
     }
 
@@ -456,7 +505,7 @@ public sealed class PstMessage : MapiMessage
             return true;
         }
 
-        _ctx.Report(this, MapiDefectKind.LimitReached, location, 0, $"{what} are left out: one message, with the messages embedded in it, may load at most {Budget.ByteLimit} bytes");
+        _ctx.Report(this, MapiDefectKind.LimitReached, location, 0, $"{what} are left out: {Budget.Limit}");
         return false;
     }
 
@@ -487,6 +536,8 @@ public sealed class PstMessage : MapiMessage
     /// <inheritdoc/>
     protected override IReadOnlyList<MapiRecipient> LoadRecipients()
     {
+        _ctx.EnsureHeld(_node);
+        using var watch = new PstDamageWatch(_ctx, Budget, this, _location);
         var list = new List<MapiRecipient>();
         if (!_node.TryOpenHeap(_ctx, out HeapNode? heap, out _) || heap is null)
         {
@@ -524,7 +575,7 @@ public sealed class PstMessage : MapiMessage
 
                 using (tc)
                 {
-                    PstNode tnode = PstNode.Of(entry);
+                    PstNode tnode = _ctx.AsRead(PstNode.Of(entry));
                     byte[] row = new byte[Math.Max(4, tc.RowSize)];
                     int rows = tc.RowCount;
                     for (uint r = 0; r < rows; r++)
@@ -579,7 +630,7 @@ public sealed class PstMessage : MapiMessage
             }
             else
             {
-                _ctx.Report(target, MapiDefectKind.LimitReached, loc, 0, $"property 0x{col.Id:X4} is left out: one message, with the messages embedded in it, may load at most {Budget.ByteLimit} bytes");
+                _ctx.Report(target, MapiDefectKind.LimitReached, loc, 0, $"property 0x{col.Id:X4} is left out: {Budget.Limit}");
             }
         }
     }
@@ -587,6 +638,8 @@ public sealed class PstMessage : MapiMessage
     /// <inheritdoc/>
     protected override IReadOnlyList<MapiAttachment> LoadAttachments()
     {
+        _ctx.EnsureHeld(_node);
+        using var watch = new PstDamageWatch(_ctx, Budget, this, _location);
         var list = new List<MapiAttachment>();
         if (!_node.TryOpenHeap(_ctx, out HeapNode? heap, out _) || heap is null)
         {
@@ -786,7 +839,7 @@ public sealed class PstAttachment : MapiAttachment
     {
         _store = store;
         _ctx = ctx;
-        _node = PstNode.Of(entry);
+        _node = ctx.AsRead(PstNode.Of(entry));
         _location = location;
         _depth = parentDepth + 1;
         Nid = entry.Nid;
@@ -811,7 +864,9 @@ public sealed class PstAttachment : MapiAttachment
             return null;
         }
 
+        _ctx.EnsureHeld(_node);
         bool declared = AttachMethodValue == 5;
+        using var watch = new PstDamageWatch(_ctx, (Parent as PstMessage)?.Budget, this, _location);
         if (!_node.TryOpenHeap(_ctx, out HeapNode? heap, out _) || heap is null)
         {
             return null;

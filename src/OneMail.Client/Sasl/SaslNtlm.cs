@@ -32,6 +32,7 @@ public sealed class SaslNtlm : SaslMechanism
     private readonly byte[] _password;
     private readonly byte[]? _fixedClientChallenge;
     private readonly long? _fixedTime;
+    private bool _answered;
 
     /// <summary>Creates the mechanism.</summary>
     /// <param name="userName">The user name; <c>DOMAIN\user</c> sets the domain too.</param>
@@ -92,8 +93,18 @@ public sealed class SaslNtlm : SaslMechanism
     public override byte[] Respond(ReadOnlySpan<byte> challenge)
     {
         NtlmChallenge c = ParseChallenge(challenge);
-        return Authenticate(c);
+        byte[] answer = Authenticate(c);
+        _answered = true;
+        return answer;
     }
+
+    /// <inheritdoc />
+    public override void Reset() => _answered = false;
+
+    internal override void Begin() => Reset();
+
+    // MS-NLMP 1.3.1: the client is known to the server only by the AUTHENTICATE_MESSAGE, its second and last.
+    internal override string? Unfinished => _answered ? null : "before the NTLM AUTHENTICATE_MESSAGE was sent.";
 
     /// <summary>The fields of a CHALLENGE_MESSAGE (MS-NLMP 2.2.1.2) that the client uses.</summary>
     internal readonly record struct NtlmChallenge(uint Flags, byte[] ServerChallenge, byte[] TargetInfo);

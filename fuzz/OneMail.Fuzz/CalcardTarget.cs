@@ -1,3 +1,4 @@
+using RecursiveAI.OneHtml;
 using RecursiveAI.OneMail.Calendar;
 using RecursiveAI.OneMail.Calendar.Ics;
 using RecursiveAI.OneMail.Display;
@@ -72,9 +73,26 @@ internal static class CalcardTarget
                 string t = html.Substring(i, Math.Min(8, html.Length - i));
                 if (!(t.StartsWith("<div ", StringComparison.Ordinal) || t.StartsWith("<p ", StringComparison.Ordinal) || t.StartsWith("<ul ", StringComparison.Ordinal)
                     || t.StartsWith("<li ", StringComparison.Ordinal) || t.StartsWith("<span ", StringComparison.Ordinal) || t.StartsWith("<strong>", StringComparison.Ordinal)
-                    || t.StartsWith("<a href=", StringComparison.Ordinal) || t.StartsWith("</", StringComparison.Ordinal)))
+                    || t.StartsWith("<a href=", StringComparison.Ordinal) || t.StartsWith("<bdi>", StringComparison.Ordinal) || t.StartsWith("<bdi dir", StringComparison.Ordinal) || t.StartsWith("</", StringComparison.Ordinal)))
                 {
                     throw new InvalidOperationException("raw markup in card html");
+                }
+            }
+
+            // Read back as a page does: the fixed elements with their fixed attributes, no markup inside a value.
+            foreach (Node n in Document.Parse(html).Root.Descendants)
+            {
+                if (!n.IsElement)
+                {
+                    continue;
+                }
+
+                foreach (Attr at in n.Attributes)
+                {
+                    if (at.LocalName is not ("class" or "style" or "href" or "rel" or "dir") || at.Value.ToString().Contains('<', StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException("attribute " + at.LocalName + " in card html");
+                    }
                 }
             }
         }

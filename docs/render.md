@@ -26,15 +26,23 @@ That output is laid out as up to three separate documents: what comes before the
 - Each is drawn clipped to its own band of the page. Nothing in the body's markup or style sheets (negative margins and offsets, shadows, outlines, huge type,
   floats, style rules) can paint over, move or cover the header, the card or the list, or draw beside them. A link's clickable area is clipped with it.
 - Content of the body that is pulled above the start of its band (more than the usual margin below the header) is not shown.
-- In the body's document `.omx-box{position:static; overflow:visible; contain:none; isolation:auto}`: the display layer's clip is not needed here, and a clipped
-  block is cut at the first page break.
+- In the body's document `.omx-box{position:static; overflow:visible; contain:none; isolation:auto}`: the display layer's clip is not
+  needed here, and a clipped block is cut at the first page break.
+- **The rule beside the message.** When anything of OneMail's own stands around the body, a grey rule 3 px wide is drawn in the left margin, 8 px
+  from the text, on every page the message is on, as far down as the message goes. It is drawn outside the message's band, so the message cannot
+  cover it, paint the gap beside it or put anything left of it. The message's layout is the same as without it; only a left margin under 11 px moves the
+  message over to make room.
 
-What the body can still do is what any message can do inside its own area: it can imitate a header or an attachment list below the real ones, and a very long
+What the body can still do is what any message can do inside its own area: it can draw something that looks like a header or an attachment list, though
+always beside the rule, and a very long
 body (or a very large margin) puts the attachment list on a later page, which `MaxPngPages` may leave out (`PagesLimited`) and which counts against
-`MaxPdfPages`. The real header is always first, above a rule, on page 1.
+`MaxPdfPages`. The real header is always first, above a line, on page 1, with no rule beside it.
 
-`MessageRenderer.BuildDocument` returns the display HTML as **one** document, for hosts that want the string. On screen the message stays clipped to its box; the
-clip is lifted only for print. A host that prints it, or renders it as paged output, does not get the separation described above.
+`MessageRenderer.BuildDocument` returns the display HTML as **one** document, for hosts that want the string. On screen the message stays clipped to
+its box by paint containment. For print the document's style sheet swaps that for `display:flow-root` and `overflow:clip`, which clip the same way
+and still break across pages, so printed it keeps the rule and nothing of the message gets over the header or left of the rule. An engine without
+`overflow:clip` loses the clip in print (not the pages): there a message can cover the header, the rule and the list. The same is true of a host
+that changes the style sheet or takes the markup into a page of its own with rules for these classes.
 
 Because the display layer already enforces the remote-content policy, the sanitiser's limits (input size, depth, node count) apply here too; a body cut at a limit
 is reported as `RenderDefectKind.DisplayTruncated`.
@@ -77,7 +85,7 @@ callback is the only place a caller can bring remote content in, and then it is 
 
 ## Fonts
 
-The default fonts cover Latin, Greek, Cyrillic and common symbols. A character no font has is drawn as nothing and the text stays extractable (OneRender 1.3.2); it
+The default fonts cover Latin, Greek, Cyrillic and common symbols. A character no font has is drawn as nothing and the text stays extractable; it
 is not reported. For CJK, emoji and other scripts reference the matching `RecursiveAI.OneRender.Fonts.*` package in the application: it registers itself and the
 default provider then falls back to it. `RenderOptions.Fonts` takes an `IFontProvider` for anything else. The engine keeps one font provider per thread, so the first
 render on each pool thread loads the faces.

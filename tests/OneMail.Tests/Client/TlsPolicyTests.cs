@@ -236,7 +236,7 @@ public partial class TlsPolicyTests
                 case "CAPABILITY":
                     string starttls = secure || condition is "not-offered" || condition.StartsWith("preauth", StringComparison.Ordinal) ? "" : " STARTTLS";
                     string extra = secure ? " AFTER-TLS" : " BEFORE-TLS";
-                    return ("* CAPABILITY IMAP4rev1 AUTH=PLAIN" + starttls + extra + "\r\n" + (secure ? "" : "* ENABLED UTF8=ACCEPT\r\n") + done, Then.Continue);
+                    return ("* CAPABILITY IMAP4rev1 SASL-IR AUTH=PLAIN" + starttls + extra + "\r\n" + (secure ? "" : "* ENABLED UTF8=ACCEPT\r\n") + done, Then.Continue);
                 case "STARTTLS":
                     return condition switch
                     {

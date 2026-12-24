@@ -182,7 +182,10 @@ public sealed class MimeReport
     public static MimeMultipart CreateDeliveryStatus(string humanReadable, DeliveryStatusReport status, ReadOnlyMemory<byte> originalMessage = default, bool originalHeadersOnly = false, string? boundary = null)
     {
         ArgumentNullException.ThrowIfNull(status);
-        return Build("delivery-status", status.RequiresGlobal ? "message/global-delivery-status" : "message/delivery-status", humanReadable, status.ToBytes(), originalMessage, originalHeadersOnly, boundary);
+        // RFC 3464 section 2.1: blank lines stand between the blocks, not after the last one. In a part, a reader would take a trailing
+        // blank line for one more recipient, without fields.
+        byte[] body = status.ToBytes();
+        return Build("delivery-status", status.RequiresGlobal ? "message/global-delivery-status" : "message/delivery-status", humanReadable, body.AsSpan(0, body.Length - 2).ToArray(), originalMessage, originalHeadersOnly, boundary);
     }
 
     /// <summary>Builds a message disposition notification (RFC 8098, RFC 6522).</summary>

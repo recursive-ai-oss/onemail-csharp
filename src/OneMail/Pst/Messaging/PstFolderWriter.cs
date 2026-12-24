@@ -125,7 +125,11 @@ public sealed class PstFolderWriter
     /// <param name="message">The message, appointment, contact or other item, as a property bag.</param>
     /// <param name="associated">True for a folder-associated message (a rule, view or setting): it goes in the associated-contents table.</param>
     /// <returns>The message's NID in the new file.</returns>
-    /// <exception cref="InvalidOperationException">The store is complete, or this is a search folder.</exception>
+    /// <remarks>A source that does not read whole is reported in <see cref="PstBuilder.Defects"/> (<see cref="PstWriteDefectKind.SourceIncomplete"/>);
+    /// its cut values are left out, never written short.</remarks>
+    /// <exception cref="InvalidOperationException">The store is complete, this is a search folder, or <paramref name="message"/> still has parts to read that a
+    /// commit of its writable store has removed (<see cref="PstWritableStore.View"/>); the message is then not listed.</exception>
+    /// <exception cref="ObjectDisposedException"><paramref name="message"/> still has parts to read from a source that has been closed; the message is not listed.</exception>
     public Nid AddMessage(MapiMessage message, bool associated = false)
     {
         ArgumentNullException.ThrowIfNull(message);

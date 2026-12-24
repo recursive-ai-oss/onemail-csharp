@@ -60,6 +60,12 @@ public sealed class DbxStoreFolder
         }
     }
 
+    // Set by a caller that goes on past what cannot be read and says so; with none, a read failure is thrown.
+    internal Action<string, Exception>? OnUnreadable { get; set; }
+
+    // What the message files read so far had wrong.
+    internal StoreDefects Defects { get; private set; }
+
     /// <summary>The folder records in index order; empty without <c>Folders.dbx</c>.</summary>
     public IReadOnlyList<DbxFolderEntry> Folders => _folders;
 
@@ -181,10 +187,22 @@ public sealed class DbxStoreFolder
 
     private IEnumerable<DbxStoreMessage> ReadFile(string file, string folder, bool listed)
     {
-        using IRandomAccessSource src = _fs.OpenRead(file);
+        IRandomAccessSource opened;
+        try
+        {
+            opened = _fs.OpenRead(file);
+        }
+        catch (Exception e) when (OnUnreadable is not null && e is IOException or UnauthorizedAccessException)
+        {
+            OnUnreadable(file, e);
+            yield break;
+        }
+
+        using IRandomAccessSource src = opened;
         DbxReader r = new(src, _options);
         if (r.Kind != DbxFileKind.MessageDatabase)
         {
+            Defects |= r.Defects;
             yield break;
         }
 
@@ -197,6 +215,8 @@ public sealed class DbxStoreFolder
         {
             yield return new DbxStoreMessage(folder, file, e, listed ? StoreDefects.None : StoreDefects.DbxUnlistedFile);
         }
+
+        Defects |= r.Defects;
     }
 
     // Case-insensitive lookup of a file in the directory.

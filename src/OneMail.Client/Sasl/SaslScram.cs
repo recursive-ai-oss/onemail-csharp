@@ -1,3 +1,4 @@
+using System.Formats.Asn1;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -20,13 +21,49 @@ public sealed record SaslChannelBinding(string Type, byte[] Data)
         ArgumentNullException.ThrowIfNull(certificate);
         string oid = certificate.SignatureAlgorithm.Value ?? string.Empty;
         // Signature algorithm OIDs: sha384/sha512 with RSA, ECDSA (PKCS#1 1.2.840.113549.1.1.12/13, X9.62 1.2.840.10045.4.3.3/4).
+        // RSASSA-PSS (1.2.840.113549.1.1.10) names its hash in the parameters instead.
         HashAlgorithmName hash = oid switch
         {
+            "1.2.840.113549.1.1.10" => PssHash(certificate.RawData),
             "1.2.840.113549.1.1.12" or "1.2.840.10045.4.3.3" => HashAlgorithmName.SHA384,
             "1.2.840.113549.1.1.13" or "1.2.840.10045.4.3.4" => HashAlgorithmName.SHA512,
             _ => HashAlgorithmName.SHA256,
         };
         return new SaslChannelBinding("tls-server-end-point", certificate.GetCertHash(hash));
+    }
+
+    // RFC 4055 §3.1: RSASSA-PSS-params ::= SEQUENCE { hashAlgorithm [0] AlgorithmIdentifier DEFAULT sha1, ... };
+    // the certificate is SEQUENCE { tbsCertificate, signatureAlgorithm, signatureValue } (RFC 5280 §4.1).
+    private static HashAlgorithmName PssHash(byte[] certificate)
+    {
+        try
+        {
+            AsnReader outer = new AsnReader(certificate, AsnEncodingRules.BER).ReadSequence();
+            outer.ReadEncodedValue();
+            AsnReader algorithm = outer.ReadSequence();
+            algorithm.ReadObjectIdentifier();
+            if (algorithm.HasData)
+            {
+                AsnReader parameters = algorithm.ReadSequence();
+                var first = new Asn1Tag(TagClass.ContextSpecific, 0, isConstructed: true);
+                if (parameters.HasData && parameters.PeekTag().HasSameClassAndValue(first))
+                {
+                    return parameters.ReadSequence(first).ReadSequence().ReadObjectIdentifier() switch
+                    {
+                        "2.16.840.1.101.3.4.2.2" => HashAlgorithmName.SHA384,
+                        "2.16.840.1.101.3.4.2.3" => HashAlgorithmName.SHA512,
+                        _ => HashAlgorithmName.SHA256,
+                    };
+                }
+            }
+        }
+        catch (AsnContentException)
+        {
+            // Unreadable parameters: SHA-256, and a server that used another hash refuses the binding.
+        }
+
+        // No hash named means SHA-1, which the binding replaces with SHA-256.
+        return HashAlgorithmName.SHA256;
     }
 
     /// <summary>Derives <c>tls-server-end-point</c> from the certificate of an open connection, or null on a connection without TLS.</summary>
@@ -73,7 +110,8 @@ public sealed class SaslScram : SaslMechanism
     private readonly string? _authzid;
     private readonly SaslChannelBinding? _binding;
     private readonly bool _plus;
-    private readonly string _nonce;
+    private readonly string? _fixedNonce;
+    private string _nonce = "";
 
     private string _gs2Header = "";
     private string _clientFirstBare = "";
@@ -88,7 +126,7 @@ public sealed class SaslScram : SaslMechanism
     /// <param name="authorizationId">The identity to act as, or null or empty for none.</param>
     /// <param name="binding">The channel-binding data of the connection, when it has TLS. With <paramref name="plus"/> false it is only used to tell the server we support binding (<c>y</c> flag), which makes a downgrade by an attacker fail.</param>
     /// <param name="plus">Run the -PLUS form. Needs <paramref name="binding"/>.</param>
-    /// <param name="nonce">A fixed client nonce, for test vectors only. Null: 24 random bytes, base64.</param>
+    /// <param name="nonce">A fixed client nonce, for test vectors only. Null: 24 random bytes, base64, drawn for each exchange.</param>
     /// <exception cref="ArgumentException">The user name is empty, or <paramref name="plus"/> without a binding.</exception>
     public SaslScram(ScramHash hash, string userName, string password, string? authorizationId = null, SaslChannelBinding? binding = null, bool plus = false, string? nonce = null)
     {
@@ -106,7 +144,7 @@ public sealed class SaslScram : SaslMechanism
         _authzid = string.IsNullOrEmpty(authorizationId) ? null : authorizationId;
         _binding = binding;
         _plus = plus;
-        _nonce = nonce ?? Convert.ToBase64String(RandomNumberGenerator.GetBytes(24));
+        _fixedNonce = nonce;
     }
 
     /// <inheritdoc />
@@ -119,6 +157,8 @@ public sealed class SaslScram : SaslMechanism
         // RFC 5802 §7: gs2-cbind-flag is "p=type" when binding is required, "y" when we support it but the server did not offer it, else "n".
         string flag = _plus ? "p=" + _binding!.Type : _binding is not null ? "y" : "n";
         _gs2Header = flag + "," + (_authzid is null ? "" : "a=" + Escape(_authzid)) + ",";
+        // RFC 5802 §5.1: a new nonce for each exchange, so that what a server sent in an earlier one proves nothing in this one.
+        _nonce = _fixedNonce ?? Convert.ToBase64String(RandomNumberGenerator.GetBytes(24));
         _clientFirstBare = "n=" + Escape(Prep(_user)) + ",r=" + _nonce;
         _step = 1;
         return Encoding.UTF8.GetBytes(_gs2Header + _clientFirstBare);
@@ -135,8 +175,8 @@ public sealed class SaslScram : SaslMechanism
                 _step = 2;
                 return ClientFinal(message);
             case 2:
-                _step = 3;
                 ServerFinal(message);
+                _step = 3;
                 return [];
             default:
                 throw new SaslException(Name + ": unexpected challenge after the server's final message.");
@@ -145,6 +185,11 @@ public sealed class SaslScram : SaslMechanism
 
     /// <inheritdoc />
     public override void Reset() { _step = 0; _expectedServerSignature = null; }
+
+    internal override void Begin() => Reset();
+
+    // RFC 5802 §3, §5: the client authenticates the server by the signature in its final message.
+    internal override string? Unfinished => _step == 3 ? null : "before sending the signature that proves it knows the password (RFC 5802 §5).";
 
     private byte[] ClientFinal(string serverFirst)
     {

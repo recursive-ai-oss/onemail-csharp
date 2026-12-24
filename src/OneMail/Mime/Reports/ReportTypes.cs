@@ -396,15 +396,24 @@ public sealed class RecipientStatus
         b.Add("Status", status.ToString());
         if (remoteMta is not null)
         {
-            b.Add("Remote-MTA", remoteMta);
+            b.Add("Remote-MTA", Typed("dns", remoteMta));
         }
 
         if (diagnosticCode is not null)
         {
-            b.Add("Diagnostic-Code", diagnosticCode);
+            b.Add("Diagnostic-Code", Typed("smtp", diagnosticCode));
         }
 
         return new RecipientStatus(b);
+    }
+
+    // RFC 3464 section 2.3: these values are "type; text". A value that already starts with a type (a word with a letter, then ";") is kept.
+    private static string Typed(string type, string value)
+    {
+        int semi = value.IndexOf(';', StringComparison.Ordinal);
+        ReadOnlySpan<char> head = semi > 0 ? value.AsSpan(0, semi).Trim() : [];
+        bool typed = !head.IsEmpty && !head.ContainsAny(' ', '\t') && head.ContainsAnyInRange('A', 'z');
+        return typed ? value : type + "; " + value;
     }
 
     /// <summary>All the fields of the block, including extension fields.</summary>
@@ -612,7 +621,8 @@ public sealed class DeliveryStatusReport
         }
     }
 
-    /// <summary>Writes the body: the per-message block, then each recipient block, each ended by a blank line.</summary>
+    /// <summary>Writes the body: the per-message block, then each recipient block, each ended by a blank line.
+    /// <see cref="MimeReport.CreateDeliveryStatus"/> leaves the last blank line out of the part it writes (RFC 3464 section 2.1).</summary>
     /// <param name="newline">The line end; default CRLF.</param>
     /// <returns>The bytes.</returns>
     public byte[] ToBytes(string newline = "\r\n")
@@ -620,10 +630,11 @@ public sealed class DeliveryStatusReport
         using var ms = new MemoryStream();
         byte[] nl = Encoding.ASCII.GetBytes(newline);
         PerMessage.WriteFields(ms, newline);
+        ms.Write(nl);
         foreach (RecipientStatus r in _recipients)
         {
-            ms.Write(nl);
             r.Fields.WriteFields(ms, newline);
+            ms.Write(nl);
         }
 
         return ms.ToArray();

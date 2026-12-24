@@ -20,29 +20,77 @@ internal static class CalendarCardFormat
         return "UTC" + (neg ? "-" : "+") + a.Hours.ToString("00", CultureInfo.InvariantCulture) + ":" + a.Minutes.ToString("00", CultureInfo.InvariantCulture);
     }
 
+    // A domain name is at most 253 characters (RFC 1035 §2.3.4); a longer "domain" shows its end.
+    private const int MaxDomain = 255;
+    private const int MaxExtension = 32;
+
     /// <summary>
-    /// Makes text safe to show: control characters and bidirectional overrides and isolates (which can reorder what follows them) become spaces,
-    /// runs of white space collapse, and the result is cut at <paramref name="max"/> characters without splitting a surrogate pair.
+    /// Makes text safe to show (<see cref="DisplayText.Clean"/>), runs of white space collapsed to one space, and the result cut at
+    /// <paramref name="max"/> characters without splitting a surrogate pair.
     /// </summary>
     internal static string Clean(string? s, int max, out bool truncated)
     {
-        truncated = false;
-        if (string.IsNullOrEmpty(s))
+        string text = OneLine(DisplayText.Clean(s));
+        truncated = text.Length > max;
+        return truncated ? text[..Boundary(text, max)].TrimEnd() + CalendarCardStrings.Ellipsis : text;
+    }
+
+    /// <summary>An address: over <paramref name="max"/> characters the local part is cut and the whole domain stays.</summary>
+    internal static string CleanAddress(string? s, int max, out bool truncated)
+    {
+        string text = OneLine(DisplayText.Clean(s, marks: false));
+        truncated = text.Length > max;
+        if (!truncated)
         {
-            return string.Empty;
+            return text;
         }
 
-        StringBuilder sb = new(Math.Min(s.Length, max + 1));
+        int at = text.LastIndexOf('@');
+        if (at < 0)
+        {
+            return Middle(text, max);
+        }
+
+        int domain = text.Length - at;
+        return domain > MaxDomain
+            ? CalendarCardStrings.Ellipsis + text[^(MaxDomain - (char.IsLowSurrogate(text[^MaxDomain]) ? 1 : 0))..]
+            : text[..Boundary(text, Math.Min(at, Math.Max(16, max - domain)))] + CalendarCardStrings.Ellipsis + text[at..];
+    }
+
+    /// <summary>A file name or URL: over <paramref name="max"/> characters the middle is cut, so the start and the extension stay.</summary>
+    internal static string CleanFileName(string? s, int max, out bool truncated)
+    {
+        string text = OneLine(DisplayText.Clean(s, marks: false));
+        truncated = text.Length > max;
+        return truncated ? Middle(text, max) : text;
+    }
+
+    private static string Middle(string text, int max)
+    {
+        int tail = Math.Min(MaxExtension, Math.Max(8, max / 2));
+        tail = Math.Min(tail, text.Length);
+        if (char.IsLowSurrogate(text[^tail]))
+        {
+            tail--;
+        }
+
+        int head = Boundary(text, Math.Clamp(max - tail, 0, text.Length - tail));
+        return text[..head] + CalendarCardStrings.Ellipsis + text[^tail..];
+    }
+
+    private static int Boundary(string s, int length)
+    {
+        length = Math.Clamp(length, 0, s.Length);
+        return length > 0 && char.IsHighSurrogate(s[length - 1]) ? length - 1 : length;
+    }
+
+    private static string OneLine(string s)
+    {
+        StringBuilder sb = new(s.Length);
         bool space = false;
         foreach (char c in s)
         {
-            if (sb.Length >= max)
-            {
-                truncated = true;
-                break;
-            }
-
-            if (IsBlank(c))
+            if (c == ' ')
             {
                 space = sb.Length > 0;
                 continue;
@@ -52,32 +100,13 @@ internal static class CalendarCardFormat
             {
                 sb.Append(' ');
                 space = false;
-                if (sb.Length >= max)
-                {
-                    truncated = true;
-                    break;
-                }
             }
 
             sb.Append(c);
         }
 
-        if (sb.Length > 0 && char.IsHighSurrogate(sb[^1]))
-        {
-            sb.Length--;
-        }
-
-        if (truncated)
-        {
-            sb.Append('…');
-        }
-
         return sb.ToString();
     }
-
-    private static bool IsBlank(char c) =>
-        c <= ' ' || (c >= '\u007f' && c <= '\u009f') || c == '\u00ad' || (c >= '\u200b' && c <= '\u200f') || (c >= '\u2028' && c <= '\u202e')
-        || (c >= '\u2060' && c <= '\u206f') || c == '\ufeff' || c == '\ufffe' || c == '\uffff';
 
     /// <summary>Like <see cref="Clean"/> but keeps line breaks, for the description: at most <paramref name="maxLines"/> lines, <paramref name="max"/> characters in all.</summary>
     internal static string CleanMultiline(string? s, int max, int maxLines, out bool truncated)

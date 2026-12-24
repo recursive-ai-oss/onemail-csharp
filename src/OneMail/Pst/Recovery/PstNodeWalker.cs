@@ -9,12 +9,53 @@ namespace RecursiveAI.OneMail.Pst.Recovery;
 /// Walks the blocks a node is made of: its data tree (MS-PST 2.2.2.8.3.2, XBLOCK and XXBLOCK) and its subnode tree (2.2.2.8.3.3, SLBLOCK and
 /// SIBLOCK), with every data block of both read and checked. Records where each block lies and which ones are not there.
 /// </summary>
-internal sealed class PstNodeWalker(NdbFile file, int maxBlocks, bool readLeaves = true, Dictionary<(ulong, bool), PstNodeWalker.Tree>? shared = null)
+internal sealed class PstNodeWalker(NdbFile file, int maxBlocks, bool readLeaves = true, PstNodeWalker.Shared? shared = null)
 {
     /// <summary>What walking an XBLOCK, XXBLOCK, SIBLOCK or SLBLOCK and all below it found; kept so that a tree many nodes use is walked once.</summary>
-    internal sealed record Tree(IReadOnlyList<ByteRange> Ranges, IReadOnlyList<ByteRange> Lost, IReadOnlyList<Bid> Missing, IReadOnlyList<Bid> Damaged, bool Truncated);
+    internal sealed record Tree(IReadOnlyList<ByteRange> Ranges, IReadOnlyList<ByteRange> Lost, IReadOnlyList<Bid> Missing, IReadOnlyList<Bid> Damaged, bool Truncated,
+        bool HasMissing, bool HasDamaged, bool Unlisted);
 
-    private static readonly Tree NoTree = new([], [], [], [], false);
+    private static readonly Tree NoTree = new([], [], [], [], false, false, false, false);
+
+    /// <summary>
+    /// What the walks of one enumeration have in common. Any number of nodes and trees may name one block, so a tree is walked once, a data block
+    /// is read once, and the lists copied from walk to walk are limited together: the work follows the size of the file.
+    /// </summary>
+    internal sealed class Shared(long listed)
+    {
+        // Data blocks remembered before the cache is emptied.
+        private const int LeafCapacity = 1 << 19;
+
+        public Dictionary<(ulong, bool), Tree> Trees { get; } = [];
+
+        private readonly Dictionary<ulong, (bool Ok, ByteRange Range)> _leaves = [];
+
+        /// <summary>How many more entries may be copied into the lists of the walks.</summary>
+        public long Listed { get; set; } = listed;
+
+        public bool TryGetLeaf(Bid bid, out (bool Ok, ByteRange Range) leaf) => _leaves.TryGetValue(bid.Normalized.Value, out leaf);
+
+        public void AddLeaf(Bid bid, bool ok, ByteRange range)
+        {
+            if (_leaves.Count >= LeafCapacity)
+            {
+                _leaves.Clear();
+            }
+
+            _leaves[bid.Normalized.Value] = (ok, range);
+        }
+
+        public bool TryTake(long entries)
+        {
+            if (entries > Listed)
+            {
+                return false;
+            }
+
+            Listed -= entries;
+            return true;
+        }
+    }
 
     private readonly HashSet<ulong> _seen = [];
     private int _count;
@@ -45,6 +86,15 @@ internal sealed class PstNodeWalker(NdbFile file, int maxBlocks, bool readLeaves
     /// <summary>True when the walk stopped at the block limit.</summary>
     public bool Truncated { get; private set; }
 
+    /// <summary>True when a block the node needs is not in the index, whether or not it is listed in <see cref="Missing"/>.</summary>
+    public bool HasMissing { get; private set; }
+
+    /// <summary>True when a block the node needs failed a check, whether or not it is listed in <see cref="Damaged"/>.</summary>
+    public bool HasDamaged { get; private set; }
+
+    /// <summary>True when the lists are not all of it, because the walks together had copied as much as they may.</summary>
+    public bool Unlisted { get; private set; }
+
     public void Walk(NodeEntry node)
     {
         byte[] buf = ArrayPool<byte>.Shared.Rent(file.MaxBlockDataSize);
@@ -74,15 +124,25 @@ internal sealed class PstNodeWalker(NdbFile file, int maxBlocks, bool readLeaves
         }
 
         var key = (bid.Normalized.Value, sub);
-        if (!shared.TryGetValue(key, out Tree? tree))
+        if (!shared.Trees.TryGetValue(key, out Tree? tree))
         {
-            shared[key] = NoTree;   // a tree that contains itself adds nothing the second time round
+            shared.Trees[key] = NoTree;   // a tree that contains itself adds nothing the second time round
             var walker = new PstNodeWalker(file, maxBlocks, readLeaves, shared);
             Descend(walker, bid, sub, buf, depth);
-            shared[key] = tree = new Tree(RecoveryProvenance.Merge(walker.Ranges), RecoveryProvenance.Merge(walker.Lost), walker.Missing, walker.Damaged, walker.Truncated);
+            shared.Trees[key] = tree = new Tree(RecoveryProvenance.Merge(walker.Ranges), RecoveryProvenance.Merge(walker.Lost), walker.Missing, walker.Damaged,
+                walker.Truncated, walker.HasMissing, walker.HasDamaged, walker.Unlisted);
         }
 
         Truncated |= tree.Truncated;
+        HasMissing |= tree.HasMissing;
+        HasDamaged |= tree.HasDamaged;
+        Unlisted |= tree.Unlisted;
+        if (!shared.TryTake((long)tree.Ranges.Count + tree.Lost.Count + tree.Missing.Count + tree.Damaged.Count))
+        {
+            Unlisted = true;
+            return;
+        }
+
         Add(Ranges, tree.Ranges);
         Add(Lost, tree.Lost);
         foreach (Bid b in tree.Missing)
@@ -163,22 +223,49 @@ internal sealed class PstNodeWalker(NdbFile file, int maxBlocks, bool readLeaves
             return -1;
         }
 
+        if (!bid.IsInternal && shared is not null && shared.TryGetLeaf(bid, out (bool Ok, ByteRange Range) known))
+        {
+            Record(bid, known.Ok, known.Range);
+            return -1;
+        }
+
         if (!file.Blocks.TryGet(bid, out BlockEntry e))
         {
+            HasMissing = true;
             Missing.Add(bid);
             return -1;
         }
 
-        if (!file.TryReadBlock(e, buf, out int len, out NdbCheck check) || !(check.SignatureValid && check.CrcValid))
+        bool read = file.TryReadBlock(e, buf, out int len, out NdbCheck check);
+        bool ok = read && check.TypeValid && check.SignatureValid && check.CrcValid && check.BidValid;
+        var range = new ByteRange((long)e.Block.Ib, file.Layout.BlockTotal(e.Size));
+        if (!bid.IsInternal)
         {
-            Damaged.Add(bid);
-            Lost.Add(new ByteRange((long)e.Block.Ib, file.Layout.BlockTotal(e.Size)));
-            return -1;
+            shared?.AddLeaf(bid, ok, range);
         }
 
-        found = true;
-        Ranges.Add(new ByteRange((long)e.Block.Ib, file.Layout.BlockTotal(e.Size)));
-        return len;
+        Record(bid, ok, range);
+        // A damaged tree block that can be read still names its children, so what is below it is checked and listed too.
+        found = ok;
+        return read ? len : -1;
+    }
+
+    private void Record(Bid bid, bool ok, ByteRange range)
+    {
+        if (!ok)
+        {
+            HasDamaged = true;
+            Damaged.Add(bid);
+            Lost.Add(range);
+        }
+        else if (shared is null || shared.TryTake(1))
+        {
+            Ranges.Add(range);
+        }
+        else
+        {
+            Unlisted = true;
+        }
     }
 
     private void Data(Bid bid, byte[] buf, int depth)

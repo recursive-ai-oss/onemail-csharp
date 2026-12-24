@@ -327,6 +327,7 @@ public sealed class RecurrenceSet
             {
                 RuleStream probe = MakeStream(rule, text, frame, new ExpansionReport(), allowance)!;
                 synchronized = (probe.Next(out Inst first) && first.Key == _start.Key) || startIsDate;
+                s.Learn(probe);
             }
 
             s.SeekNear(seek);

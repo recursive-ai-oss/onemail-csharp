@@ -165,6 +165,12 @@ public sealed class MailEncoding
             throw new NotSupportedException("The charset " + Name + " has no encoder.");
         }
 
+        // The runtime has no code pages for these three; their tables are the decoder's, read backwards.
+        if (CodePage is 28600 or 28604 or 28606)
+        {
+            return EncodeSingleByte(text, issues);
+        }
+
         Encoding strict = _strict ??= CreateBcl(throwOnInvalid: true);
         try
         {
@@ -214,6 +220,53 @@ public sealed class MailEncoding
         }
 
         return Encoding.UTF8.GetString(bytes);
+    }
+
+    private Dictionary<char, byte>? _reverse;
+
+    private byte[] EncodeSingleByte(string text, List<TextIssue>? issues)
+    {
+        Dictionary<char, byte>? map = _reverse;
+        if (map is null)
+        {
+            map = new Dictionary<char, byte>(256);
+            byte[] all = new byte[256];
+            for (int i = 0; i < all.Length; i++)
+            {
+                all[i] = (byte)i;
+            }
+
+            string chars = DecodeWhatwg(_whatwg!, all, null);
+            for (int i = 0; i < chars.Length; i++)
+            {
+                if (chars[i] != '\uFFFD')
+                {
+                    map[chars[i]] = (byte)i;
+                }
+            }
+
+            _reverse = map;
+        }
+
+        byte[] bytes = new byte[text.Length];
+        bool reported = false;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (map.TryGetValue(text[i], out byte b))
+            {
+                bytes[i] = b;
+                continue;
+            }
+
+            bytes[i] = (byte)'?';
+            if (!reported)
+            {
+                issues?.Add(new TextIssue(TextIssueKind.Unencodable, i, 0));
+                reported = true;
+            }
+        }
+
+        return bytes;
     }
 
     private string DecodeBcl(ReadOnlySpan<byte> bytes, List<TextIssue>? issues)

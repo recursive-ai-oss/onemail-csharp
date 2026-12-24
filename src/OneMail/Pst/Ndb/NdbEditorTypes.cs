@@ -206,6 +206,12 @@ public enum PstEditFailure
     /// Every NID index of a type is taken. The 27-bit nidIndex space of that NID type (MS-PST 2.2.2.1) is full, so no new node of the type can be created.
     /// </summary>
     NidSpaceExhausted,
+
+    /// <summary>
+    /// What the edit would have to rewrite cannot be read whole: a folder's properties or tables fail their checks, list an item twice or disagree with
+    /// themselves, or folders contain each other. Changing them would lose content. Copying the store (compaction or recovery) makes a sound one.
+    /// </summary>
+    Damaged,
 }
 
 /// <summary>

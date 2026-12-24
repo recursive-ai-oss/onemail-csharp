@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using RecursiveAI.OneArchive;
 using RecursiveAI.OneArchive.Cfb;
+using RecursiveAI.OneMail.Conversion;
 using RecursiveAI.OneMail.Mapi;
 using RecursiveAI.OneMail.Pst.Ltp;
 using RecursiveAI.OneMail.Pst.Ndb;
@@ -14,6 +15,9 @@ internal sealed class PstWrittenMessage
 {
     public byte[]?[] ContentsRow { get; init; } = [];
     public byte[]?[] AssocRow { get; init; } = [];
+
+    /// <summary>The row for the columns the caller passed: those of the folder table it goes into.</summary>
+    public byte[]?[] Row { get; init; } = [];
     public int Flags { get; init; }
 
     /// <summary>The values the tables carry for this message beyond its own properties (flags, size, status, last modification time), by column ID.</summary>
@@ -121,9 +125,19 @@ internal sealed class PstItemWriter
         _defects = defects;
     }
 
+    private int _incomplete;
+    private int _cut;   // values left out because their source did not have them whole
+
+    private void LeaveOut(MapiProperty p, string location)
+    {
+        _cut++;
+        Report(PstWriteDefectKind.SourceIncomplete, location, $"property {p.Tag} is not whole in the source and was left out");
+    }
+
     private void Report(PstWriteDefectKind kind, string location, string detail)
     {
-        if (_defects.Count < 10_000)
+        // What a source lacked is reported past the limit too: the other kinds must not crowd it out.
+        if (_defects.Count < 10_000 || (kind == PstWriteDefectKind.SourceIncomplete && _incomplete++ < 10_000))
         {
             _defects.Add(new PstWriteDefect(kind, location, detail));
         }
@@ -149,20 +163,16 @@ internal sealed class PstItemWriter
 
     /// <summary>
     /// Starts from the names an existing file's map defines, so that a new item uses the same property IDs for them (ID 0x8000 + index). A map with gaps
-    /// cannot be extended without renumbering, so new names are then refused with a defect.
+    /// cannot be extended without renumbering, and one that was not read <paramref name="whole"/> would lose entries when written again: new names are then
+    /// refused with a defect, and the names it has stay in use.
     /// </summary>
-    internal void SeedNames(IEnumerable<KeyValuePair<ushort, MapiNamedProperty>> existing)
+    internal void SeedNames(IEnumerable<KeyValuePair<ushort, MapiNamedProperty>> existing, bool whole = true)
     {
+        _namesFrozen = !whole;
         var sorted = existing.OrderBy(static e => e.Key).ToList();
         for (int i = 0; i < sorted.Count; i++)
         {
-            if (sorted[i].Key != 0x8000 + i)
-            {
-                _namesFrozen = true;
-                _names.Clear();
-                _nameIds.Clear();
-                return;
-            }
+            _namesFrozen |= sorted[i].Key != 0x8000 + i;
 
             _names.Add(sorted[i].Value);
             _nameIds.TryAdd(sorted[i].Value, sorted[i].Key);
@@ -379,6 +389,12 @@ internal sealed class PstItemWriter
                 continue;   // the row ID and row version belong to a table, not to the object
             }
 
+            if (CarriedContent.IsCutValue(obj, p))
+            {
+                LeaveOut(p, location);
+                continue;
+            }
+
             if (p.Tag.IsNamed)
             {
                 if (p.Name is not { } name)
@@ -506,7 +522,7 @@ internal sealed class PstItemWriter
         return total;
     }
 
-    private static void SetProperty(PropertyContextBuilder pc, Prop p)
+    private void SetProperty(PropertyContextBuilder pc, Prop p, string location)
     {
         if (p.Bytes is not null)
         {
@@ -523,7 +539,14 @@ internal sealed class PstItemWriter
         }
         else
         {
-            pc.Set(p.Id, p.Type, p.Source.GetBytes(0).Span);
+            ReadOnlyMemory<byte> bytes = p.Source.GetBytes(0);
+            if (p.Source.Source is PstLazyValue && bytes.Length < p.Source.GetByteLength(0))
+            {
+                LeaveOut(p.Source, location);   // a block that is listed but cannot be read
+                return;
+            }
+
+            pc.Set(p.Id, p.Type, bytes.Span);
         }
     }
 
@@ -553,16 +576,12 @@ internal sealed class PstItemWriter
     private sealed record WrittenObject(Bid Data, Bid Sub, long Size, int SizeValue, int Flags, int EffectiveStatus, byte[] LastModified, Dictionary<ushort, byte[]> Added);
 
     /// <summary>Writes a top-level message node and returns the rows its folder keeps.</summary>
-    public PstWrittenMessage WriteMessage(MapiMessage message, Nid nid, Nid folder, bool associated, string location)
+    public PstWrittenMessage WriteMessage(MapiMessage message, Nid nid, Nid folder, bool associated, string location,
+        (ushort Id, ushort Type)[]? columns = null, bool wholeOnly = false)
     {
         var ctx = new Ctx();
+        int cutBefore = _cut;
         WrittenObject o = WriteMessageObject(message, nid.Value, ctx, 0, location);
-        _file.AddNode(new NodeEntry(nid, o.Data, o.Sub, folder));
-        if (ctx.Attach > 0x400)
-        {
-            _noteAttachmentIndex?.Invoke(ctx.Attach - 1);
-        }
-
         var eff = new Dictionary<ushort, byte[]>
         {
             [0x0E07] = I32(o.Flags),
@@ -576,13 +595,38 @@ internal sealed class PstItemWriter
             eff.TryAdd(id, value);
         }
 
-        return new PstWrittenMessage
+        var written = new PstWrittenMessage
         {
             Flags = o.Flags,
             Effective = eff,
             ContentsRow = associated ? [] : MakeRow(message, ContentsColumns, eff),
             AssocRow = associated ? MakeRow(message, AssocColumns, eff) : [],
+            Row = columns is null ? [] : MakeRow(message, columns, eff),
         };
+
+        // Asked after everything has been read, which is what finds the defects.
+        var lost = new LossReport();
+        SourceLosses.Add(message, lost);
+        if (wholeOnly && message is PstMessage && (_cut > cutBefore || lost.Any(static e => e.Name != SourceLosses.DamagedBlocks)))
+        {
+            throw new PstEditException(PstEditFailure.Damaged,
+                $"{location}: the replacement is an item of a store that does not read whole, so replacing with it would keep less than its source holds. Nothing was written");
+        }
+
+        foreach (LossEntry e in lost.Take(20))
+        {
+            Report(PstWriteDefectKind.SourceIncomplete, e.Path.Length == 0 ? location : location + " " + e.Path, e.Name + ": " + e.Reason);
+        }
+
+        // The node goes in last: the rows read the message again, and a source that fails then must not leave a node behind (on a replacement, one whose
+        // old blocks are already released).
+        _file.AddNode(new NodeEntry(nid, o.Data, o.Sub, folder));
+        if (ctx.Attach > 0x400)
+        {
+            _noteAttachmentIndex?.Invoke(ctx.Attach - 1);
+        }
+
+        return written;
     }
 
     internal static byte[]?[] MakeRow(MapiMessage m, (ushort Id, ushort Type)[] columns, Dictionary<ushort, byte[]> effective)
@@ -598,7 +642,7 @@ internal sealed class PstItemWriter
             }
 
             MapiProperty? p = m.Properties.Get(id);
-            if (p is null || p.IsMultiValued)
+            if (p is null || CarriedContent.IsCutValue(m, p) || p.IsMultiValued)
             {
                 continue;
             }
@@ -781,7 +825,7 @@ internal sealed class PstItemWriter
         var pc = new PropertyContextBuilder(blocks, ctx.NextLtp);
         foreach (Prop p in props)
         {
-            SetProperty(pc, p);
+            SetProperty(pc, p, location);
         }
 
         long extras = size;
@@ -978,7 +1022,7 @@ internal sealed class PstItemWriter
             var pc = new PropertyContextBuilder(blocks, ctx.NextLtp);
             foreach (Prop p in props)
             {
-                SetProperty(pc, p);
+                SetProperty(pc, p, loc);
             }
 
             LtpNodeResult r = pc.Build();

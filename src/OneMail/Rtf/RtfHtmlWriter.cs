@@ -104,18 +104,34 @@ internal sealed class RtfHtmlWriter
         _sb.Append("</div>\n");
     }
 
+    // Asked before something more is written: true once there is no room for it.
     private bool Full()
     {
-        if (_sb.Length > _options.MaxOutputChars)
+        if (!_limited && _sb.Length >= _options.MaxOutputChars)
         {
-            if (!_limited)
-            {
-                _limited = true;
-                _defects.Add(RtfDefectKind.ContentLimitExceeded, 0, "the HTML is longer than the limit; the rest is dropped");
-            }
+            Limit();
         }
 
         return _limited;
+    }
+
+    private void Limit()
+    {
+        if (!_limited)
+        {
+            _limited = true;
+            _defects.Add(RtfDefectKind.ContentLimitExceeded, 0, "the HTML is longer than the limit; the rest is dropped");
+        }
+    }
+
+    // What was written from "mark" goes again when it does not fit.
+    private void Fit(int mark)
+    {
+        if (_sb.Length > _options.MaxOutputChars)
+        {
+            _sb.Length = mark;
+            Limit();
+        }
     }
 
     // ---- blocks and lists ----
@@ -308,6 +324,11 @@ internal sealed class RtfHtmlWriter
             if (s.Kind == SegKind.HorizontalRule)
             {
                 hasRule = true;
+                if (Full())
+                {
+                    break;
+                }
+
                 _sb.Append("<hr>\n");
             }
         }
@@ -346,6 +367,11 @@ internal sealed class RtfHtmlWriter
                 continue;
             }
 
+            if (Full())
+            {
+                break;
+            }
+
             RunStyle st = _doc.Styles[s.Style];
             if (st.Href != href)
             {
@@ -357,9 +383,16 @@ internal sealed class RtfHtmlWriter
                 href = st.Href;
                 if (href is not null)
                 {
+                    int mark = _sb.Length;
                     _sb.Append("<a href=\"");
                     AppendAttribute(href);
                     _sb.Append("\">");
+                    Fit(mark);
+                    if (_limited)
+                    {
+                        href = null;
+                        break;
+                    }
                 }
             }
 
@@ -374,13 +407,21 @@ internal sealed class RtfHtmlWriter
 
     private void WriteSeg(Seg s, RunStyle st)
     {
+        int mark = _sb.Length;
         switch (s.Kind)
         {
             case SegKind.Text:
                 bool span = OpenRun(st);
+                if (_sb.Length > _options.MaxOutputChars)
+                {
+                    _sb.Length = mark;
+                    Limit();
+                    return;
+                }
+
                 AppendText(s.Start, s.Length);
                 CloseRun(st, span);
-                break;
+                return; // the text is cut inside; its tags are closed
             case SegKind.Tab:
                 _sb.Append("<span style=\"white-space:pre\">\t</span>");
                 _prevSpace = true;
@@ -396,6 +437,8 @@ internal sealed class RtfHtmlWriter
                 WriteImage(_doc.Images[s.Start]);
                 break;
         }
+
+        Fit(mark);
     }
 
     // Fixed nesting order: span, b, i, u, s, sup/sub.
@@ -499,12 +542,22 @@ internal sealed class RtfHtmlWriter
         _sb.Append("<table style=\"border-collapse:collapse\">\n");
         foreach (TableRow row in t.Rows)
         {
+            if (Full())
+            {
+                break;
+            }
+
             _sb.Append("<tr>");
             foreach (TableCell c in row.Cells)
             {
                 if (c.Hidden)
                 {
                     continue;
+                }
+
+                if (Full())
+                {
+                    break;
                 }
 
                 string tag = row.Header ? "th" : "td";
@@ -558,8 +611,15 @@ internal sealed class RtfHtmlWriter
 
     private void AppendText(int start, int length)
     {
+        int mark = _sb.Length;
         for (int k = start; k < start + length; k++)
         {
+            if (_sb.Length > _options.MaxOutputChars)
+            {
+                break;
+            }
+
+            mark = _sb.Length;
             char c = _doc.Text[k];
             switch (c)
             {
@@ -590,6 +650,13 @@ internal sealed class RtfHtmlWriter
             }
 
             _prevSpace = false;
+        }
+
+        if (_sb.Length > _options.MaxOutputChars)
+        {
+            // The last character did not fit; a surrogate pair goes whole.
+            _sb.Length = mark > 0 && char.IsHighSurrogate(_sb[mark - 1]) ? mark - 1 : mark;
+            Limit();
         }
     }
 

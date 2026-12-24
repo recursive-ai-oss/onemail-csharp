@@ -284,7 +284,7 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
                 }
 
                 case ImapCommand.PartKind.LiteralBytes:
-                    if (!await SendLiteralHeader(sync, tag, p.Length, p.Mode, ct).ConfigureAwait(false))
+                    if (!await SendLiteralHeader(sync, tag, p.Length, p.Mode, ct, p.Literal8).ConfigureAwait(false))
                     {
                         return false;
                     }
@@ -292,7 +292,7 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
                     w.Write(p.Bytes.Span);
                     break;
                 case ImapCommand.PartKind.LiteralStream:
-                    if (!await SendLiteralHeader(sync, tag, p.Length, p.Mode, ct).ConfigureAwait(false))
+                    if (!await SendLiteralHeader(sync, tag, p.Length, p.Mode, ct, p.Literal8).ConfigureAwait(false))
                     {
                         return false;
                     }
@@ -321,7 +321,7 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
     }
 
     // Writes "{n}" or "{n+}" and the line end; for the synchronising form flushes and waits for the continuation request (RFC 9051 §4.3).
-    private async ValueTask<bool> SendLiteralHeader(bool sync, string tag, long length, ImapLiteralMode mode, CancellationToken ct)
+    private async ValueTask<bool> SendLiteralHeader(bool sync, string tag, long length, ImapLiteralMode mode, CancellationToken ct, bool literal8 = false)
     {
         ProtocolWriter w = Connection.Writer;
         if (mode == ImapLiteralMode.Auto)
@@ -335,7 +335,7 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
             ImapLiteralMode.Synchronizing => false,
             _ => HasCapability("LITERAL+") || (HasCapability("LITERAL-") && length <= 4096),
         };
-        w.WriteAscii("{" + length.ToString(System.Globalization.CultureInfo.InvariantCulture) + (nonSync ? "+}" : "}"));
+        w.WriteAscii((literal8 ? "~{" : "{") + length.ToString(System.Globalization.CultureInfo.InvariantCulture) + (nonSync ? "+}" : "}"));
         w.WriteCrLf();
         if (nonSync)
         {
@@ -526,6 +526,7 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>The completion.</returns>
     /// <exception cref="InvalidOperationException">The mechanism needs an encrypted connection and this one is not.</exception>
+    /// <exception cref="SaslException">The mechanism refused what the server sent (for SCRAM, among others, a wrong proof), or the server reported success before the exchange had ended (SCRAM, GSSAPI). The connection is closed.</exception>
     public async ValueTask<ImapCommandResult> AuthenticateAsync(SaslMechanism mechanism, CancellationToken cancellationToken = default) =>
         await AuthenticateCore(false, mechanism, cancellationToken).ConfigureAwait(false);
 
@@ -535,7 +536,10 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
     public ImapCommandResult Authenticate(SaslMechanism mechanism) =>
         SyncBridge.Run(AuthenticateCore(true, mechanism, default));
 
-    private async ValueTask<ImapCommandResult> AuthenticateCore(bool sync, SaslMechanism mechanism, CancellationToken ct)
+    private ValueTask<ImapCommandResult> AuthenticateCore(bool sync, SaslMechanism mechanism, CancellationToken ct) =>
+        SaslMechanism.CloseOnFailureAsync(sync, Connection, Exchange(sync, mechanism, ct));
+
+    private async ValueTask<ImapCommandResult> Exchange(bool sync, SaslMechanism mechanism, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(mechanism);
         if (mechanism.RequiresEncryption && !Connection.IsEncrypted && !Connection.Options.AllowInsecureAuthentication)
@@ -545,6 +549,7 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
 
         ProtocolWriter w = Connection.Writer;
         string tag = NextTag();
+        mechanism.Begin();
         w.WriteAscii(tag + " AUTHENTICATE " + mechanism.CheckedName);
         bool initialSent = false;
         if (mechanism.ClientFirst && HasCapability("SASL-IR"))
@@ -582,6 +587,11 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
         }
 
         ImapCommandResult r = await CompleteCore(sync, tag, null, null, null, Continue, ct).ConfigureAwait(false);
+        if (r.IsOk)
+        {
+            mechanism.RequireFinished(initialSent);
+        }
+
         AfterAuth(r);
         return r;
     }

@@ -55,6 +55,7 @@ stream's bytes are the value.
 | Recipient/attachment counts differ from header | storages found win: `RecipientCountMismatch`, `AttachmentCountMismatch` |
 | Strings of the other kind than the store mask says | read by their own type: `AmbiguousStringType` |
 | Unknown streams | ignored: `UnreferencedStream` |
+| A value stream for a fixed-type property that has an entry | the entry holds the value; the stream is not read: `UnreferencedStream` |
 
 The full list is `MapiDefectKind`. By default a compound file that breaks the format is refused (`CompoundFileInvalid`); two
 minimised fuzzer files in the Apache POI set are in that class. `MsgReaderOptions.Recovery` opens them (next section).
@@ -169,6 +170,9 @@ Found by bisecting variants (`MsgTool props|prune|embedded|required`): a single 
 message for the store support mask. Not needed, tried: attachment rendering position, access, object type and the `7FFx` properties; the code page and locale of an embedded message.
 
 ## Findings that do not stop the write (`MsgWriteDefectKind`)
+
+`SourceIncomplete`: the source of the item did not read whole, or read from blocks that fail their checks. A value of a PST or OST item that is known to be cut is
+left out, never written short; anything else is written as read. `Check` reports what is known without reading the values.
 
 `NamedPropertyUnmapped` (a named property with no name is left out), `DuplicateProperty` (the later value is kept), `EmptyStringDropped`,
 `FixedValueResized`, `StringConverted`, `UnencodableCharacter`, `OddUnicodeLength`, `EmbeddedAndStorage`, `AttachMethodWithoutObject`,

@@ -108,11 +108,13 @@ public class WrapperShapeTests
     {
         foreach (Node c in Elements(display))
         {
-            Assert.True(c.LocalName == "style" || c.GetAttribute("class") is "omx-status" or "omx-header" or "omx-card" or "omx-box" or "omx-attachments",
+            Assert.True(c.LocalName == "style" || c.GetAttribute("class") is "omx-status" or "omx-header" or "omx-card" or "omx-body" or "omx-attachments",
                 "unexpected child: " + c.LocalName);
-            if (c.GetAttribute("class") == "omx-box")
+            if (c.GetAttribute("class") == "omx-body")
             {
-                AssertBox(c);
+                Node box = Assert.Single(Elements(c), e => e.LocalName != "style");
+                Assert.Equal("omx-box", box.GetAttribute("class"));
+                AssertBox(box);
             }
         }
 

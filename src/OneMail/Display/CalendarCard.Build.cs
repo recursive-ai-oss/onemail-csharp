@@ -191,17 +191,32 @@ public sealed partial class CalendarCard
         private readonly HashSet<string> _zoneDefects = [];
         private List<Occurrence> _data = [];
         private IcsTimeZone? _display;
+        private (string? Id, string Label) _labelled = (null, string.Empty);
         private string? _displayLabel;
 
-        private string One(string? s, int? max = null)
+        private string One(string? s) => Noted(CalendarCardFormat.Clean(s, o.MaxFieldLength, out bool cut), cut);
+
+        // An address is cut before its domain and a file name before its extension, never at the end.
+        private string Address(string? s) => Noted(CalendarCardFormat.CleanAddress(s, o.MaxFieldLength, out bool cut), cut);
+
+        private string FileName(string? s) => Noted(CalendarCardFormat.CleanFileName(s, o.MaxFieldLength, out bool cut), cut);
+
+        // "Name (address)", each part kept apart from the other's direction.
+        private string Person(string? name, string? email)
         {
-            string r = CalendarCardFormat.Clean(s, max ?? o.MaxFieldLength, out bool cut);
+            string n = DisplayText.Isolate(One(name));
+            string a = DisplayText.Segmented(Address(email));
+            return n.Length > 0 ? (a.Length > 0 ? n + " (" + a + ")" : n) : a;
+        }
+
+        private string Noted(string text, bool cut)
+        {
             if (cut)
             {
                 _defects.Add(new CalendarCardDefect(CalendarCardDefectKind.FieldTruncated, null));
             }
 
-            return r;
+            return text;
         }
 
         internal CalendarCard Build()
@@ -295,7 +310,8 @@ public sealed partial class CalendarCard
                     return CalendarCardStrings.Cancelled;
                 case CalendarCardMethod.Reply:
                     IcsCalAddress? who = master.Attendees.FirstOrDefault(a => a.ParticipationStatus is not null) ?? (master.Attendees.Count > 0 ? master.Attendees[0] : null);
-                    string name = who is null ? CalendarCardStrings.Someone : One(who.CommonName is { Length: > 0 } cn ? cn : who.Email);
+                    string name = who is null ? CalendarCardStrings.Someone
+                        : who.CommonName is { Length: > 0 } cn ? DisplayText.Isolate(One(cn)) : DisplayText.Segmented(Address(who.Email));
                     string verb = who?.ParticipationStatus?.ToUpperInvariant() switch
                     {
                         "ACCEPTED" => CalendarCardStrings.Accepted,
@@ -330,7 +346,13 @@ public sealed partial class CalendarCard
                     return new Moment(t.Value, t.Value, "UTC", null, false);
                 case IcsTimeKind.Zoned:
                     IcsTimeZone? z = zones.Resolve(t.TzId);
-                    string label = One(t.TzId);
+                    // Every date of a series names its zone by the same string; it is cleaned once, however long it is.
+                    if (!ReferenceEquals(t.TzId, _labelled.Id))
+                    {
+                        _labelled = (t.TzId, One(t.TzId));
+                    }
+
+                    string label = _labelled.Label;
                     if (z is null)
                     {
                         if (_zoneDefects.Add(label))
@@ -359,10 +381,10 @@ public sealed partial class CalendarCard
 
             if (m.Zone is null)
             {
-                return " (" + m.Label + ")";
+                return " (" + DisplayText.Isolate(m.Label) + ")";
             }
 
-            return " (" + m.Label + ", " + CalendarCardFormat.Offset(m.Zone.GetUtcOffset(m.Utc ?? m.Wall)) + ")";
+            return " (" + DisplayText.Isolate(m.Label) + ", " + CalendarCardFormat.Offset(m.Zone.GetUtcOffset(m.Utc ?? m.Wall)) + ")";
         }
 
         private static string Range(Moment s, Moment? e)
@@ -578,9 +600,7 @@ public sealed partial class CalendarCard
         {
             if (master.Component.FindProperty("ORGANIZER") is { } org && master.Organizer is { } oa)
             {
-                string name = One(oa.CommonName);
-                string addr = One(oa.Email);
-                c.Organizer = name.Length > 0 ? (addr.Length > 0 ? name + " (" + addr + ")" : name) : addr;
+                c.Organizer = Person(oa.CommonName, oa.Email);
                 _ = org;
             }
 
@@ -599,7 +619,7 @@ public sealed partial class CalendarCard
                 string? cn = p.GetParameter("CN");
                 list.Add(new CalendarCardAttendee(
                     cn is { Length: > 0 } ? One(cn) : null,
-                    One(email),
+                    Address(email),
                     p.GetParameter("ROLE")?.ToUpperInvariant() switch
                     {
                         "CHAIR" => CalendarCardStrings.Chair,
@@ -648,7 +668,7 @@ public sealed partial class CalendarCard
 
                 string? fn = p.GetParameter("FILENAME");
                 bool binary = string.Equals(p.GetParameter("VALUE"), "BINARY", StringComparison.OrdinalIgnoreCase) || p.Encoding is not null;
-                string text = fn is { Length: > 0 } ? One(fn) : binary ? CalendarCardStrings.Embedded : One(p.Value.Length > 2048 ? p.Value[..2048] : p.GetText());
+                string text = fn is { Length: > 0 } ? FileName(fn) : binary ? CalendarCardStrings.Embedded : FileName(p.Value.Length > 2048 ? p.Value[..2048] : p.GetText());
                 if (text.Length > 0)
                 {
                     files.Add(text);

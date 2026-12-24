@@ -72,6 +72,32 @@ internal static class ItemTranscoder
         }
     }
 
+    /// <summary>
+    /// Adds what the source could not give whole. Call it once the item has been converted and written: values are read on demand.
+    /// </summary>
+    public static void AddSourceLosses(IMailItem item, LossReport report)
+    {
+        switch (item)
+        {
+            case MapiMailItem mi:
+                SourceLosses.Add(mi.Message, report);
+                break;
+            case MimeMailItem m:
+                foreach (MailDefect d in m.StoreDefectsOf())
+                {
+                    if (d.Code is nameof(StoreDefects.TruncatedMessage) or nameof(StoreDefects.BadByteCount) or nameof(StoreDefects.DbxBadPointer)
+                        or nameof(StoreDefects.DbxBadObjectMarker) or nameof(StoreDefects.DbxChainBroken) or nameof(StoreDefects.DbxChainLoop)
+                        or nameof(StoreDefects.DbxBadSegmentLength))
+                    {
+                        report.Add("mailbox", d.Code, LossKind.Dropped, "SourceTruncated", "The store holds only part of this message; the rest is missing.");
+                    }
+                }
+
+                SourceLosses.Add(m.Entity, report);
+                break;
+        }
+    }
+
     private static Payload? Skip(out string reason, string code)
     {
         reason = code;
@@ -186,7 +212,7 @@ internal static class ItemTranscoder
         }
 
         using MemoryStream ms = new();
-        foreach (string w in TnefMessageWriter.Write(message, ms))
+        foreach (string w in TnefMessageWriter.WriteFormat(message, ms))
         {
             report.Add("mapi", w, LossKind.Dropped, "TnefWriterLimit", "TNEF cannot carry this property: " + w);
         }
@@ -232,6 +258,8 @@ internal static class ItemTranscoder
         {
             switch (d.Kind)
             {
+                case MsgWriteDefectKind.SourceIncomplete:
+                    break;   // reported with the source's losses
                 case MsgWriteDefectKind.NamedPropertyUnmapped:
                     report.Add("mapi", d.Location, LossKind.Dropped, "MsgNamedPropertyUnmapped", "A named property without a name cannot be stored in an MSG file: " + d.Detail);
                     break;

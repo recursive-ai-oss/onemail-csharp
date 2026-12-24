@@ -177,7 +177,7 @@ public sealed class OutgoingMessage
     {
         ArgumentNullException.ThrowIfNull(address);
         List<MimeMailbox> boxes = AddressParser.Flatten(AddressParser.Parse(Encoding.UTF8.GetBytes(Clean(address))));
-        if (boxes.Count == 0 || boxes.Any(b => b.Address.Length == 0))
+        if (boxes.Count == 0 || boxes.Any(b => !IsAddress(b.Address, address)))
         {
             throw new ArgumentException("Not an address: " + address);
         }
@@ -185,6 +185,14 @@ public sealed class OutgoingMessage
         // The names come back decoded, so whether the caller passed encoded words is read off the address as given.
         bool encoded = OneMail.Text.Rfc2047.HoldsEncodedWord(address);
         return string.Join(", ", boxes.Select(b => HeaderText.Mailbox(b.Name, b.Address, utf8, encoded)));
+    }
+
+    // The parser reads what it can of broken mail; a message being written must not. Without an "@" the address has to stand in the text as
+    // given (a bare local name), because words joined over white space make up an address nobody wrote. With one, neither side may be empty.
+    private static bool IsAddress(string parsed, string given)
+    {
+        int at = parsed.LastIndexOf('@');
+        return at < 0 ? parsed.Length > 0 && given.Contains(parsed, StringComparison.Ordinal) : at > 0 && at < parsed.Length - 1;
     }
 
     private static MimePart TextPart(string type, string text)

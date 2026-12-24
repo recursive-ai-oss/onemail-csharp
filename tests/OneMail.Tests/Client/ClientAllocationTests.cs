@@ -18,7 +18,7 @@ public class ClientAllocationTests
 
     private const string MeasureHint = "ONEMAIL_ALLOC_TESTS is not set";
 
-    private const string Greeting = "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN UIDPLUS] ready\r\n";
+    private const string Greeting = "* OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=PLAIN UIDPLUS] ready\r\n";
     private const string Login = "A0001 OK [CAPABILITY IMAP4rev1 UIDPLUS] in\r\n";
 
     /// <summary>Serves the script in chunks of a fixed size, the way a socket hands over what has arrived.</summary>

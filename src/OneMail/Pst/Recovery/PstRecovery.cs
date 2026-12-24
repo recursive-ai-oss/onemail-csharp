@@ -139,7 +139,8 @@ public sealed partial class PstRecovery : IDisposable
             early.Add(new PstRecoveryDefect(PstRecoveryDefectKind.HeaderUnusable, 0, $"the header cannot be read; the file is taken to be {format}"));
         }
 
-        var r = new PstRecovery(file!, source, leaveOpen, options, headerUsable);
+        file!.Recovering = true;
+        var r = new PstRecovery(file, source, leaveOpen, options, headerUsable);
         r._defects.AddRange(early);
         r.Build(cancellationToken);
         recovery = r;
@@ -200,6 +201,8 @@ public sealed partial class PstRecovery : IDisposable
 
         return best > 0;
     }
+
+    private bool _namesDamaged;
 
     private void Defect(PstRecoveryDefectKind kind, long offset, string detail) => _defects.Add(new PstRecoveryDefect(kind, offset, detail));
 
@@ -262,6 +265,13 @@ public sealed partial class PstRecovery : IDisposable
         };
 
         _store = PstStore.OpenPrepared(_file, _options.Reader);
+        if (_file.Nodes.TryGet(new Nid(PstNameMap.NidNameToIdMap), out NodeEntry names))
+        {
+            var walker = new PstNodeWalker(_file, _options.MaxBlocksPerItem);
+            walker.Walk(names);
+            _namesDamaged = walker.HasMissing || walker.HasDamaged;
+        }
+
         WalkHierarchy(ct);
     }
 
@@ -277,6 +287,7 @@ public sealed partial class PstRecovery : IDisposable
         var index = new NdbRecoveredIndex();
         _entries = index.Nodes;   // one table serves the reader and the classification
         var leaves = new List<LeafPage>();
+        var damaged = new Dictionary<ulong, BlockEntry>();
         foreach (NdbScanItem it in _file.Scan(new NdbScanOptions { IncludeDamaged = true }, ct))
         {
             if (it.Kind == NdbScanKind.Block)
@@ -292,8 +303,9 @@ public sealed partial class PstRecovery : IDisposable
                 else
                 {
                     damagedBlocks++;
+                    damaged[it.Bid & ~1UL] = new BlockEntry(new Bref(new Bid(it.Bid), (ulong)it.Ib), it.DataSize, 2);
                     _damagedBlocks[it.Bid & ~1UL] = new ByteRange(it.Ib, it.Size);
-                    Defect(PstRecoveryDefectKind.BlockDamaged, it.Ib, $"block {new Bid(it.Bid)} at 0x{it.Ib:x} fails its {(it.Check.SignatureValid ? "checksum" : "signature")} and is left out");
+                    Defect(PstRecoveryDefectKind.BlockDamaged, it.Ib, $"block {new Bid(it.Bid)} at 0x{it.Ib:x} fails its {(it.Check.SignatureValid ? "checksum" : "signature")} and gives no value its bytes");
                 }
             }
             else if (it.PageType == (byte)NdbPageType.NodeBTree)
@@ -313,6 +325,25 @@ public sealed partial class PstRecovery : IDisposable
             {
                 pages++;
             }
+        }
+
+        // A damaged block can still hold a message's structure, so it is indexed where no clean copy is: first as the block tree names it,
+        // then as the scan found it. Whatever is read from it is checked again, and the item says it is damaged.
+        if (_headerUsable)
+        {
+            foreach (BlockEntry b in _file.Blocks)
+            {
+                ct.ThrowIfCancellationRequested();
+                if ((long)b.Block.Ib >= 0 && (long)b.Block.Ib + _file.Layout.BlockTotal(b.Size) <= _file.Length)
+                {
+                    index.Blocks.TryAdd(b.Bid.Normalized.Value, b);
+                }
+            }
+        }
+
+        foreach (KeyValuePair<ulong, BlockEntry> kv in damaged)
+        {
+            index.Blocks.TryAdd(kv.Key, kv.Value);
         }
 
         if (!_headerUsable)

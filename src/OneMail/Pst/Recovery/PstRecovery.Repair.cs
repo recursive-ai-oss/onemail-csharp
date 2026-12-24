@@ -103,7 +103,7 @@ public sealed partial class PstRecovery
 
                     if (item.Provenance.Status != RecoveryStatus.Live)
                     {
-                        Salvage(item.Message, "message", dropped);
+                        Salvage(item.Message, "message", dropped, _store.Context.Unreadable);
                     }
 
                     if (item.Message.Budget.Cuts > 0)
@@ -248,7 +248,7 @@ public sealed partial class PstRecovery
 
     // A value whose blocks are gone cannot be copied. Reading each value of a damaged item first drops the ones that fail, so the rest of the item is
     // written instead of the whole item being lost; what was dropped goes in the report.
-    private static void Salvage(MapiObject o, string where, List<string> dropped)
+    private static void Salvage(MapiObject o, string where, List<string> dropped, HashSet<(MapiObject, ushort)>? unreadable)
     {
         byte[] buffer = new byte[64 * 1024];
         var failed = new HashSet<MapiTag>();
@@ -256,6 +256,12 @@ public sealed partial class PstRecovery
         {
             try
             {
+                // A value whose data tree has lost blocks reads as shorter than it was, so its length alone does not say so.
+                if (p.Source is PstLazyValue lazy && !lazy.Inspect().Complete)
+                {
+                    throw new InvalidDataException("blocks of the value are missing");
+                }
+
                 for (int i = 0; i < p.ValueCount; i++)
                 {
                     // The builder streams large values, so a value is read the same way here.
@@ -272,6 +278,11 @@ public sealed partial class PstRecovery
                     {
                         throw new EndOfStreamException("the value is " + read + " bytes of " + p.GetByteLength(i));
                     }
+                }
+
+                if (unreadable?.Contains((o, p.Tag.Id)) == true)
+                {
+                    throw new InvalidDataException("the value cannot be read");
                 }
             }
             catch (Exception e) when (e is IOException or InvalidDataException or ArgumentException or InvalidOperationException or OverflowException or NotSupportedException)
@@ -291,16 +302,16 @@ public sealed partial class PstRecovery
             int n = 0;
             foreach (MapiRecipient r in m.Recipients)
             {
-                Salvage(r, where + " recipient " + n++, dropped);
+                Salvage(r, where + " recipient " + n++, dropped, unreadable);
             }
 
             n = 0;
             foreach (MapiAttachment a in m.Attachments)
             {
-                Salvage(a, where + " attachment " + n, dropped);
+                Salvage(a, where + " attachment " + n, dropped, unreadable);
                 if (a.EmbeddedMessage is { } em)
                 {
-                    Salvage(em, where + " attachment " + n + " message", dropped);
+                    Salvage(em, where + " attachment " + n + " message", dropped, unreadable);
                 }
 
                 n++;

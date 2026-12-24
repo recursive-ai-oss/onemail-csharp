@@ -1,5 +1,6 @@
 using RecursiveAI.OneArchive;
 using RecursiveAI.OneArchive.Cfb;
+using RecursiveAI.OneMail.Conversion;
 using RecursiveAI.OneMail.Mapi;
 
 namespace RecursiveAI.OneMail.Msg;
@@ -33,7 +34,9 @@ public static class MsgWriter
         ArgumentNullException.ThrowIfNull(message);
         try
         {
-            return new MsgPlanner(options ?? new MsgWriterOptions()).Plan(message).Defects;
+            MsgWritePlan plan = new MsgPlanner(options ?? new MsgWriterOptions()).Plan(message);
+            AddSourceLosses(message, plan);
+            return plan.Defects;
         }
         catch (MsgWriteException e)
         {
@@ -72,6 +75,7 @@ public static class MsgWriter
             w.Finish();
         }
 
+        AddSourceLosses(message, plan);
         return Result(plan, output, start);
     }
 
@@ -111,6 +115,7 @@ public static class MsgWriter
             await w.FinishAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        AddSourceLosses(message, plan);
         return Result(plan, output, start);
     }
 
@@ -157,6 +162,17 @@ public static class MsgWriter
 
     private static CompoundFileWriterOptions WriterOptions(MsgWriterOptions o) =>
         new() { MaxBufferedBytes = Math.Min(long.MaxValue - (1L << 28), o.MaxTotalBytes + (1L << 28)) };
+
+    // Asked after the values have been read, which is what finds the defects.
+    private static void AddSourceLosses(MapiMessage message, MsgWritePlan plan)
+    {
+        var lost = new LossReport();
+        SourceLosses.Add(message, lost);
+        foreach (LossEntry e in lost.Take(20))
+        {
+            plan.Defects.Add(new MsgWriteDefect(MsgWriteDefectKind.SourceIncomplete, e.Path, e.Name + ": " + e.Reason));
+        }
+    }
 
     // Outlook gives a template (.oft) a different root class ID from a message file, whatever the item's class: found by saving
     // a mail item, an appointment, a contact, a task and a note as templates in Outlook 16.

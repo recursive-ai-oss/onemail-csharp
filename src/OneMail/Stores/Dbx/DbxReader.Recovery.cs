@@ -204,15 +204,21 @@ public sealed partial class DbxReader
     private HashSet<string> HashLiveMessages()
     {
         var set = new HashSet<string>(StringComparer.Ordinal);
+        var read = new HashSet<long>();
+
+        // Index entries may lead into one chain, so what is hashed is limited by the file's size. A live message left unhashed only means a copy
+        // of it is not recognised as a duplicate; it is still never tagged Live.
+        long left = (4 * Math.Min(_source.Length, long.MaxValue / 4)) + (16L << 20);
         var plain = new DbxReader(_source, new DbxReaderOptions { MaxInfoBytes = _options.MaxInfoBytes, MaxTreeDepth = _options.MaxTreeDepth, MaxMessageBytes = _options.MaxMessageBytes });
         foreach (DbxMessageEntry e in plain.EnumerateMessages())
         {
-            if (!e.HasMessage)
+            if (left < 0 || !e.HasMessage || !read.Add(e.ChainOffset))
             {
                 continue;
             }
 
             byte[] bytes = plain.ReadMessage(e, out _);
+            left -= bytes.Length;
             set.Add(Convert.ToHexString(SHA256.HashData(bytes)));
         }
 
@@ -411,7 +417,11 @@ public sealed partial class DbxReader
                     }
                     else
                     {
-                        defects.Add(n < HeaderLength || n + SegmentHeaderSize > length ? DbxRecoveryDefect.ChainEndsAtBadPointer : DbxRecoveryDefect.ChainContinuesIntoOtherObject);
+                        // Every object of the database begins with its own offset; where the pointer leads to bytes that do not, there is no object.
+                        Span<byte> marker = stackalloc byte[4];
+                        bool isObject = n >= HeaderLength && n + SegmentHeaderSize <= length
+                            && _source.ReadFully(n, marker) == marker.Length && BinaryPrimitives.ReadUInt32LittleEndian(marker) == (ulong)n;
+                        defects.Add(isObject ? DbxRecoveryDefect.ChainContinuesIntoOtherObject : DbxRecoveryDefect.ChainEndsAtBadPointer);
                     }
 
                     break;

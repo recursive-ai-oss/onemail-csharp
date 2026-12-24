@@ -300,6 +300,7 @@ public sealed class SmtpRawConnection : IAsyncDisposable, IDisposable
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>The final reply: 235 on success. <see cref="Capabilities"/> is forgotten after success.</returns>
     /// <exception cref="InvalidOperationException">The mechanism needs an encrypted connection and this one is not.</exception>
+    /// <exception cref="SaslException">The mechanism refused what the server sent (for SCRAM, among others, a wrong proof), or the server reported success before the exchange had ended (SCRAM, GSSAPI). The connection is closed.</exception>
     public ValueTask<SmtpReply> AuthenticateAsync(SaslMechanism mechanism, CancellationToken cancellationToken = default) =>
         AuthenticateCore(false, mechanism, cancellationToken);
 
@@ -308,7 +309,10 @@ public sealed class SmtpRawConnection : IAsyncDisposable, IDisposable
     /// <returns>The final reply.</returns>
     public SmtpReply Authenticate(SaslMechanism mechanism) => SyncBridge.Run(AuthenticateCore(true, mechanism, default));
 
-    private async ValueTask<SmtpReply> AuthenticateCore(bool sync, SaslMechanism mechanism, CancellationToken ct)
+    private ValueTask<SmtpReply> AuthenticateCore(bool sync, SaslMechanism mechanism, CancellationToken ct) =>
+        SaslMechanism.CloseOnFailureAsync(sync, Connection, Exchange(sync, mechanism, ct));
+
+    private async ValueTask<SmtpReply> Exchange(bool sync, SaslMechanism mechanism, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(mechanism);
         if (mechanism.RequiresEncryption && !Connection.IsEncrypted && !Connection.Options.AllowInsecureAuthentication)
@@ -317,17 +321,29 @@ public sealed class SmtpRawConnection : IAsyncDisposable, IDisposable
         }
 
         ProtocolWriter w = Connection.Writer;
+        mechanism.Begin();
         w.WriteAscii("AUTH " + mechanism.CheckedName);
-        bool initialSent = false;
+        byte[]? held = null;
         if (mechanism.ClientFirst)
         {
             byte[] init = mechanism.GetInitialResponse() ?? [];
-            w.WriteAscii(" ");
-            if (init.Length == 0) { w.WriteAscii("="); } else { w.WriteSecretAscii(Convert.ToBase64String(init)); }
-            initialSent = true;
+            string encoded = init.Length == 0 ? "=" : Convert.ToBase64String(init);
+
+            // RFC 4954 §4: an initial response that would take the AUTH line past 512 octets (RFC 5321 §4.5.3.1.4),
+            // with CRLF, is not sent on it; it answers the server's empty challenge instead.
+            if ("AUTH ".Length + mechanism.Name.Length + 1 + encoded.Length + 2 > 512)
+            {
+                held = init;
+            }
+            else
+            {
+                w.WriteAscii(" ");
+                if (init.Length == 0) { w.WriteAscii(encoded); } else { w.WriteSecretAscii(encoded); }
+            }
         }
 
         w.WriteCrLf();
+        bool sent = mechanism.ClientFirst && held is null;
         if (sync) { w.Flush(); } else { await w.FlushAsync(ct).ConfigureAwait(false); }
         while (true)
         {
@@ -336,6 +352,7 @@ public sealed class SmtpRawConnection : IAsyncDisposable, IDisposable
             {
                 if (r.Code == 235)
                 {
+                    mechanism.RequireFinished(sent);
                     Capabilities = null;
                 }
 
@@ -346,8 +363,8 @@ public sealed class SmtpRawConnection : IAsyncDisposable, IDisposable
             try
             {
                 byte[] challenge = r.Text.Length == 0 ? [] : Convert.FromBase64String(r.Text.Trim());
-                response = !initialSent && mechanism.ClientFirst && challenge.Length == 0 ? mechanism.GetInitialResponse() ?? [] : mechanism.Respond(challenge);
-                initialSent = true;
+                response = held is not null && challenge.Length == 0 ? held : mechanism.Respond(challenge);
+                held = null;
             }
             catch (FormatException)
             {
@@ -361,6 +378,7 @@ public sealed class SmtpRawConnection : IAsyncDisposable, IDisposable
             // RFC 4954 §4: an empty response to a challenge is an empty line; "=" means an empty response only in place of an initial response.
             if (response.Length > 0) { w.WriteSecretAscii(Convert.ToBase64String(response)); }
             w.WriteCrLf();
+            sent = true;
             if (sync) { w.Flush(); } else { await w.FlushAsync(ct).ConfigureAwait(false); }
         }
     }
