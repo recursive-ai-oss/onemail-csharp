@@ -193,7 +193,7 @@ Codes added by these two converters:
 | Code | Kind | Direction | Meaning |
 |---|---|---|---|
 | `NoIcalMapping` | Dropped | item to ICS | the MAPI property has no iCalendar form in MS-OXCICAL |
-| `NoMapiMapping` | Dropped | ICS to item | the iCalendar property has no MAPI form in MS-OXCICAL |
+| `NoMapiMapping` | Dropped | ICS to item | the iCalendar property has no MAPI form in MS-OXCICAL; a component of the calendar other than `VEVENT`, `VTODO` and `VTIMEZONE`, or of a task or override other than `VALARM`, is not converted; or an override differs from its series in its people (below) |
 | `DerivedProperty` | Internal | both | a property the other side recomputes (end time from duration, clean global object ID) |
 | `StoreBookkeeping` | Internal | item to ICS | entry IDs, search keys, flags |
 | `MessageClassNotCarried` | Dropped | item to ICS | the class is not an appointment, meeting or task |
@@ -230,6 +230,12 @@ Codes added by these two converters:
 | `DtstampAsLastModified` | Approximated | ICS to item | DTSTAMP stands in for the last-modified time |
 | `TimeZoneRulesNotFollowed` | Approximated | ICS to item | one `ConvertAll` follows a zone's later rule changes through at most 10,000 zone-years across its series (a century for a hundred zones); a series past that keeps the rules read so far; also a VTIMEZONE too large to use, for which another zone of that name stood in |
 | `TaskCancelledAsDeferred` | Approximated | ICS to item | a cancelled VTODO is stored as deferred |
+
+An exception of a series keeps the series' people. An override reports `NoMapiMapping` for `ORGANIZER` (another address or name, or present on
+only one of the two), `ATTENDEE` (one added or left out, or another `CN`, `ROLE`, `PARTSTAT`, `RSVP`, `CUTYPE`, `DELEGATED-TO`,
+`DELEGATED-FROM` or `MEMBER`) and `X-MS-OLK-SENDER` (another delegate, or none where the series has one). One that repeats the series'
+people, in any order, reports nothing, also where it leaves names out. A component reported for the calendar as a whole is in the first item's
+report.
 
 ### Recurrence rules Outlook cannot hold
 

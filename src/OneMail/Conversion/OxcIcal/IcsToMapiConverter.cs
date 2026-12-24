@@ -37,6 +37,7 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
 
         LossReport r = new();
         r.Add("ics", "VCALENDAR", LossKind.Dropped, "NoEventOrTask", "The calendar holds no VEVENT or VTODO.");
+        ReportUnconverted(source, r);
         MapiMessage m = new();
         m.Properties.Add(MapiProperty.CreateOwned(new MapiTag(MapiPid.MessageClass, MapiType.UnicodeString), Encoding.Unicode.GetBytes("IPM.Appointment")));
         return new ConversionResult<MapiMessage>(m, r);
@@ -91,8 +92,36 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
         }
 
         ReportStandIns(zones, zoneRules);
+        if (list.Count > 0)
+        {
+            ReportUnconverted(source, list[0].Report);
+        }
 
         return list;
+    }
+
+    // Components of the calendar that become no item. VTIMEZONE is read for the times of the others.
+    private static void ReportUnconverted(IcsComponent calendar, LossReport report)
+    {
+        foreach (IcsComponent c in calendar.Children)
+        {
+            if (!c.Component.IsNamed("VEVENT") && !c.Component.IsNamed("VTODO") && !c.Component.IsNamed("VTIMEZONE"))
+            {
+                report.Add("ics", c.Name, LossKind.Dropped, "NoMapiMapping", "No Outlook item is made from this component.");
+            }
+        }
+    }
+
+    // VALARM is the reminder, which the event mapping reads.
+    private static void ReportSubComponents(IcsComponent item, LossReport report)
+    {
+        foreach (IcsComponent child in item.Children)
+        {
+            if (!child.Component.IsNamed("VALARM"))
+            {
+                report.Add("ics", child.Name, LossKind.Dropped, "NoMapiMapping", "MS-OXCICAL maps no property from this sub-component.");
+            }
+        }
     }
 
     // A definition that was over a limit may have been answered by the runtime's zone of the same name, whose times can differ.
@@ -1178,33 +1207,106 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
                 SentByLost("ATTENDEE", "A recipient has no place for a delegate.");
             }
 
-            // An override is held as an exception, which takes no delegate of its own. Its SENT-BY loses nothing only where the series
-            // has the same one for that calendar user (carried or reported above), or where it names the sender the item already has.
+            OverridePeople(user, principal, from?.Address);
+        }
+
+        // An override is held as an exception, which keeps the series' people. What an override says about them that the series does not is
+        // therefore lost; one that repeats them, as most programs write it, loses nothing.
+        private void OverridePeople(IcsCalAddress? user, string principal, string? sender)
+        {
+            if (overrides.Count == 0)
+            {
+                return;
+            }
+
+            IcsCalAddress? organizer = ev.Organizer;
+            Dictionary<string, IcsCalAddress> series = new(StringComparer.OrdinalIgnoreCase);
+            foreach (IcsCalAddress attendee in ev.Attendees)
+            {
+                series.TryAdd(Who(attendee), attendee);
+            }
+
+            var seriesSender = ev.Component.FindProperties("X-MS-OLK-SENDER").FirstOrDefault();
             foreach (IcsComponent o in overrides)
             {
-                if (o.Organizer is { } other)
+                string which = o.Component.FindProperty("RECURRENCE-ID")?.Value ?? "(unknown)";
+                IcsCalAddress? theirs = o.Organizer;
+                if (theirs is null ? organizer is not null : organizer is null || !string.Equals(theirs.Address, organizer.Address, StringComparison.OrdinalIgnoreCase) || !SameName(organizer, theirs))
                 {
-                    Check("ORGANIZER", other, ev.Organizer);
+                    Lost("ORGANIZER", which, "organizer");
                 }
 
+                if (theirs is not null)
+                {
+                    CheckSentBy("ORGANIZER", theirs, organizer);
+                }
+
+                HashSet<string> seen = new(StringComparer.OrdinalIgnoreCase);
+                bool differs = false;
                 foreach (IcsCalAddress attendee in o.Attendees)
                 {
-                    Check("ATTENDEE", attendee, ev.Attendees.FirstOrDefault(a => string.Equals(a.Address, attendee.Address, StringComparison.OrdinalIgnoreCase)));
+                    string who = Who(attendee);
+                    seen.Add(who);
+                    series.TryGetValue(who, out IcsCalAddress? known);
+                    differs |= known is null || !SameAttendee(known, attendee);
+                    CheckSentBy("ATTENDEE", attendee, known);
+                }
+
+                if (differs || seen.Count != series.Count)
+                {
+                    Lost("ATTENDEE", which, "attendees");
+                }
+
+                var theirSender = o.Component.FindProperties("X-MS-OLK-SENDER").FirstOrDefault();
+                bool otherSender = theirSender is null
+                    ? seriesSender is not null && !(theirs?.SentBy is { } by && string.Equals(Mailto(by), Mailto(seriesSender.GetText()), StringComparison.OrdinalIgnoreCase))
+                    : seriesSender is null
+                        ? !string.Equals(Mailto(theirSender.GetText()), sender, StringComparison.OrdinalIgnoreCase)
+                        : !string.Equals(theirSender.GetText(), seriesSender.GetText(), StringComparison.OrdinalIgnoreCase)
+                            || (theirSender.GetParameter("CN") is { } cn && cn != seriesSender.GetParameter("CN"));
+                if (otherSender)
+                {
+                    Lost("X-MS-OLK-SENDER", which, "delegate");
                 }
             }
 
-            void Check(string property, IcsCalAddress theirs, IcsCalAddress? series)
+            void Lost(string property, string which, string what) => report.Add("ics", property, LossKind.Dropped, "NoMapiMapping",
+                $"The override for {which} differs from the series in its {what}; an exception keeps the series' people.");
+
+            void CheckSentBy(string property, IcsCalAddress theirs, IcsCalAddress? known)
             {
-                if (theirs.SentBy is not { } by || (string.Equals(series?.Address, theirs.Address, StringComparison.OrdinalIgnoreCase) && string.Equals(series?.SentBy, by, StringComparison.OrdinalIgnoreCase)))
+                if (theirs.SentBy is not { } by || (string.Equals(known?.Address, theirs.Address, StringComparison.OrdinalIgnoreCase) && string.Equals(known?.SentBy, by, StringComparison.OrdinalIgnoreCase)))
                 {
                     return;
                 }
 
-                if (property != principal || !string.Equals(theirs.Address, user?.Address, StringComparison.OrdinalIgnoreCase) || !string.Equals(Mailto(by), from?.Address, StringComparison.OrdinalIgnoreCase))
+                if (property != principal || !string.Equals(theirs.Address, user?.Address, StringComparison.OrdinalIgnoreCase) || !string.Equals(Mailto(by), sender, StringComparison.OrdinalIgnoreCase))
                 {
                     SentByLost(property, "An exception of a series has no place for a delegate of its own.");
                 }
             }
+        }
+
+        // Attendees without a mail address can share one stand-in URI, so their name tells them apart.
+        private static string Who(IcsCalAddress a) =>
+            Mailto(a.Address) is null || a.Address.StartsWith("invalid:nomail", StringComparison.OrdinalIgnoreCase) ? a.Address + "\n" + a.CommonName : a.Address;
+
+        // An override that leaves the name out takes nothing away.
+        private static bool SameName(IcsCalAddress series, IcsCalAddress theirs) => theirs.CommonName is null || theirs.CommonName == series.CommonName;
+
+        private static bool SameAttendee(IcsCalAddress series, IcsCalAddress theirs)
+        {
+            return SameName(series, theirs) && (series.Rsvp == true) == (theirs.Rsvp == true)
+                && Same(series.Role ?? "REQ-PARTICIPANT", theirs.Role ?? "REQ-PARTICIPANT")
+                && Same(series.ParticipationStatus ?? "NEEDS-ACTION", theirs.ParticipationStatus ?? "NEEDS-ACTION")
+                && Same(series.CalendarUserType ?? "INDIVIDUAL", theirs.CalendarUserType ?? "INDIVIDUAL")
+                && Same(Values(series, "DELEGATED-TO"), Values(theirs, "DELEGATED-TO"))
+                && Same(Values(series, "DELEGATED-FROM"), Values(theirs, "DELEGATED-FROM"))
+                && Same(Values(series, "MEMBER"), Values(theirs, "MEMBER"));
+
+            static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+            static string Values(IcsCalAddress a, string name) => string.Join(',', a.Property.Parameters.Find(name)?.Values ?? []);
         }
 
         private void SentByLost(string property, string why) => report.Add("ics", property + ";SENT-BY", LossKind.Dropped, "SentByNotCarried", why);
@@ -1446,6 +1548,11 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
             {
                 report.Add("ics", child.Name, LossKind.Dropped, "NoMapiMapping", "MS-OXCICAL maps no property from this sub-component.");
             }
+
+            foreach (IcsComponent o in overrides)
+            {
+                ReportSubComponents(o, report);
+            }
         }
     }
 
@@ -1553,6 +1660,8 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
                     report.Add("ics", prop.Name, LossKind.Dropped, "NoMapiMapping", "MS-OXOTASK has no property for this iCalendar field.");
                 }
             }
+
+            ReportSubComponents(todo, report);
 
             return p.Message;
         }
