@@ -153,6 +153,8 @@ public class MapiMessage : MapiObject
     private readonly List<MapiAttachment> _attachmentList = [];
     private IReadOnlyList<MapiRecipient>? _recipients;
     private IReadOnlyList<MapiAttachment>? _attachments;
+    private int _addedRecipients;
+    private int _addedAttachments;
 
     /// <summary>Creates an empty message.</summary>
     /// <param name="parent">The attachment this message is embedded in, or null.</param>
@@ -162,52 +164,59 @@ public class MapiMessage : MapiObject
     }
 
     /// <summary>The recipients in table order, then, for a message read from an MSG or PST file, those added with <see cref="AddRecipient"/>. A file layer may read them on first access.</summary>
-    public IReadOnlyList<MapiRecipient> Recipients => _recipients ??= WithAdded(LoadRecipients(), _recipientList);
+    public IReadOnlyList<MapiRecipient> Recipients => _recipients ??= LoadRecipients();
 
     /// <summary>The attachments in table order, with embedded messages as items, then, for a message read from an MSG or PST file, those added with <see cref="AddAttachment"/>. A file layer may read them on first access.</summary>
-    public IReadOnlyList<MapiAttachment> Attachments => _attachments ??= WithAdded(LoadAttachments(), _attachmentList);
+    public IReadOnlyList<MapiAttachment> Attachments => _attachments ??= LoadAttachments();
 
     /// <summary>
     /// Adds a recipient after those the message has. It does not change the file the message was read from; it is part of what is written or converted from the message.
-    /// On a message read from an MSG or PST file, PidTagDisplayTo, Cc or Bcc, when the message has it, gets the recipient's display name, so set the recipient's properties first.
+    /// On a message read from an MSG or PST file this first reads the file's own recipients, and PidTagDisplayTo, Cc or Bcc, when the message has it, gets the recipient's display name, so set the recipient's properties first.
     /// A subclass of your own that overrides <see cref="LoadRecipients"/> decides itself whether added recipients are listed.
     /// </summary>
     /// <param name="recipient">The recipient.</param>
     public void AddRecipient(MapiRecipient recipient)
     {
-        _recipientList.Add(recipient);
-        if (ReadFromFile)
+        if (!ReadFromFile)
         {
-            (_recipients as List<MapiRecipient>)?.Add(recipient);
-            AddToDisplayList(recipient);
+            _recipientList.Add(recipient);
+            return;
         }
+
+        // The file's own are read first, before any property changes: the reader compares what the message says with what it holds.
+        // A file layer gives a list, and what is added goes into that one, so it is there however often the collection was read.
+        ((List<MapiRecipient>)Recipients).Add(recipient);
+        _addedRecipients++;
+        AddToDisplayList(recipient);
     }
 
     /// <summary>
     /// Adds an attachment after those the message has. It does not change the file the message was read from; it is part of what is written or converted from the message.
-    /// On a message read from an MSG or PST file this also sets MSGFLAG_HASATTACH in PidTagMessageFlags and sets PidTagHasAttachments, without which Outlook shows no attachments.
+    /// On a message read from an MSG or PST file this first reads the file's own attachments, and also sets MSGFLAG_HASATTACH in PidTagMessageFlags and sets PidTagHasAttachments, without which Outlook shows no attachments.
     /// A subclass of your own that overrides <see cref="LoadAttachments"/> decides itself whether added attachments are listed.
     /// </summary>
     /// <param name="attachment">The attachment.</param>
     public void AddAttachment(MapiAttachment attachment)
     {
-        _attachmentList.Add(attachment);
-        if (ReadFromFile)
+        if (!ReadFromFile)
         {
-            (_attachments as List<MapiAttachment>)?.Add(attachment);
-            MarkHasAttachments();
+            _attachmentList.Add(attachment);
+            return;
         }
+
+        // The file's own are read first, before any property changes: the reader compares what the message says with what it holds.
+        // A file layer gives a list, and what is added goes into that one, so it is there however often the collection was read.
+        ((List<MapiAttachment>)Attachments).Add(attachment);
+        _addedAttachments++;
+        MarkHasAttachments();
     }
 
     // True for the messages of a file layer, whose Load methods give only what the file holds: what the caller adds is listed after it.
     private protected virtual bool ReadFromFile => false;
 
-    internal int AddedRecipientCount => ReadFromFile ? _recipientList.Count : 0;
+    internal int AddedRecipientCount => _addedRecipients;
 
-    internal int AddedAttachmentCount => ReadFromFile ? _attachmentList.Count : 0;
-
-    private IReadOnlyList<T> WithAdded<T>(IReadOnlyList<T> loaded, List<T> added) =>
-        ReadFromFile && added.Count > 0 ? [.. loaded, .. added] : loaded;
+    internal int AddedAttachmentCount => _addedAttachments;
 
     // MS-OXCMSG 2.2.1.6: the flag and the property say that there are attachments; a file's own values may say there are none.
     private void MarkHasAttachments()
