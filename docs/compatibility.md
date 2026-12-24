@@ -200,7 +200,7 @@ levels, and the built files showed their attachments. The 4 Mime4j files as the 
 attachment". The PST agreed with OneMail's reader and `scanpst.exe` found minor inconsistencies only.
 
 - Fixed: the attached message without `PidTagMessageFlags`, and the built or converted message with attachments and neither flag.
-- Kept on purpose: an MSG file that is read and written back keeps its own flags. Two of the seven test files have neither property; Outlook refuses
+- Kept on purpose: an MSG file that is read and written back keeps its own flags (adding an attachment to it sets the attachment flag). Two of the seven test files have neither property; Outlook refuses
   the originals, and opens the rewritten ones showing no attachments.
 - Not fixed: the template with only a plain text body, and the HTML body of a message written with 8-bit strings.
 

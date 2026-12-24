@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Text;
 using RecursiveAI.OneMail.Text;
 
 namespace RecursiveAI.OneMail.Mapi;
@@ -159,19 +161,92 @@ public class MapiMessage : MapiObject
     {
     }
 
-    /// <summary>The recipients in table order. A file layer may read them on first access.</summary>
-    public IReadOnlyList<MapiRecipient> Recipients => _recipients ??= LoadRecipients();
+    /// <summary>The recipients in table order, then, for a message read from an MSG or PST file, those added with <see cref="AddRecipient"/>. A file layer may read them on first access.</summary>
+    public IReadOnlyList<MapiRecipient> Recipients => _recipients ??= WithAdded(LoadRecipients(), _recipientList);
 
-    /// <summary>The attachments in table order, with embedded messages as items. A file layer may read them on first access.</summary>
-    public IReadOnlyList<MapiAttachment> Attachments => _attachments ??= LoadAttachments();
+    /// <summary>The attachments in table order, with embedded messages as items, then, for a message read from an MSG or PST file, those added with <see cref="AddAttachment"/>. A file layer may read them on first access.</summary>
+    public IReadOnlyList<MapiAttachment> Attachments => _attachments ??= WithAdded(LoadAttachments(), _attachmentList);
 
-    /// <summary>Adds a recipient (for builders and readers that have all rows up front).</summary>
+    /// <summary>
+    /// Adds a recipient after those the message has. It does not change the file the message was read from; it is part of what is written or converted from the message.
+    /// On a message read from an MSG or PST file, PidTagDisplayTo, Cc or Bcc, when the message has it, gets the recipient's display name, so set the recipient's properties first.
+    /// A subclass of your own that overrides <see cref="LoadRecipients"/> decides itself whether added recipients are listed.
+    /// </summary>
     /// <param name="recipient">The recipient.</param>
-    public void AddRecipient(MapiRecipient recipient) => _recipientList.Add(recipient);
+    public void AddRecipient(MapiRecipient recipient)
+    {
+        _recipientList.Add(recipient);
+        if (ReadFromFile)
+        {
+            (_recipients as List<MapiRecipient>)?.Add(recipient);
+            AddToDisplayList(recipient);
+        }
+    }
 
-    /// <summary>Adds an attachment (for builders and readers that have all rows up front).</summary>
+    /// <summary>
+    /// Adds an attachment after those the message has. It does not change the file the message was read from; it is part of what is written or converted from the message.
+    /// On a message read from an MSG or PST file this also sets MSGFLAG_HASATTACH in PidTagMessageFlags and sets PidTagHasAttachments, without which Outlook shows no attachments.
+    /// A subclass of your own that overrides <see cref="LoadAttachments"/> decides itself whether added attachments are listed.
+    /// </summary>
     /// <param name="attachment">The attachment.</param>
-    public void AddAttachment(MapiAttachment attachment) => _attachmentList.Add(attachment);
+    public void AddAttachment(MapiAttachment attachment)
+    {
+        _attachmentList.Add(attachment);
+        if (ReadFromFile)
+        {
+            (_attachments as List<MapiAttachment>)?.Add(attachment);
+            MarkHasAttachments();
+        }
+    }
+
+    // True for the messages of a file layer, whose Load methods give only what the file holds: what the caller adds is listed after it.
+    private protected virtual bool ReadFromFile => false;
+
+    internal int AddedRecipientCount => ReadFromFile ? _recipientList.Count : 0;
+
+    internal int AddedAttachmentCount => ReadFromFile ? _attachmentList.Count : 0;
+
+    private IReadOnlyList<T> WithAdded<T>(IReadOnlyList<T> loaded, List<T> added) =>
+        ReadFromFile && added.Count > 0 ? [.. loaded, .. added] : loaded;
+
+    // MS-OXCMSG 2.2.1.6: the flag and the property say that there are attachments; a file's own values may say there are none.
+    private void MarkHasAttachments()
+    {
+        const int HasAttach = 0x10;
+        int flags = GetInt32(MapiPid.MessageFlags) ?? 0;
+        if ((flags & HasAttach) == 0)
+        {
+            byte[] value = new byte[4];
+            BinaryPrimitives.WriteInt32LittleEndian(value, flags | HasAttach);
+            Properties.Set(MapiProperty.CreateOwned(new MapiTag(MapiPid.MessageFlags, MapiType.Integer32), value));
+        }
+
+        if (GetBoolean(MapiPid.HasAttachments) != true)
+        {
+            Properties.Set(MapiProperty.CreateOwned(new MapiTag(MapiPid.HasAttachments, MapiType.Boolean), [1]));
+        }
+    }
+
+    // MS-OXOMSG 2.2.1.7 to 2.2.1.9: the names of the recipients by kind, "; " between them. A list the file holds would otherwise leave the new one out.
+    private void AddToDisplayList(MapiRecipient recipient)
+    {
+        ushort id = recipient.RecipientTypeValue switch
+        {
+            null or (int)MapiRecipientType.To => MapiPid.DisplayTo,
+            (int)MapiRecipientType.Cc => MapiPid.DisplayCc,
+            (int)MapiRecipientType.Bcc => MapiPid.DisplayBcc,
+            _ => 0,
+        };
+        if (id == 0 || recipient.DisplayName is not { Length: > 0 } name || Properties.Get(id) is not { } held || held.AsString(String8Encoding) is not { } names)
+        {
+            return;
+        }
+
+        names = names.TrimEnd('\0');
+        string joined = names.Length == 0 ? name : names + "; " + name;
+        byte[] bytes = held.Tag.PropertyType == MapiType.String8 ? String8Encoding.GetBytes(joined) : Encoding.Unicode.GetBytes(joined);
+        Properties.Set(MapiProperty.CreateOwned(held.Tag, bytes));
+    }
 
     /// <summary>Reads the recipients; a file layer overrides this to read them lazily. The default returns those added.</summary>
     /// <returns>The recipients.</returns>

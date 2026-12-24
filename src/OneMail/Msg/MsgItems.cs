@@ -30,6 +30,8 @@ public sealed class MsgMessage : MapiMessage, IMsgItem
     /// <summary>How deep this message is: 0 for the file's message, 1 for a message attached to it, and so on.</summary>
     public int Depth => _depth;
 
+    private protected override bool ReadFromFile => true;
+
     /// <inheritdoc/>
     protected override IReadOnlyList<MapiRecipient> LoadRecipients()
     {

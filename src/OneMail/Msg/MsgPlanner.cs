@@ -274,6 +274,10 @@ internal sealed class MsgPlanner
         BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(20), attachments.Count);
         EmitProperties(dir, header, props, embeddedMarker: null);
 
+        // Recipients and attachments added to a message read from a file were often copied from another: they are numbered here, after the
+        // file's own, without a defect.
+        int firstAddedRecipient = recipients.Count - m.AddedRecipientCount;
+        HashSet<int>? rowIds = null;
         for (int i = 0; i < recipients.Count; i++)
         {
             string rd = Join(dir, "__recip_version1.0_#" + Hex8(i));
@@ -281,6 +285,12 @@ internal sealed class MsgPlanner
             _plan.Recipients++;
             List<Prep> rp = Prepare(recipients[i], rd, Kind.Recipient, hasObject: false);
             // Outlook cannot save a message whose recipients have no PidTagRowid (the recipient's number): found with Outlook 16, not in MS-OXMSG.
+            if (_o.AddRequiredProperties && i >= firstAddedRecipient)
+            {
+                NumberAdded(rp, RowIdTag, i, rowIds ??= Numbers(recipients, firstAddedRecipient, (ushort)(RowIdTag >> 16)));
+                DefaultAdded(rp, RecipientTypeTag, 1);
+            }
+
             if (_o.AddRequiredProperties)
             {
                 AddIndexProperty(rp, RowIdTag, i, rd, "PidTagRowid was missing; set to the recipient's number");
@@ -291,6 +301,8 @@ internal sealed class MsgPlanner
             EmitProperties(rd, new byte[8], rp, embeddedMarker: null);
         }
 
+        int firstAddedAttachment = attachments.Count - m.AddedAttachmentCount;
+        HashSet<int>? attachNumbers = null;
         for (int i = 0; i < attachments.Count; i++)
         {
             MapiAttachment a = attachments[i];
@@ -306,6 +318,11 @@ internal sealed class MsgPlanner
 
             List<Prep> ap = Prepare(a, ad, Kind.Attachment, hasObject: embedded is not null || storage is not null);
             AdjustAttachMethod(ap, ad, embedded is not null, storage is not null);
+            if (_o.AddRequiredProperties && i >= firstAddedAttachment)
+            {
+                NumberAdded(ap, AttachNumberTag, i, attachNumbers ??= Numbers(attachments, firstAddedAttachment, (ushort)(AttachNumberTag >> 16)));
+            }
+
             // Outlook refuses to open a message file whose attachments have no PidTagAttachNumber: found with Outlook 16, not in MS-OXMSG.
             if (_o.AddRequiredProperties)
             {
@@ -883,6 +900,51 @@ internal sealed class MsgPlanner
         }
 
         SetInt(list, new Dictionary<uint, int>(), tag, value, dir, what);
+    }
+
+    // The numbers the file's own recipients or attachments have; one without is given its position when it is written.
+    private static HashSet<int> Numbers(IReadOnlyList<MapiObject> objects, int count, ushort id)
+    {
+        var taken = new HashSet<int>(count);
+        for (int i = 0; i < count; i++)
+        {
+            taken.Add(objects[i].GetInt32(id) ?? i);
+        }
+
+        return taken;
+    }
+
+    // An added object keeps its number unless it has none or another one holds it.
+    private static void NumberAdded(List<Prep> list, uint tag, int position, HashSet<int> taken)
+    {
+        int at = list.FindIndex(p => p.Tag.Id == (ushort)(tag >> 16));
+        if (at >= 0 && list[at].Tag.Value == tag && list[at].Length(0) == 4 && taken.Add(BinaryPrimitives.ReadInt32LittleEndian(list[at].Bytes(0).Span)))
+        {
+            return;
+        }
+
+        int number = position;
+        while (!taken.Add(number))
+        {
+            number++;
+        }
+
+        if (at >= 0)
+        {
+            list.RemoveAt(at);
+        }
+
+        DefaultAdded(list, tag, number);
+    }
+
+    private static void DefaultAdded(List<Prep> list, uint tag, int value)
+    {
+        if (!list.Exists(p => p.Tag.Id == (ushort)(tag >> 16)))
+        {
+            byte[] v = new byte[4];
+            BinaryPrimitives.WriteInt32LittleEndian(v, value);
+            list.Add(new Prep { Tag = new MapiTag(tag), Values = [v] });
+        }
     }
 
     private static int? IntOf(List<Prep> list, Dictionary<uint, int> byTag, uint tag)

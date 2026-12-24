@@ -572,6 +572,8 @@ public sealed class PstMessage : MapiMessage
 
     internal int Depth => _depth;
 
+    private protected override bool ReadFromFile => true;
+
     /// <inheritdoc/>
     protected override IReadOnlyList<MapiRecipient> LoadRecipients()
     {

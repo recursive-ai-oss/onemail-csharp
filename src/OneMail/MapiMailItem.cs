@@ -17,6 +17,7 @@ public sealed class MapiMailItem : IMailItem
     private readonly MapiMessage _message;
     private readonly MailProvenance _provenance;
     private IReadOnlyList<IMailAttachment>? _attachments;
+    private int _addedAttachments;
     private MapiAddressResolver? _resolver;
     private RtfBodies? _rtf;
 
@@ -326,7 +327,20 @@ public sealed class MapiMailItem : IMailItem
     private RtfBodies Rtf => _rtf ??= RtfBodies.Read(_message);
 
     /// <inheritdoc/>
-    public IReadOnlyList<IMailAttachment> Attachments => _attachments ??= BuildAttachments();
+    public IReadOnlyList<IMailAttachment> Attachments
+    {
+        get
+        {
+            // An attachment added to a message read from a file, after this list was first built, is listed too.
+            if (_attachments is null || _addedAttachments != _message.AddedAttachmentCount)
+            {
+                _addedAttachments = _message.AddedAttachmentCount;
+                _attachments = BuildAttachments();
+            }
+
+            return _attachments;
+        }
+    }
 
     private List<IMailAttachment> BuildAttachments()
     {
