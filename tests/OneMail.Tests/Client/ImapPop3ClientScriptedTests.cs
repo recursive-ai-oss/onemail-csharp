@@ -148,6 +148,19 @@ public class ImapPop3ClientScriptedTests
     }
 
     [Fact]
+    public async Task ACommandWhoseAnswerHasArrivedIsNotCutOffBetweenItsResponses()
+    {
+        (ImapClient c, _) = await OpenAsync("* 5 EXISTS\r\nA0002 OK [READ-WRITE] done\r\n* 6 EXISTS\r\nA0003 OK noop\r\n");
+        ImapMailbox box = await c.SelectAsync("x", cancellationToken: Ct);
+        Assert.Equal(5, box.Exists);
+
+        using var cancel = new CancellationTokenSource();
+        c.EventReceived += _ => cancel.Cancel();
+        await c.NoopAsync(cancel.Token);
+        Assert.Equal(6, box.Exists);
+    }
+
+    [Fact]
     public async Task SearchBuildsSafeCommandsAndReadsEsearchAndThreads()
     {
         (ImapClient c, ScriptedStream s) = await OpenAsync(

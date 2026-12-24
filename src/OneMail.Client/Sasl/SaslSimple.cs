@@ -50,6 +50,9 @@ public sealed class SaslLogin : SaslMechanism
 
     internal override void Begin() => Reset();
 
+    // Two prompts, user name and password, and room for two more.
+    internal override int MaxChallenges => 4;
+
     internal override string? Unfinished => _step >= 2 ? null : "before the password was sent.";
 }
 
@@ -100,6 +103,9 @@ public sealed class SaslCramMd5 : SaslMechanism
 
         return Encoding.UTF8.GetBytes(sb.ToString());
     }
+
+    // RFC 2195 §2: one challenge; the rest is room.
+    internal override int MaxChallenges => 3;
 }
 
 /// <summary>
@@ -131,6 +137,9 @@ public sealed class SaslXOAuth2 : SaslMechanism
     // On failure the server sends a JSON error as a challenge; an empty answer lets it finish with the final error reply.
     /// <inheritdoc />
     public override byte[] Respond(ReadOnlySpan<byte> challenge) => [];
+
+    // An empty challenge when the response did not ride on the command, the error challenge, and room for two more.
+    internal override int MaxChallenges => 4;
 }
 
 /// <summary>OAUTHBEARER (RFC 7628): a bearer token in a GS2-style message. The caller obtains the access token.</summary>
@@ -183,4 +192,7 @@ public sealed class SaslOAuthBearer : SaslMechanism
     // RFC 7628 §3.2.3: after a JSON error challenge the client sends a single 0x01 and the server then fails the exchange.
     /// <inheritdoc />
     public override byte[] Respond(ReadOnlySpan<byte> challenge) => [0x01];
+
+    // RFC 7628 §3.2: an empty challenge when the response did not ride on the command, the error challenge, and room for two more.
+    internal override int MaxChallenges => 4;
 }

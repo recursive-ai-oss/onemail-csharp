@@ -88,6 +88,9 @@ public sealed class SaslNtlm : SaslMechanism
         return m;
     }
 
+    // MS-NLMP: an empty challenge when the first message did not ride on the command, then CHALLENGE_MESSAGE; the rest is room.
+    internal override int MaxChallenges => 4;
+
     /// <inheritdoc />
     /// <exception cref="SaslException">The challenge is not a well-formed NTLM CHALLENGE_MESSAGE.</exception>
     public override byte[] Respond(ReadOnlySpan<byte> challenge)

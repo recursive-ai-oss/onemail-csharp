@@ -13,6 +13,12 @@ One mechanism object per authentication attempt; the same objects serve SMTP (RF
 | NTLM (MS-NLMP) | `SaslNtlm` | NTLMv2 only (never LM or NTLMv1); our own `Md4` for the password hash; no signing or sealing negotiated; legacy; needs an encrypted connection |
 | GSSAPI (RFC 4752), GSS-SPNEGO | `SaslNegotiate` | through `System.Net.Security.NegotiateAuthentication`; no security layer (TLS protects the session); needs the platform's Kerberos stack |
 
+## Limits of an exchange
+
+A server may send only so many challenges in one exchange, readable or not: PLAIN and CRAM-MD5 3; LOGIN, XOAUTH2, OAUTHBEARER and NTLM 4; SCRAM 5; GSSAPI, GSS-SPNEGO and a mechanism of the caller's own 32. That is what each mechanism needs, with room for an extra empty challenge or an error challenge. One more and the sign-in fails with `SaslException` (`SmtpAuthenticationException` from `SmtpClient`) and the connection is closed.
+
+Cancelling ends `AuthenticateAsync`, whether the server is silent or keeps sending, and closes the connection. A silent server also runs into `ReadTimeout`, in the synchronous calls too (on a stream you passed to `ProtocolConnection.FromStream`, a synchronous read waits as long as the stream does). The time-out is per read, so it does not end an IMAP server that keeps sending untagged responses; cancellation does.
+
 ## When a success reply counts
 
 A success reply counts only once the client has sent what identifies it and checked what the mechanism has it check:

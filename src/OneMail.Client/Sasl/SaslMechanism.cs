@@ -57,6 +57,20 @@ public abstract class SaslMechanism
     // Why a success reply at this point would not end the exchange the mechanism defines, or null when it would.
     internal virtual string? Unfinished => null;
 
+    // How many challenges a server may send in one exchange. A mechanism with a fixed shape says so; the default leaves room for
+    // those without one (GSSAPI's context may take several round trips, and a caller may bring a mechanism of its own).
+    internal virtual int MaxChallenges => 32;
+
+    // Called by the protocol layers for each challenge, readable or not, before it is answered. Without a limit a server holds
+    // the exchange open for as long as it likes.
+    internal void CountChallenge(ref int count)
+    {
+        if (++count > MaxChallenges)
+        {
+            throw new SaslException(Name + ": the server sent more than " + MaxChallenges.ToString(System.Globalization.CultureInfo.InvariantCulture) + " challenges.");
+        }
+    }
+
     // The server takes the session as signed in, but without what was still to be sent or checked: the client's credentials
     // (RFC 4422 §3: an initial response the server did not take on the command line is still part of the exchange), the identity
     // it acts for, or the server's own proof. sent: whether any response of this exchange went to the server.
@@ -68,15 +82,16 @@ public abstract class SaslMechanism
         }
     }
 
-    // Runs an exchange for a protocol layer. After a SASL failure the session is in no known state: the server may be waiting for
-    // a response, or may already treat the session as signed in. The connection is closed so that nothing more can be done in it.
+    // Runs an exchange for a protocol layer. After a SASL failure, a cancellation or a broken read the session is in no known state:
+    // the server may be waiting for a response, or may already treat the session as signed in. The connection is closed so that
+    // nothing more can be done in it.
     internal static async ValueTask<T> CloseOnFailureAsync<T>(bool sync, Protocol.ProtocolConnection connection, ValueTask<T> exchange)
     {
         try
         {
             return await exchange.ConfigureAwait(false);
         }
-        catch (SaslException)
+        catch (Exception e) when (e is Protocol.MailProtocolException or OperationCanceledException or TimeoutException or System.IO.IOException)
         {
             if (sync) { connection.Dispose(); } else { await connection.DisposeAsync().ConfigureAwait(false); }
             throw;
@@ -119,4 +134,7 @@ public sealed class SaslPlain : SaslMechanism
 
     /// <inheritdoc />
     public override byte[] Respond(ReadOnlySpan<byte> challenge) => _message;
+
+    // RFC 4616: at most one empty challenge; the rest is room.
+    internal override int MaxChallenges => 3;
 }

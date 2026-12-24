@@ -300,7 +300,7 @@ public sealed class SmtpRawConnection : IAsyncDisposable, IDisposable
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>The final reply: 235 on success. <see cref="Capabilities"/> is forgotten after success.</returns>
     /// <exception cref="InvalidOperationException">The mechanism needs an encrypted connection and this one is not.</exception>
-    /// <exception cref="SaslException">The mechanism refused what the server sent (for SCRAM, among others, a wrong proof), or the server reported success before the exchange had ended (SCRAM, GSSAPI). The connection is closed.</exception>
+    /// <exception cref="SaslException">The mechanism refused what the server sent (for SCRAM, among others, a wrong proof), or the server reported success before the exchange had ended (SCRAM, GSSAPI), or it sent more challenges than the mechanism has use for. The connection is closed, as it is when the exchange is cancelled or a read fails or times out.</exception>
     public ValueTask<SmtpReply> AuthenticateAsync(SaslMechanism mechanism, CancellationToken cancellationToken = default) =>
         AuthenticateCore(false, mechanism, cancellationToken);
 
@@ -345,8 +345,11 @@ public sealed class SmtpRawConnection : IAsyncDisposable, IDisposable
         w.WriteCrLf();
         bool sent = mechanism.ClientFirst && held is null;
         if (sync) { w.Flush(); } else { await w.FlushAsync(ct).ConfigureAwait(false); }
+        int challenges = 0;
         while (true)
         {
+            // Replies that are already buffered are read without looking at the token.
+            ct.ThrowIfCancellationRequested();
             SmtpReply r = sync ? _replies.ReadReply() : await _replies.ReadReplyAsync(ct).ConfigureAwait(false);
             if (r.Code != 334)
             {
@@ -359,6 +362,7 @@ public sealed class SmtpRawConnection : IAsyncDisposable, IDisposable
                 return r;
             }
 
+            mechanism.CountChallenge(ref challenges);
             byte[] response;
             try
             {

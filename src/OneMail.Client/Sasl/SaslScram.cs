@@ -186,6 +186,10 @@ public sealed class SaslScram : SaslMechanism
     /// <inheritdoc />
     public override void Reset() { _step = 0; _expectedServerSignature = null; }
 
+    // RFC 5802 §5: server-first and server-final, an empty challenge before them when client-first did not ride on the command,
+    // and room for two more.
+    internal override int MaxChallenges => 5;
+
     internal override void Begin() => Reset();
 
     // RFC 5802 §3, §5: the client authenticates the server by the signature in its final message.

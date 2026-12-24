@@ -391,6 +391,9 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
         var untagged = new List<ImapResponse>();
         while (true)
         {
+            // Responses that are already buffered are read without looking at the token. Only a sign-in stops between them: it closes the
+            // connection. Stopping another command there would leave its completion to be read by the next one.
+            if (onContinuation is not null) { ct.ThrowIfCancellationRequested(); }
             ImapResponse r = await ReadCore(sync, ah, sh, ct).ConfigureAwait(false);
             switch (r.Kind)
             {
@@ -526,7 +529,7 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>The completion.</returns>
     /// <exception cref="InvalidOperationException">The mechanism needs an encrypted connection and this one is not.</exception>
-    /// <exception cref="SaslException">The mechanism refused what the server sent (for SCRAM, among others, a wrong proof), or the server reported success before the exchange had ended (SCRAM, GSSAPI). The connection is closed.</exception>
+    /// <exception cref="SaslException">The mechanism refused what the server sent (for SCRAM, among others, a wrong proof), or the server reported success before the exchange had ended (SCRAM, GSSAPI), or it sent more challenges than the mechanism has use for. The connection is closed, as it is when the exchange is cancelled or a read fails or times out.</exception>
     public async ValueTask<ImapCommandResult> AuthenticateAsync(SaslMechanism mechanism, CancellationToken cancellationToken = default) =>
         await AuthenticateCore(false, mechanism, cancellationToken).ConfigureAwait(false);
 
@@ -563,8 +566,10 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
         w.WriteCrLf();
         if (sync) { w.Flush(); } else { await w.FlushAsync(ct).ConfigureAwait(false); }
 
+        int challenges = 0;
         async ValueTask Continue(ImapResponse challenge, CancellationToken token)
         {
+            mechanism.CountChallenge(ref challenges);
             byte[] decoded;
             try
             {
