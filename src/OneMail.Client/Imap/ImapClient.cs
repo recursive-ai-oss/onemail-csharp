@@ -601,7 +601,7 @@ public sealed partial class ImapClient : IAsyncDisposable, IDisposable
                     ImapSet set = ImapSet.FromServer(v.UidSet);
                     if (!v.Earlier && mb is not null)
                     {
-                        mb.Exists = Math.Max(0, mb.Exists - set.Expand().Take(10_000_000).LongCount());
+                        mb.Exists = Math.Max(0, mb.Exists - Protocol.ImapSequenceSet.Count(set.Text, uint.MaxValue, 10_000_000));
                     }
 
                     Raise(new ImapEvent(ImapEventKind.Vanished) { Uids = set, Earlier = v.Earlier });

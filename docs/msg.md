@@ -97,6 +97,8 @@ entries, the most the compound file writer makes. A file nested deeper is refuse
 `MaxEmbeddingDepth` past 96 raises the bound with it, to at most 1,024. `MsgWriter` refuses to write past 256 levels
 (`EmbeddingTooDeep`), whatever its own depth option says.
 
+Whatever the limits, a tag entered more than once whose value is in a stream or storage (it has one) is not read over and over: a multiple value is read for the first entry only, a single one for as many entries as add no more bytes than the object's streams hold, and an embedded object for the first only; the other entries are left out. A named property's name over 4,096 characters, or names that overlap and hold more than the string stream, are not kept (`LimitReached`), as for a PST.
+
 ## Property-exact re-encoding
 
 `MsgStreams.Encode` re-encodes an object's property stream and value streams from the model. For all 53 openable corpus files

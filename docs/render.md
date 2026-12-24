@@ -72,7 +72,7 @@ callback is the only place a caller can bring remote content in, and then it is 
 | `Resources` | null | see above |
 | `Tagged`, `Profile` | true, plain | PDF only; `Profile` is OneRender's `PdfProfile` |
 | `Scale`, `FirstPage`, `LastPage` | 1, 1, 0 (to the end) | PNG only; `Scale` is device pixels per CSS px (2 = 192 dpi), at most 40 million pixels a page |
-| `MaxPdfPages`, `MaxPngPages` | 2,000, 100 | more PDF pages throw `MailRenderException` (`PageLimit`); more PNG pages are left out and reported (`PagesLimited`) |
+| `MaxPdfPages`, `MaxPngPages` | 2,000, 100 | more PDF pages throw `MailRenderException` (`PageLimit`); more PNG pages are left out and reported (`PagesLimited`). A message with 100 or more lines (table rows, blocks, list items, breaks, preformatted lines; a table row counts as many as its tallest cell) for each of the `MaxPdfPages`, and at least 20,000 in all, is refused before layout, for PDF and PNG (200,000 by default). Above 80,000 lines a PNG call writes fewer pages in proportion (`MaxPngPages` × 80,000 / lines), each being painted from the whole layout |
 | `MaxDuration` | 2 minutes | a longer render is cancelled and throws `MailRenderException` (`TimeLimit`) |
 
 ## Pages

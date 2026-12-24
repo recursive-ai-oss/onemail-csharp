@@ -97,6 +97,40 @@ public class MsgDefectTests
     }
 
     [Fact]
+    public void ATagEnteredManyTimesWithItsValueInAStreamIsReadOnce()
+    {
+        BuildObject o = OneNote();
+        o.Props.Add(new BuildProp(MsgFixtures.T(0x6105, MapiType.MultipleString), MsgFixtures.Arr("a", "b", "c")));
+        byte[] f = Damaged(o, s =>
+        {
+            byte[] ps = Data(s, "__properties_version1.0");
+            int at = 32;
+            while (BinaryPrimitives.ReadUInt32LittleEndian(ps.AsSpan(at)) != 0x6105101F)
+            {
+                at += 16;
+            }
+
+            Replace(s, "__properties_version1.0", [.. ps, .. Enumerable.Repeat(ps[at..(at + 16)], 1000).SelectMany(e => e)]);
+        });
+        using MsgFile m = Open(f);
+        Assert.Single(m.Message.Properties, p => p.Id == 0x6105);
+        Assert.Contains(m.Defects, d => d.Kind == MapiDefectKind.AmbiguousDuplicateProperty);
+    }
+
+    [Fact]
+    public void ALongNamedPropertyNameIsNotKept()
+    {
+        BuildObject o = OneNote();
+        var kept = new MapiNamedProperty(MapiPropertySets.PublicStrings, new string('k', 4096));
+        o.Props.Add(new BuildProp(MsgFixtures.T(0x8000, MapiType.Integer32), 1, kept));
+        o.Props.Add(new BuildProp(MsgFixtures.T(0x8001, MapiType.Integer32), 2, new MapiNamedProperty(MapiPropertySets.PublicStrings, new string('n', 4097))));
+        using MsgFile m = Open(MsgTestBuilder.Build(o));
+        Assert.Equal(1, m.Message.Properties.Get(kept)?.AsInt32());
+        Assert.Null(m.Message.Properties.Get((ushort)0x8001)?.Name);
+        Assert.Contains(m.Defects, d => d.Kind == MapiDefectKind.LimitReached);
+    }
+
+    [Fact]
     public void ValueStreamMissingSizeMismatchAndOddUnicode()
     {
         string subject = "__substg1.0_0037001F";

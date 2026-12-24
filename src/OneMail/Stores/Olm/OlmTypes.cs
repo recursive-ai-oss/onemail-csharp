@@ -140,7 +140,8 @@ public sealed record OlmReaderOptions
 
     /// <summary>
     /// Most decompressed bytes per compressed byte any entry may produce. Default 1000, the zip reader's own default; the zip reader checks it once an entry has
-    /// produced more than a grace amount (32 MiB). Huge, highly repetitive XML is the usual way to trip it.
+    /// produced more than a grace amount (32 MiB). Huge, highly repetitive XML is the usual way to trip it. All entries together may produce at most a tenth of this
+    /// ratio (100 by default) times the archive's length, plus 64 MiB; past that, entries not yet read are not opened.
     /// </summary>
     public long MaxExpansionRatio { get; init; } = 1000;
 

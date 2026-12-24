@@ -94,10 +94,12 @@ public sealed class RenderOptions
     /// <summary>The last PNG page to write, 1-based; 0 means the last page of the message. Default 0. PNG only.</summary>
     public int LastPage { get; init; }
 
-    /// <summary>Most pages a PDF may have; more throws <see cref="MailRenderException"/> with <see cref="RenderFailure.PageLimit"/>. Default 2,000.</summary>
+    /// <summary>Most pages a PDF may have; more throws <see cref="MailRenderException"/> with <see cref="RenderFailure.PageLimit"/>. Default 2,000. A message with 100 or more lines (rows,
+    /// blocks, breaks; a table row counts as its tallest cell) for each of these pages, and 20,000 or more in all, is refused the same way before it is laid out, for PNG too.</summary>
     public int MaxPdfPages { get; init; } = 2_000;
 
-    /// <summary>Most PNG pages one call writes; the rest are left out and reported as <see cref="RenderDefectKind.PagesLimited"/>. Default 100.</summary>
+    /// <summary>Most PNG pages one call writes; the rest are left out and reported as <see cref="RenderDefectKind.PagesLimited"/>. Default 100. A message of more than 80,000 lines writes
+    /// fewer, in proportion, since each page costs the whole layout.</summary>
     public int MaxPngPages { get; init; } = 100;
 
     /// <summary>

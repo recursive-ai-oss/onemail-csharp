@@ -57,6 +57,59 @@ public class RenderTests
     }
 
     [Fact]
+    public async Task AMessageOfTooManyLinesIsRefusedBeforeLayout()
+    {
+        IMailItem item = Msg(Plain + string.Concat(Enumerable.Repeat("a\n", 25_000)));
+        var o = new RenderOptions { MaxPdfPages = 10 };
+        using var ms = new MemoryStream();
+        MailRenderException pdf = await Assert.ThrowsAsync<MailRenderException>(() => item.ToPdfAsync(ms, o, T));
+        Assert.Equal(RenderFailure.PageLimit, pdf.Failure);
+        Assert.Contains("lines", pdf.Message, StringComparison.Ordinal);
+        MailRenderException png = await Assert.ThrowsAsync<MailRenderException>(() => item.ToPngAsync(_ => new MemoryStream(), o, T));
+        Assert.Equal(RenderFailure.PageLimit, png.Failure);
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(10)]
+    public async Task ANewsletterOfNestedTablesRendersWithAFewPagesAllowed(int maxPages)
+    {
+        // Some 1,800 elements on a few pages.
+        const string Story = "<table width=\"100%\"><tr><td><table><tr><td><table><tr><td><font size=2><b>Story</b> <span>text</span></font></td></tr></table></td></tr></table></td></tr></table>";
+        IMailItem item = Msg("From: a@example.com\nSubject: News\nContent-Type: text/html\n\n" + string.Concat(Enumerable.Repeat(Story + "\n", 120)));
+        using var ms = new MemoryStream();
+        RenderResult r = await item.ToPdfAsync(ms, new RenderOptions { MaxPdfPages = maxPages }, T);
+        Assert.InRange(r.PageCount, 1, maxPages);
+        RenderResult png = await item.ToPngAsync(_ => new MemoryStream(), new RenderOptions { MaxPdfPages = maxPages }, T);
+        Assert.Equal(png.PageCount, png.PagesWritten);
+    }
+
+    [Fact]
+    public async Task CellsSideBySideAreNotCountedAsLinesOneUnderAnother()
+    {
+        // 1,000 rows of 25 cells, a paragraph in each, as a pasted spreadsheet is written: 25,000 paragraphs on 20 or so pages.
+        string row = "<tr>" + string.Concat(Enumerable.Repeat("<td><p style=\"margin:0;font-size:6pt\">1</p></td>", 25)) + "</tr>\n";
+        IMailItem item = Msg("From: a@example.com\nSubject: Figures\nContent-Type: text/html\n\n<table>" + string.Concat(Enumerable.Repeat(row, 1_000)) + "</table>");
+        using var ms = new MemoryStream();
+        RenderResult r = await item.ToPdfAsync(ms, new RenderOptions { MaxPdfPages = 100 }, T);
+        Assert.InRange(r.PageCount, 2, 100);
+
+        // Lines one under another in a single cell still count.
+        IMailItem tall = Msg("From: a@example.com\nSubject: Tall\nContent-Type: text/html\n\n<table><tr><td>" + string.Concat(Enumerable.Repeat("a<br>", 25_000)) + "</td><td>b</td></tr></table>");
+        MailRenderException e = await Assert.ThrowsAsync<MailRenderException>(() => tall.ToPdfAsync(ms, new RenderOptions { MaxPdfPages = 10 }, T));
+        Assert.Contains("lines", e.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task APngRunOfALargeMessageWritesFewerPages()
+    {
+        IMailItem item = Msg(Plain + string.Concat(Enumerable.Repeat("a\n", 100_000)));
+        RenderResult r = await item.ToPngAsync(_ => new MemoryStream(), new RenderOptions { MaxPngPages = 5, MaxDuration = TimeSpan.Zero }, T);
+        Assert.Equal(3, r.PagesWritten);
+        Assert.Contains(r.Defects, d => d.Kind == RenderDefectKind.PagesLimited);
+    }
+
+    [Fact]
     public async Task PlainTextRendersToPng()
     {
         var pages = new List<MemoryStream>();

@@ -44,6 +44,15 @@ public sealed class IncompleteOriginalTests
     }
 
     [Fact]
+    public void AReplyWhoseTextQuoteTheHtmlParserCutSaysSo()
+    {
+        string html = string.Concat(System.Linq.Enumerable.Repeat("<div>x", 6000));
+        byte[] eml = System.Text.Encoding.ASCII.GetBytes("From: a@example.test\r\nSubject: s\r\nContent-Type: text/html\r\n\r\n" + html);
+        var reply = Mail.Parse(eml).CreateReply();
+        Assert.Contains(reply.Defects, d => d.Kind == RecursiveAI.OneMail.Composition.CompositionDefectKind.QuoteTruncated);
+    }
+
+    [Fact]
     public void ATnefStreamCutInAnAttachmentLacksOnlyTheAttachment() => Check(Tnef(30_000), [Skipped], [Skipped], [], []);
 
     [Fact]

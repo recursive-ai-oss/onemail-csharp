@@ -51,6 +51,60 @@ public class OlmLimitTests
     }
 
     [Fact]
+    public void EntriesTogetherStayWithinATotalAtTheDefaultRatio()
+    {
+        var builder = OlmTestArchive.WithFolders();
+        for (int i = 0; i < 8; i++)
+        {
+            builder.Add($"{OlmTestArchive.Root}Inbox/message_{i:D5}.xml", Bulk(30 << 20));
+        }
+
+        byte[] zip = builder.Message("Inbox", 9, Body("last")).Build(CompressionLevel.SmallestSize);
+        using OlmArchive a = Open(zip);
+
+        // 240 MiB from a few hundred KiB: the total is 64 MiB plus 100 times the archive, so what follows the third entry is not opened.
+        Assert.Empty(Subjects(a));
+        Assert.True(a.Defects.Count(d => d.Kind == OlmDefectKind.ArchiveLimitExceeded) >= 6);
+    }
+
+    [Fact]
+    public void AnEntryReadAgainIsCountedOnce()
+    {
+        string url = OlmTestArchive.Root + "Inbox/com.microsoft.__Attachments/zeros";
+        string list = $"<OPFMessageCopyAttachmentList{OlmTestArchive.X}><messageAttachment{OlmTestArchive.X} OPFAttachmentName=\"z.bin\" OPFAttachmentURL=\"{url}\"/></OPFMessageCopyAttachmentList>";
+        byte[] zip = OlmTestArchive.WithFolders().Message("Inbox", 0, Body("one") + list).Add(url, new byte[20 << 20]).Build(CompressionLevel.SmallestSize);
+        using OlmArchive a = Open(zip);
+        IMailAttachment attachment = a.Enumerate().Single().Attachments.Single();
+
+        // 160 MiB in all, from 20 MiB of content.
+        for (int i = 0; i < 8; i++)
+        {
+            using Stream s = attachment.Open();
+            var copy = new MemoryStream();
+            s.CopyTo(copy);
+            Assert.Equal(20 << 20, copy.Length);
+        }
+    }
+
+    [Fact]
+    public void RecoveryStaysWithinTheTotalToo()
+    {
+        var builder = OlmTestArchive.WithFolders();
+        for (int i = 0; i < 8; i++)
+        {
+            builder.Add($"{OlmTestArchive.Root}Inbox/message_{i:D5}.xml", OlmTestArchive.Emails(Body("s" + i) + "<!--" + new string('a', 30 << 20) + "-->"));
+        }
+
+        using OlmArchive a = Open(builder.Build(CompressionLevel.SmallestSize), new OlmReaderOptions { Recovery = true });
+
+        // The total is passed in the third entry. Nothing after it is opened, by either way of reading, and none of it is called damaged.
+        Assert.True(Subjects(a).Count <= 3);
+        Assert.Equal(["s0", "s1"], Subjects(a).Take(2));
+        Assert.Contains(a.Defects, d => d.Kind == OlmDefectKind.ArchiveLimitExceeded);
+        Assert.DoesNotContain(a.Defects, d => d.Kind is OlmDefectKind.EntryDamaged or OlmDefectKind.EntryUnreadable);
+    }
+
+    [Fact]
     public void EntriesPastTheCountAreLeftAndTheFirstKept()
     {
         byte[] zip = OlmTestArchive.WithFolders().Message("Inbox", 0, Body("one")).Message("Inbox", 1, Body("two")).Build();

@@ -259,6 +259,40 @@ public static class ImapSequenceSet
     {
         ArgumentNullException.ThrowIfNull(set);
         long produced = 0;
+        foreach ((long lo, long hi) in Ranges(set, starValue))
+        {
+            for (long n = lo; n <= hi; n++)
+            {
+                if (produced++ >= maxCount)
+                {
+                    yield break;
+                }
+
+                yield return n;
+            }
+        }
+    }
+
+    // How many numbers Expand would produce, without producing them.
+    internal static long Count(string set, long starValue, long maxCount)
+    {
+        long count = 0;
+        foreach ((long lo, long hi) in Ranges(set, starValue))
+        {
+            long more = hi - lo;
+            if (more >= maxCount - count)
+            {
+                return maxCount;
+            }
+
+            count += more + 1;
+        }
+
+        return count;
+    }
+
+    private static IEnumerable<(long Low, long High)> Ranges(string set, long starValue)
+    {
         foreach (string part in set.Split(','))
         {
             int colon = part.IndexOf(':', StringComparison.Ordinal);
@@ -275,20 +309,7 @@ public static class ImapSequenceSet
                 TryNumber(b, starValue, out hi);
             }
 
-            if (hi < lo)
-            {
-                (lo, hi) = (hi, lo);
-            }
-
-            for (long n = lo; n <= hi; n++)
-            {
-                if (produced++ >= maxCount)
-                {
-                    yield break;
-                }
-
-                yield return n;
-            }
+            yield return hi < lo ? (hi, lo) : (lo, hi);
         }
     }
 

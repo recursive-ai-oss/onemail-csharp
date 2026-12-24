@@ -91,6 +91,12 @@ internal static class MsgObjectReader
 
         // ---- the entries
         var metas = new List<MsgEntryMeta>(count);
+        long heldBytes = 0, repeatedBytes = 0;
+        foreach (CfbEntry k in kids)
+        {
+            heldBytes += k.ObjectType == CfbObjectType.Stream ? k.Size : 0;
+        }
+
         var seen = new HashSet<uint>(count);
         var nameBuffer = new char[ValuePrefix.Length + 8 + 1 + 8];
         ValuePrefix.CopyTo(nameBuffer);
@@ -120,13 +126,26 @@ internal static class MsgObjectReader
                 }
             }
 
-            if (!seen.Add(tagValue))
+            bool repeated = !seen.Add(tagValue);
+            if (repeated)
             {
                 c.Report(target, MapiDefectKind.AmbiguousDuplicateProperty, psPath, entryOffset, $"property {tag} appears more than once; the last one wins lookups");
             }
 
             tag.Value.TryFormat(nameBuffer.AsSpan(ValuePrefix.Length), out _, "X8", CultureInfo.InvariantCulture);
             ReadOnlySpan<char> baseName = nameBuffer.AsSpan(0, ValuePrefix.Length + 8);
+
+            // One storage holds one stream for a tag, so entries repeating a tag whose value is in it all say the same, however large it
+            // is. Reading (and later writing) it for each of them would multiply the file by its number of entries: a multiple value is
+            // read for the first only, and repeats of a single one only while together they add no more than the object holds.
+            if (repeated && lookup.TryGetValue(baseName, out int ri0) && (multi || MapiTypes.FixedSize(elem) is not (>= 1 and <= 8)))
+            {
+                repeatedBytes += kids[ri0].Size;
+                if (multi || kids[ri0].ObjectType != CfbObjectType.Stream || repeatedBytes > heldBytes)
+                {
+                    continue;
+                }
+            }
 
             MapiProperty prop;
             MsgValueStorage st;

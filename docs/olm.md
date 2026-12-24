@@ -107,7 +107,7 @@ All are on by default (`OlmReaderOptions`); a limit that is hit is a typed defec
 | `MaxTextLength` (one text run or attribute) | 256 Mi characters | `XmlTooLarge`; that record is dropped |
 | Decompression window of an entry (fixed) | 8 MiB | `ArchiveLimitExceeded`; the entry is not read. Stored and deflated entries, which Outlook writes, never reach it |
 | Model memory of a PPMd entry (fixed) | 1 MiB | `ArchiveLimitExceeded`; the entry is not read. Outlook does not write PPMd |
-| `MaxExpansionRatio` (decompressed per compressed byte, from OneArchive) | 1000, after 32 MiB | `ArchiveLimitExceeded`; the entry over the ratio is cut there, later entries are each judged alone, and together produce at most the ratio times the file length (plus 64 MiB) |
+| `MaxExpansionRatio` (decompressed per compressed byte, from OneArchive) | 1000, after 32 MiB | `ArchiveLimitExceeded`; the entry over the ratio is cut there, later entries are each judged alone. All entries together produce at most a tenth of the ratio (100 by default) times the file length, plus 64 MiB; an entry read twice counts once, and entries past that total are not opened |
 | `MaxEntryCount` | 50 million | `ArchiveLimitExceeded`; the entries listed before the limit are kept (with `Recovery`, the archive is refused) |
 | `MaxTotalSize` | 1 TiB | `ArchiveLimitExceeded` |
 | `MaxCentralDirectorySize` | 4 GiB | `ArchiveLimitExceeded`; not applied by the lazy directory the reader now uses (see Memory) |

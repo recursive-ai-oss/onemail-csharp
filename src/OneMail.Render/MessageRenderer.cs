@@ -124,7 +124,7 @@ public static class MessageRenderer
 
     private static RenderResult ToPdf(IMailItem item, Stream output, RenderOptions o, CancellationToken ct)
     {
-        MessageParts parts = Parts(item, o, out DisplayResult display);
+        MessageParts parts = Parts(item, o, out DisplayResult display, out _);
         var loader = new Loader(o.Resources);
         var images = new ImageStore(loader.Load);
         using CancellationTokenSource? timer = Timer(o, ct, out CancellationToken token);
@@ -156,7 +156,7 @@ public static class MessageRenderer
 
     private static RenderResult ToPng(IMailItem item, Func<int, Stream> openPage, RenderOptions o, CancellationToken ct)
     {
-        MessageParts parts = Parts(item, o, out DisplayResult display);
+        MessageParts parts = Parts(item, o, out DisplayResult display, out int lines);
         var loader = new Loader(o.Resources);
         var store = new ImageStore(loader.Load);
         var fonts = o.Fonts ?? FontProviders.ForCurrentThread();
@@ -173,10 +173,11 @@ public static class MessageRenderer
             }
 
             int first = Math.Min(o.FirstPage, pages);
-            if (last - first + 1 > o.MaxPngPages)
+            int limit = (int)Math.Clamp((long)o.MaxPngPages * LinesOfFullPngRun / Math.Max(1, lines), 1, o.MaxPngPages);
+            if (last - first + 1 > limit)
             {
-                defects.Add(new RenderDefect(RenderDefectKind.PagesLimited, (last - first + 1) + " pages, limit " + o.MaxPngPages));
-                last = first + o.MaxPngPages - 1;
+                defects.Add(new RenderDefect(RenderDefectKind.PagesLimited, (last - first + 1) + " pages, limit " + limit));
+                last = first + limit - 1;
             }
 
             int written = 0;
@@ -200,12 +201,95 @@ public static class MessageRenderer
         }
     }
 
-    private static MessageParts Parts(IMailItem item, RenderOptions o, out DisplayResult display)
+    // Layout costs time and memory for every line, and it all happens before pages can be counted: a megabyte of short lines takes
+    // seconds and gigabytes only to be refused. A line here is an element that starts one (br, div, p, li, tr, h1-h6) or a line end in
+    // preformatted text. The cells of a table row stand side by side, so a row counts as many lines as its tallest cell, at least one: adding
+    // them up would refuse an ordinary wide table. The densest page in our rendering sample holds 73 of them (nested tables; long documents stay near 50), so a
+    // message is refused only with 100 for every page allowed, and never below 20,000, however few pages the caller allows.
+    private const int LinesPerPage = 100;
+    private const int LinesNeverRefused = 20_000;
+
+    // Each PNG page is painted from the whole layout, so lines times pages is bounded too: 100 pages up to 80,000 lines.
+    private const int LinesOfFullPngRun = 80_000;
+
+    private static MessageParts Parts(IMailItem item, RenderOptions o, out DisplayResult display, out int lines)
     {
         DisplayOptions effective = Effective(o);
         display = item.ToDisplayHtml(effective);
+        lines = CountLines(display.Html);
+        if (lines >= Math.Max(LinesNeverRefused, (long)LinesPerPage * o.MaxPdfPages))
+        {
+            throw new MailRenderException(RenderFailure.PageLimit, "The message has " + lines + " lines, far more than the " + o.MaxPdfPages + " pages allowed can hold.");
+        }
+
         return MessageParts.Split(display, effective, Start(item, o));
     }
+
+    // In the sanitised HTML a '<' in text is written as an entity and element names are in lower case.
+    private static int CountLines(string html)
+    {
+        int n = 0;
+        bool pre = false;
+        // One entry for each open table row: the count where it began, and the lines of its tallest cell so far.
+        var rows = new Stack<(int Start, int Tallest)>();
+        for (int i = 0; i < html.Length; i++)
+        {
+            if (pre && html[i] == '\n')
+            {
+                n++;
+            }
+
+            if (html[i] != '<')
+            {
+                continue;
+            }
+
+            ReadOnlySpan<char> rest = html.AsSpan(i + 1, Math.Min(5, html.Length - i - 1));
+            if (StartsElement(rest, "tr"))
+            {
+                rows.Push((n, 1));
+            }
+            else if (StartsElement(rest, "td") || StartsElement(rest, "th") || StartsElement(rest, "/td") || StartsElement(rest, "/th"))
+            {
+                // Every cell is counted from where its row began.
+                if (rows.TryPop(out (int Start, int Tallest) row))
+                {
+                    rows.Push((row.Start, Math.Max(row.Tallest, n - row.Start)));
+                    n = row.Start;
+                }
+            }
+            else if (StartsElement(rest, "/tr"))
+            {
+                if (rows.TryPop(out (int Start, int Tallest) row))
+                {
+                    n = row.Start + Math.Max(row.Tallest, n - row.Start);
+                }
+            }
+            else if (StartsElement(rest, "br") || StartsElement(rest, "div") || StartsElement(rest, "p") || StartsElement(rest, "li")
+                || (rest.Length > 2 && rest[0] == 'h' && char.IsAsciiDigit(rest[1]) && rest[2] is ' ' or '>'))
+            {
+                n++;
+            }
+            else if (StartsElement(rest, "pre"))
+            {
+                pre = true;
+            }
+            else if (rest.StartsWith("/pre", StringComparison.Ordinal))
+            {
+                pre = false;
+            }
+        }
+
+        while (rows.TryPop(out (int Start, int Tallest) row))
+        {
+            n = row.Start + Math.Max(row.Tallest, n - row.Start);
+        }
+
+        return n;
+    }
+
+    private static bool StartsElement(ReadOnlySpan<char> rest, string name) =>
+        rest.Length > name.Length && rest.StartsWith(name, StringComparison.Ordinal) && rest[name.Length] is ' ' or '>' or '/';
 
     private static string Start(IMailItem item, RenderOptions o) =>
         "<!DOCTYPE html><html lang=\"" + Escape(o.Language) + "\"><head><meta charset=\"utf-8\"><title>" + Escape(DisplayText.Clean(item.Subject)) + "</title><style>";

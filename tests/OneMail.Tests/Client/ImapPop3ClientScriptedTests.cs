@@ -128,6 +128,26 @@ public class ImapPop3ClientScriptedTests
     }
 
     [Fact]
+    public async Task SetsAServerRepeatsAreNotExpandedEachTime()
+    {
+        // A short set stands for millions of numbers. Only the answer that counts is expanded, and VANISHED is counted without expanding.
+        string script = "A0002 OK ok\r\n" + string.Concat(Enumerable.Repeat("* ESEARCH (TAG \"A0003\") ALL 1:100000\r\n", 200)) + "A0003 OK done\r\n"
+            + "* 9 EXISTS\r\n" + string.Concat(Enumerable.Repeat("* VANISHED 1:4294967295\r\n", 200)) + "A0004 OK noop\r\n";
+        (ImapClient c, _) = await OpenAsync(script);
+        ImapMailbox box = await c.SelectAsync("x", cancellationToken: Ct);
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        ImapSearchResult r = await c.SearchAsync(ImapSearch.All, false, ImapSearchReturn.All, Ct);
+        await c.NoopAsync(Ct);
+        // The scripted stream completes at once, so all of it ran on this thread.
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(100_000, r.Numbers.Count);
+        Assert.Equal(0, box.Exists);
+        Assert.True(allocated < 20_000_000, allocated.ToString());
+    }
+
+    [Fact]
     public async Task SearchBuildsSafeCommandsAndReadsEsearchAndThreads()
     {
         (ImapClient c, ScriptedStream s) = await OpenAsync(

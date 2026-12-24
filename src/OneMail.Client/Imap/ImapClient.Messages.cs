@@ -582,12 +582,14 @@ public sealed partial class ImapClient
 
         criteria.Apply(cmd);
         List<long>? numbers = null;
+        string? allSet = null;
         long? min = null, max = null, count = null, modSeq = null;
         await RunAsync(cmd, each: r =>
         {
             if (r.TryGetSearch(out IReadOnlyList<long> list))
             {
                 numbers = [.. list];
+                allSet = null;
                 foreach (ImapValue v in r.Data)
                 {
                     if (v.IsList && v.Items.Count == 2 && v.Items[0].IsAtom("MODSEQ") && v.Items[1].TryGetNumber(out long m))
@@ -604,10 +606,17 @@ public sealed partial class ImapClient
                 if (e.Get("MODSEQ") is { } d && d.TryGetNumber(out long ms)) { modSeq = ms; }
                 if (e.Get("ALL") is { Text: { Length: > 0 } all })
                 {
-                    numbers = [.. ImapSequenceSet.Expand(all)];
+                    // The last one counts, so only that one is expanded: a short set stands for millions of numbers.
+                    allSet = all;
+                    numbers = null;
                 }
             }
         }, ct: cancellationToken).ConfigureAwait(false);
+        if (allSet is not null)
+        {
+            numbers = [.. ImapSequenceSet.Expand(allSet)];
+        }
+
         numbers ??= [];
         if (!esearch && numbers.Count > 0)
         {

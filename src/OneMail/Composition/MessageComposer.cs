@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Linq;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -515,7 +516,13 @@ public static class MessageComposer
                     string src = pHtml ?? ReadBody(hb2);
                     if (src.Length > 0)
                     {
-                        pText = Bodies.HtmlToText.Convert(src).Text;
+                        Bodies.BodyConversion made = Bodies.HtmlToText.Convert(src);
+                        pText = made.Text;
+                        // The HTML parser refused the whole document, so only its beginning is in the text part.
+                        if (made.Issues.Any(static i => i.Kind is Bodies.BodyIssueKind.HtmlLimitExceeded or Bodies.BodyIssueKind.InputTruncated or Bodies.BodyIssueKind.OutputTruncated))
+                        {
+                            _defects.Add(new CompositionDefect(CompositionDefectKind.QuoteTruncated, "text made from the HTML"));
+                        }
                     }
                 }
 
@@ -544,9 +551,11 @@ public static class MessageComposer
             if (htmlOut)
             {
                 htmlPart = HtmlPart(AssembleHtml(pHtml!));
+                // No header line holds an identifier over 998 characters (RFC 5322 2.1.1), so none that long can be one the body names.
+                var inBody = ContentIdReferences.Find(pHtml!, parent.Attachments.Select(static a => a.ContentId ?? string.Empty).Where(static id => id.Length is > 0 and <= 998));
                 foreach (IMailAttachment a in parent.Attachments)
                 {
-                    bool referenced = a.ContentId is { Length: > 0 } cid && pHtml!.Contains("cid:" + cid, StringComparison.OrdinalIgnoreCase);
+                    bool referenced = a.ContentId is { Length: > 0 } cid && inBody.Contains(cid);
                     if (referenced)
                     {
                         if (Carry(a, inline: true) is { } part)

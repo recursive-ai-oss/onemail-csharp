@@ -233,17 +233,25 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
             ThrowIfDisposed();
             // Recovery judges the whole entry before its records are handed out; the bytes read for that are kept, so the entry is decompressed once.
             Stream? data = null;
-            if (_options.Recovery && !Verify(entry, keep: true, out data))
+            if (_options.Recovery && !Refused(entry) && !Verify(entry, keep: true, out data))
             {
-                Report(OlmDefectKind.EntryDamaged, entry.Name, "records before the damage are kept");
-
-                // Where every byte the entry declares decodes without the checksum, only the checksum is wrong: all of its records are read, and
-                // their items say Partial.
-                if (ReadWhole(entry) is { } whole)
+                // An entry the archive's total cut is not damaged, and is not read a second way.
+                if (OverExpanded(out _, out _))
                 {
-                    data?.Dispose();
-                    data = whole;
-                    Report(OlmDefectKind.EntryUnreadable, entry.Name, "the data does not match its checksum; it is read as it decodes");
+                    Report(OlmDefectKind.ArchiveLimitExceeded, entry.Name, nameof(CompressionLimitException));
+                }
+                else
+                {
+                    Report(OlmDefectKind.EntryDamaged, entry.Name, "records before the damage are kept");
+
+                    // Where every byte the entry declares decodes without the checksum, only the checksum is wrong: all of its records are read, and
+                    // their items say Partial.
+                    if (ReadWhole(entry) is { } whole)
+                    {
+                        data?.Dispose();
+                        data = whole;
+                        Report(OlmDefectKind.EntryUnreadable, entry.Name, "the data does not match its checksum; it is read as it decodes");
+                    }
                 }
             }
 
@@ -348,6 +356,13 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
     {
         ThrowIfDisposed();
         failure = null;
+        if (Refused(entry))
+        {
+            failure = OlmDefectKind.ArchiveLimitExceeded;
+            Report(failure.Value, entry.Name, nameof(CompressionLimitException));
+            return null;
+        }
+
         try
         {
             // Once the shared reader's expansion meter is spent it refuses everything, so each later entry has a reader of its own.
@@ -363,10 +378,12 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
         }
     }
 
-    // OneArchive counts the expansion ratio over all a reader has read. After the shared reader refuses, entries are read one reader each,
-    // and what those produce together stays within the ratio times the file's own length, so many entries cannot multiply the allowance.
+    // OneArchive judges the expansion ratio over all a reader has read. After the shared reader refuses, entries are read one reader each,
+    // so each gets a fresh grace amount; and entries each just under the ratio add up. So what all entries together produce is counted here:
+    // a tenth of the ratio times the file's own length (100 times it by default, far above what mail compresses to), after a grace amount.
     private bool _meterSpent;
-    private long _producedAlone;
+    private long _produced;
+    private readonly Dictionary<(long, string), long> _producedBy = [];
 
     internal Stream ReadAlone(ArchiveEntry entry)
     {
@@ -375,15 +392,35 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
         return OpenForward(entry, _options.VerifyChecksums);
     }
 
-    internal void ChargeAlone(int bytes)
+    private bool OverExpanded(out long factor, out long length)
     {
-        _producedAlone += bytes;
         long ratio = _options.MaxExpansionRatio;
         long grace = 2 * ArchiveLimits.ExpansionRatioGraceBytes;
-        long length = Math.Max(1, _source.Length);
-        if (ratio > 0 && ratio <= (long.MaxValue - grace) / length && _producedAlone > grace + (ratio * length))
+        factor = Math.Max(1, ratio / 10);
+        length = Math.Max(1, _source.Length);
+        return ratio > 0 && factor <= (long.MaxValue - grace) / length && _produced > grace + (factor * length);
+    }
+
+    // Past the archive's total, an entry not read before is refused before anything of it is decoded.
+    private bool Refused(ArchiveEntry entry) => OverExpanded(out _, out _) && !_producedBy.ContainsKey(KeyOf(entry));
+
+    private static (long, string) KeyOf(ArchiveEntry entry) => ((entry as ZipEntry)?.LocalHeaderOffset ?? 0, entry.Name);
+
+    // "position" is how far into the entry a reader has come. An entry read again is counted once.
+    internal void Charge(ArchiveEntry entry, long position)
+    {
+        (long, string) key = KeyOf(entry);
+        _producedBy.TryGetValue(key, out long before);
+        if (position <= before)
         {
-            throw new CompressionLimitException("zip", nameof(ArchiveLimits.MaxExpansionRatio), ratio, _producedAlone / length);
+            return;
+        }
+
+        _producedBy[key] = position;
+        _produced += position - before;
+        if (OverExpanded(out long factor, out long length))
+        {
+            throw new CompressionLimitException("zip", nameof(ArchiveLimits.MaxExpansionRatio), factor, _produced / length);
         }
     }
 
@@ -391,9 +428,15 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
     internal Stream? OpenUnchecked(ArchiveEntry entry)
     {
         ThrowIfDisposed();
+        if (Refused(entry))
+        {
+            return null;
+        }
+
         try
         {
-            return OpenForward(entry, verify: false);
+            // Counted against the archive's total like any other read.
+            return new OlmEntryStream(OpenForward(entry, verify: false), this, entry, shared: false, report: false);
         }
         catch (Exception ex) when (OlmPaths.IsReadFailure(ex))
         {
@@ -945,12 +988,8 @@ internal sealed class OlmEntryStream(Stream inner, OlmArchive archive, ArchiveEn
                 n = _inner.Read(buffer);
             }
 
-            if (!_shared)
-            {
-                archive.ChargeAlone(n);
-            }
-
             _delivered += n;
+            archive.Charge(entry, _delivered);
             return n;
         }
         catch (Exception ex) when (report && OlmPaths.IsReadFailure(ex))

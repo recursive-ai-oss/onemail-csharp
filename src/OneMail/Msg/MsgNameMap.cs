@@ -15,6 +15,9 @@ namespace RecursiveAI.OneMail.Msg;
 /// </remarks>
 internal sealed class MsgNameMap
 {
+    // The same bound as for a PST's name map.
+    private const int MaxNameChars = 4096;
+
     public static readonly MsgNameMap Empty = new([]);
 
     private readonly MapiNamedProperty?[] _names;
@@ -86,6 +89,9 @@ internal sealed class MsgNameMap
         // Local IDs run from 0x8000 to 0xFFFE, so 0x7FFF entries are the most that can be addressed.
         int count = Math.Min(entries.Length / 8, 0x7FFF);
         var names = new MapiNamedProperty?[count];
+        var texts = new Dictionary<long, string>();
+        long textLeft = strings.Length;
+        int refused = 0;
         for (int i = 0; i < count; i++)
         {
             ReadOnlySpan<byte> en = entries.AsSpan(i * 8, 8);
@@ -143,7 +149,27 @@ internal sealed class MsgNameMap
                 continue;
             }
 
-            names[i] = new MapiNamedProperty(set, Encoding.Unicode.GetString(strings, (int)o + 4, (int)(len & ~1u)));
+            // Any number of entries may name one string, or strings that overlap: each string is decoded once, and all of them together
+            // hold no more than the stream does. A long name would also be repeated for every property that carries it.
+            if (!texts.TryGetValue(o, out string? text))
+            {
+                int bytes = (int)(len & ~1u);
+                if (bytes > 2 * MaxNameChars || bytes > textLeft)
+                {
+                    refused++;
+                    continue;
+                }
+
+                textLeft -= bytes;
+                texts[o] = text = Encoding.Unicode.GetString(strings, (int)o + 4, bytes);
+            }
+
+            names[i] = new MapiNamedProperty(set, text);
+        }
+
+        if (refused > 0)
+        {
+            c.Report(owner, MapiDefectKind.LimitReached, path + "/" + EntryStream, 0, $"{refused} named properties stay without a name: a name is longer than {MaxNameChars} characters, or the names overlap and hold more than the string stream");
         }
 
         return new MsgNameMap(names);
