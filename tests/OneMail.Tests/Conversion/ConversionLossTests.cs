@@ -121,6 +121,41 @@ public class ConversionLossTests
         Assert.Equal("ATTENDEE;SENT-BY", Assert.Single(report, l => l.Code == "SentByNotCarried").Name);
     }
 
+    private const string Dan = ";SENT-BY=\"mailto:dan@example.com\"";
+
+    [Theory]
+    [InlineData("", Dan, "", "ORGANIZER;SENT-BY")]
+    [InlineData(Dan, ";SENT-BY=\"mailto:eve@example.com\"", "", "ORGANIZER;SENT-BY")]
+    [InlineData("", "", Dan, "ATTENDEE;SENT-BY")]
+    [InlineData(Dan, Dan, "", null)]
+    [InlineData(Dan, "", "", null)]
+    public void SentByOfAnOverrideIsReportedWhereTheSeriesDoesNotHoldIt(string series, string overridden, string attendee, string? name)
+    {
+        const string To = ":mailto:alice@example.com\r\n";
+        (_, LossReport report) = ImportReporting("REQUEST", "RRULE:FREQ=DAILY;COUNT=3\r\nORGANIZER" + series + To + "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:u-1@example.com\r\n"
+            + "RECURRENCE-ID:20240306T100000Z\r\nDTSTART:20240306T120000Z\r\nORGANIZER" + overridden + To + "ATTENDEE" + attendee + ":mailto:bob@example.net\r\n");
+        Assert.Equal(name is null ? [] : [name], report.Where(l => l.Code == "SentByNotCarried").Select(l => l.Name));
+    }
+
+    [Theory]
+    [InlineData("REQUEST", "", "SentByNotCarried")]
+    [InlineData("PUBLISH", "", "SentByNotCarried")]
+    [InlineData("REPLY", "ATTENDEE;PARTSTAT=ACCEPTED:mailto:carol@example.net\r\n", "AdditionalAttendeesInReply")]
+    public void SentByOfAnAttendeeWhoIsNotAnsweringIsReported(string method, string first, string code)
+    {
+        (_, LossReport report) = ImportReporting(method, "ORGANIZER:mailto:alice@example.com\r\n" + first + "ATTENDEE" + Dan + ":mailto:bob@example.net\r\n");
+        Assert.Contains(report, l => l.Code == code && l.Name.StartsWith("ATTENDEE", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ATaskReportsThePropertiesThatCarrySentBy()
+    {
+        string text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//Test//EN\r\nBEGIN:VTODO\r\nUID:t-1@example.com\r\nDTSTAMP:20240301T000000Z\r\nSUMMARY:Task\r\n"
+            + "ORGANIZER" + Dan + ":mailto:alice@example.com\r\nATTENDEE" + Dan + ":mailto:bob@example.net\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        LossReport report = new IcsToMapiConverter().Convert(IcsDocument.Calendars(ContentDocument.Parse(Encoding.UTF8.GetBytes(text))).First()).Report;
+        Assert.Equal(["ORGANIZER", "ATTENDEE"], report.Where(l => l.Code == "NoMapiMapping").Select(l => l.Name));
+    }
+
     [Theory]
     [InlineData("3.0", "HOME", "TYPE=home", "TYPE=home,pref")]
     [InlineData("3.0", "WORK", "TYPE=work", "TYPE=work,pref")]

@@ -10,7 +10,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 - Writing and composing: a very long word in a subject, display name, file name or other field could give a header line over the 998 bytes RFC 5322 allows. Such fields are now encoded or split; an address, message identifier or URL that cannot be is refused with `ArgumentException`, or left out and reported in replies and conversions.
 - Calendar card: `ToText()` showed link URLs with characters that can reorder the rest of the line.
-- Calendar: someone acting for the organizer or for an answering attendee, named only by the standard `SENT-BY`, was lost and the calendar user became the sender. `SENT-BY` is now read and written; one that can't be kept is reported.
+- Calendar: someone acting for the organizer or for an answering attendee, named only by the standard `SENT-BY`, was lost and the calendar user became the sender. `SENT-BY` is now read and written for events; one that can't be kept is reported.
 - vCard to contact: of two home, work or postal addresses the first took the contact's fields even when the other was marked preferred. The preferred one takes them now.
 - Replying to all or forwarding a TNEF message whose recipient list is cut off now says the original is incomplete, and no longer says the body is missing when it was read whole.
 

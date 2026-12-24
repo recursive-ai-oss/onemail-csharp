@@ -1177,6 +1177,34 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
             {
                 SentByLost("ATTENDEE", "A recipient has no place for a delegate.");
             }
+
+            // An override is held as an exception, which takes no delegate of its own. Its SENT-BY loses nothing only where the series
+            // has the same one for that calendar user (carried or reported above), or where it names the sender the item already has.
+            foreach (IcsComponent o in overrides)
+            {
+                if (o.Organizer is { } other)
+                {
+                    Check("ORGANIZER", other, ev.Organizer);
+                }
+
+                foreach (IcsCalAddress attendee in o.Attendees)
+                {
+                    Check("ATTENDEE", attendee, ev.Attendees.FirstOrDefault(a => string.Equals(a.Address, attendee.Address, StringComparison.OrdinalIgnoreCase)));
+                }
+            }
+
+            void Check(string property, IcsCalAddress theirs, IcsCalAddress? series)
+            {
+                if (theirs.SentBy is not { } by || (string.Equals(series?.Address, theirs.Address, StringComparison.OrdinalIgnoreCase) && string.Equals(series?.SentBy, by, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return;
+                }
+
+                if (property != principal || !string.Equals(theirs.Address, user?.Address, StringComparison.OrdinalIgnoreCase) || !string.Equals(Mailto(by), from?.Address, StringComparison.OrdinalIgnoreCase))
+                {
+                    SentByLost(property, "An exception of a series has no place for a delegate of its own.");
+                }
+            }
         }
 
         private void SentByLost(string property, string why) => report.Add("ics", property + ";SENT-BY", LossKind.Dropped, "SentByNotCarried", why);
