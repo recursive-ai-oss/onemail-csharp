@@ -4,7 +4,7 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
-## [1.0.5] - Unreleased
+## [1.0.5] - 2026-12-25
 
 ### Security
 
@@ -450,7 +450,10 @@ First preview: the MIME core, mailbox stores and the one-line reading path. What
 - The ambiguity table (`docs/ambiguities.md`), the differential and round-trip tools, fuzz targets and the MIME benchmark rows.
 - Package skeleton: the `RecursiveAI.OneMail`, `.Calendar`, `.Client`, `.Cryptography` and `.Render` packages and the `onemail` tool as buildable placeholders, with tests, a benchmark shell, a fuzz shell and NativeAOT and browser WebAssembly smoke apps.
 
-[Unreleased]: https://github.com/recursive-ai-oss/onemail-csharp/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/recursive-ai-oss/onemail-csharp/compare/v1.0.5...HEAD
+[1.0.5]: https://github.com/recursive-ai-oss/onemail-csharp/compare/v1.0.4...v1.0.5
+[1.0.4]: https://github.com/recursive-ai-oss/onemail-csharp/compare/v1.0.3...v1.0.4
+[1.0.3]: https://github.com/recursive-ai-oss/onemail-csharp/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/recursive-ai-oss/onemail-csharp/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/recursive-ai-oss/onemail-csharp/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/recursive-ai-oss/onemail-csharp/compare/v0.3.0-preview.2...v1.0.0

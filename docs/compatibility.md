@@ -160,7 +160,7 @@ How Outlook shows either has not been checked.
 ## Outlook on files written by 1.0.4 and by the source after it, 2026-12-24
 
 Outlook 16.0.20625.20254 (Microsoft 365, Windows 11), through its object model (`tools/outlook`), and `scanpst.exe` of the same build, check only. Two
-sets of the same shape: one written by 1.0.4, one by the source at commit 8b9aa5a (1.0.5 in development). In every PST the folders and item counts are
+sets of the same shape: one written by 1.0.4, one by the source at commit 8b9aa5a (between 1.0.4 and 1.0.5). In every PST the folders and item counts are
 compared in full, and up to 25 items per folder (subject, class, bodies, recipients, attachments): 2,074 and 2,068 items.
 
 | Files | 1.0.4 | 8b9aa5a |
@@ -191,7 +191,7 @@ Smaller: the plain body of one template with an HTML body read as empty at first
 Of the seven test files in `testdata/msg/generated`, which a test-side builder writes, Outlook refuses four; rewritten by the library all seven open.
 Not checked here: the appearance on screen, and calendar and contact fields beyond those named above.
 
-### After the attachment fixes (1.0.5 in development)
+### After the attachment fixes in 1.0.5
 
 The same Outlook opened a smaller set written by the fixed writer on 2026-12-24: 4 mails from the Mime4j test messages and 1 made-up mail, each with
 attached mails, converted to MSG; 3 MSG and 1 OFT built by hand with no `PidTagMessageFlags`; the 7 rewritten test files; 4 files that had agreed
