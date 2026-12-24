@@ -47,6 +47,73 @@ public class OlmZipFormatTests
         TestContext.Current.TestOutputHelper?.WriteLine($"recovery {change}: {string.Join(" | ", recovered.Defects)}");
     }
 
+    // Past 65,535 entries an archive without zip64 records can only state the count modulo 65,536 (here 4).
+    [Fact]
+    public void AnArchiveWhoseEntryCountWrappedIsReadInFull()
+    {
+        const int count = 65_540;
+        byte[] data = Encoding.UTF8.GetBytes(OlmTestArchive.Emails(OlmTestArchive.El("OPFMessageCopySubject", "m") + OlmTestArchive.El("OPFMessageGetHasHTML", "0E0")));
+        uint crc = uint.MaxValue;
+        foreach (byte b in data)
+        {
+            crc ^= b;
+            for (int k = 0; k < 8; k++)
+            {
+                crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1)));
+            }
+        }
+
+        using var zip = new MemoryStream();
+        using var directory = new MemoryStream();
+        using var local = new BinaryWriter(zip);
+        using var central = new BinaryWriter(directory);
+
+        // Version, flags, method (stored), time, date, CRC, both sizes, name and extra lengths: APPNOTE 4.3.7 and 4.3.12.
+        void Common(BinaryWriter w, int nameLength)
+        {
+            w.Write((ushort)20);
+            w.Write(0UL);
+            w.Write(~crc);
+            w.Write(data.Length);
+            w.Write(data.Length);
+            w.Write((ushort)nameLength);
+            w.Write((ushort)0);
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            byte[] name = Encoding.ASCII.GetBytes(OlmTestArchive.Root + $"Inbox/message_{i:D5}.xml");
+            uint at = (uint)zip.Position;
+            local.Write(0x04034B50u);
+            Common(local, name.Length);
+            local.Write(name);
+            local.Write(data);
+
+            // Comment length, disk, both attribute fields, then where the local header is.
+            central.Write(0x02014B50u);
+            central.Write((ushort)20);
+            Common(central, name.Length);
+            central.Write(0UL);
+            central.Write((ushort)0);
+            central.Write(at);
+            central.Write(name);
+        }
+
+        uint directoryAt = (uint)zip.Position;
+        local.Write(directory.ToArray());
+        local.Write(0x06054B50u);
+        local.Write(0u);
+        local.Write(unchecked((ushort)count));
+        local.Write(unchecked((ushort)count));
+        local.Write((uint)directory.Length);
+        local.Write(directoryAt);
+        local.Write((ushort)0);
+
+        using OlmArchive olm = Open(zip.ToArray());
+        Assert.Equal(count, olm.Enumerate().Count());
+        Assert.Empty(olm.Defects);
+    }
+
     [Fact]
     public void AnEntryThatAsksForALargeWindowIsRefused()
     {
