@@ -40,7 +40,7 @@ foreach ($f in $files) {
         $res.opened = $true
         $root = $store.GetRootFolder()
         $res.rootName = $root.Name
-        $res.stage = "enumerate"; $res.folders = @(Get-OutlookFolders $root "" $Sample)
+        $res.stage = "enumerate"; $res.folders = @(Get-OutlookFolders $root "" $Sample "$Dir\work\att")
         $res.stage = "remove"
         $ns.RemoveStore($root)
     } catch {
@@ -53,7 +53,7 @@ foreach ($f in $files) {
     Start-Sleep -Milliseconds 700
     $res.dialogs = @(if (Test-Path $dialogLog) { Get-Content $dialogLog | Select-Object -Skip $mark })
     $json = Join-Path $Out (($rel -replace '[\\/]', '__') + ".outlook.json")
-    try { $text = $res | ConvertTo-Json -Depth 8 -Compress } catch { $res.folders = @(); $res.jsonError = $_.Exception.Message; $text = $res | ConvertTo-Json -Depth 4 -Compress }
+    try { $text = $res | ConvertTo-Json -Depth 20 -Compress } catch { $res.folders = @(); $res.jsonError = $_.Exception.Message; $text = $res | ConvertTo-Json -Depth 4 -Compress }
     $text | Set-Content $json -Encoding UTF8
     Remove-Item $work -Force -ErrorAction SilentlyContinue
     "{0}: opened={1} crashed={5} dialogs={2} {3}s stage={6} {4}" -f $rel, $res.opened, $res.dialogs.Count, $res.seconds, $res.error, [bool]$res.crashed, $res.stage

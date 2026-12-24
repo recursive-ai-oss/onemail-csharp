@@ -10,11 +10,16 @@ namespace RecursiveAI.OneMail.PstOracle;
 
 // Writes what our reader sees in a PST in the shape tools/outlook/Check-Stores.ps1 reads from Outlook's object model: folders with their paths,
 // declared and enumerated item counts, and a row per item (subject, class, recipient and attachment counts, unread). Test-side only.
-//   PstOracle outlookview <file> [maxItemsPerFolder = 100000]
-internal static class OutlookView
+//   PstOracle outlookview <file> [maxItemsPerFolder = 100000]; a .msg or .oft file gives its one item
+internal static partial class OutlookView
 {
     public static int Run(string path, int cap)
     {
+        if (path.EndsWith(".msg", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".oft", StringComparison.OrdinalIgnoreCase))
+        {
+            return RunMsg(path);
+        }
+
         if (!PstStore.TryOpen(path, out PstStore? store, out var why) || store is null)
         {
             Console.WriteLine(JsonSerializer.Serialize(new { file = Path.GetFileName(path), opened = false, error = string.Join("; ", why ?? []) }));
@@ -409,16 +414,7 @@ internal static class OutlookView
                 continue;
             }
 
-            w.WriteStartObject();
-            w.WriteString("subject", StripPrefix(m.Subject ?? ""));
-            w.WriteString("class", m.MessageClass ?? "");
-            w.WriteNumber("recipients", m.Recipients.Count);
-            w.WriteNumber("attachments", m.Attachments.Count);
-            w.WriteString("sender", m.GetString(0x0C1A) ?? "");
-            w.WriteString("sentUtc", m.Properties.Get(0x0039, Mapi.MapiType.Time)?.AsTime()?.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) ?? "");
-            w.WriteNumber("size", m.GetInt32(0x0E08) ?? 0);
-            w.WriteBoolean("unread", ((m.GetInt32(Mapi.MapiPid.MessageFlags) ?? 0) & 1) == 0);
-            w.WriteEndObject();
+            Item(w, m, 0);
         }
 
         w.WriteEndArray();
@@ -429,6 +425,102 @@ internal static class OutlookView
             Walk(w, c, path + "/" + (c.Name ?? ""), cap);
         }
     }
+
+    // The same view of one MSG or OFT file, for Check-Msgs.ps1.
+    public static int RunMsg(string path)
+    {
+        if (!Msg.MsgFile.TryOpen(path, out Msg.MsgFile? file, out var why) || file is null)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { file = Path.GetFileName(path), opened = false, error = string.Join("; ", why) }));
+            return 4;
+        }
+
+        using (file)
+        {
+            using var ms = new MemoryStream();
+            using (var w = new Utf8JsonWriter(ms))
+            {
+                w.WriteStartObject();
+                w.WriteString("file", Path.GetFileName(path));
+                w.WriteBoolean("opened", true);
+                w.WritePropertyName("item");
+                Item(w, file.Message, 0);
+                w.WriteEndObject();
+            }
+
+            Console.WriteLine(Encoding.UTF8.GetString(ms.ToArray()));
+        }
+
+        return 0;
+    }
+
+    // One item as Describe-Item in tools/outlook/Oracle.psm1 records it from Outlook.
+    private static void Item(Utf8JsonWriter w, Mapi.MapiMessage m, int depth)
+    {
+        w.WriteStartObject();
+        w.WriteString("subject", StripPrefix(m.Subject ?? ""));
+        w.WriteString("class", m.MessageClass ?? "");
+        w.WriteNumber("recipients", m.Recipients.Count);
+        w.WriteNumber("attachments", m.Attachments.Count);
+        w.WriteString("sender", m.GetString(0x0C1A) ?? "");
+        w.WriteString("sentUtc", m.Properties.Get(0x0039, Mapi.MapiType.Time)?.AsTime()?.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) ?? "");
+        w.WriteNumber("size", m.GetInt32(0x0E08) ?? 0);
+        w.WriteBoolean("unread", ((m.GetInt32(Mapi.MapiPid.MessageFlags) ?? 0) & 1) == 0);
+        if (m.Body is { } body)
+        {
+            w.WriteString("body", Digest(Spaces().Replace(body, " ").Trim()));
+        }
+
+        if (m.Properties.Get(0x1013, Mapi.MapiType.Binary) is { } html)
+        {
+            int codePage = m.GetInt32(0x3FDE) ?? 65001;
+            string markup = (codePage == 65001 ? Encoding.UTF8 : Encoding.Latin1).GetString(html.GetBytes(0).Span);
+            w.WriteString("html", Digest(Spaces().Replace(System.Net.WebUtility.HtmlDecode(Tags().Replace(markup, " ")), "")));
+        }
+
+        w.WriteStartArray("rcpt");
+        foreach (Mapi.MapiRecipient r in m.Recipients)
+        {
+            w.WriteStringValue($"{r.RecipientTypeValue ?? 1}|{r.DisplayName}|{r.EmailAddress}");
+        }
+
+        w.WriteEndArray();
+        w.WriteStartArray("att");
+        foreach (Mapi.MapiAttachment a in m.Attachments)
+        {
+            w.WriteStartObject();
+            if (a.AttachMethodValue == 5 && depth < 4 && a.EmbeddedMessage is { } inner)
+            {
+                w.WritePropertyName("embedded");
+                Item(w, inner, depth + 1);
+            }
+            else
+            {
+                w.WriteString("name", a.FileName ?? "");
+                if (a.OpenData() is { } data)
+                {
+                    using (data)
+                    {
+                        w.WriteString("sha", Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data))[..16].ToLowerInvariant());
+                    }
+                }
+            }
+
+            w.WriteEndObject();
+        }
+
+        w.WriteEndArray();
+        w.WriteEndObject();
+    }
+
+    private static string Digest(string s) =>
+        s.Length + ":" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(s)))[..16].ToLowerInvariant();
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\s+")]
+    private static partial System.Text.RegularExpressions.Regex Spaces();
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"(?is)<head\b.*?</head>|<style\b.*?</style>|<script\b.*?</script>|<!--.*?-->|<[^>]*>")]
+    private static partial System.Text.RegularExpressions.Regex Tags();
 
     // PidTagSubject may start with 0x01 and a prefix-length character (MS-OXPROPS PidTagSubjectPrefix); Outlook's Subject returns the joined text.
     private static string StripPrefix(string s) => s.Length >= 2 && s[0] == '\u0001' ? s[2..] : s;

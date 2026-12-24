@@ -135,6 +135,30 @@ URL, conference, attachment and its name, organizer and attendee names and addre
 0 scripts run, 0 requests (the raw vectors as control: 42 scripts, 58 requests). The Outlook meeting items in the corpora are few (two appointments in
 MSG); the Outlook-item path is checked on generated items only, and Outlook-produced meeting items have not been compared.
 
+## Outlook's repair tool on files written by 1.0.4, 2026-12-24
+
+`scanpst.exe` 16.0.20625.20254 (Microsoft 365, Windows 11), check only, never repair. **Outlook itself has not yet opened files written by 1.0.4**: the
+comparison of what Outlook shows with what OneMail reads, and MSG and OFT files, are still to be run; the Outlook results below this section are
+from an earlier build. All files are generated or made from the open-source test files.
+
+| Files | Checked | `scanpst.exe` |
+|---|---|---|
+| PST builder: `onemail convert` of messages, MSG files, two PSTs and three calendar and contact test sets (two of the three give an empty store); 3,000 generated items | 8 | 8 minor only |
+| In-place edits of three base stores, row by row / tables whole | 21 + 21 | 42 minor only |
+| Compaction through the builder | 3 | 3 minor only |
+| Messages read from `PstWritableStore.View` and written back after commits (`ReplaceMessage`, `AddMessage`), moved then replaced, and the store they came from; both table modes | 5 | 5 minor only |
+| Items copied from a damaged store with `SourceIncomplete` reported, through the writable store and the builder | 3 | 3 minor only |
+| Adding by conversion to a copy of a PST that Outlook wrote | 2 | 2 minor only |
+| Edits of folders whose names are 8-bit strings, both table modes | 2 | 2 with errors (below) |
+| Controls: the base stores and test PSTs before any change | 5 | 5 minor only |
+
+"Minor only" is what the tool also says about the controls.
+
+**8-bit folder names.** In a Unicode PST whose folder names are stored as 8-bit strings (made here by altering a store of ours; OneMail does not write
+such names itself), the tool reports each such folder as `Missing PR_DISPLAY_NAME`, before any edit and after one: 1.0.4 leaves the name as it is.
+Version 1.0.3 relabelled the name as UTF-16 without converting it when it edited the folder; the tool accepts that, but the name is unreadable.
+How Outlook shows either has not been checked.
+
 ## Outlook and its repair tool, 2026-11-04
 
 Outlook 16.0.20527 (Microsoft 365, Windows 11) and its repair tool `scanpst.exe` 16.0.20527.20088, driven by `tools/outlook` through the object model and a signed-in desktop session; the stores are the ones the checks above wrote. Method and the list of rules this found: [`pst-writing.md`](pst-writing.md), *What Outlook requires beyond MS-PST*.

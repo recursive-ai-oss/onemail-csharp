@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Generates the files the Outlook checks open: builder output of several item kinds, the in-place durability scenarios' edited files (both table
-# modes) with the files they started from, compactions, a 100,000-row folder before and after row-by-row edits, and written MSG/OFT files.
+# Generates the files the Outlook checks open: builder output of several item kinds, items written back through the writable store, the in-place durability scenarios' edited files (both table
+# modes) with the files they started from, compactions, written MSG/OFT files and, with ONEMAIL_LARGE=1, a 100,000-row folder before and after row-by-row edits.
 #
 #   bash tools/outlook/make-write-set.sh <out-dir>
 #
@@ -26,7 +26,12 @@ mkdir -p "$out/builder" "$out/edited-incremental" "$out/edited-rewrite" "$out/co
 cp "$corpus"/pst/tika/*.pst "$out/controls/"
 
 # 1. Builder output.
-cli convert --to pst "$corpus/enron-sample/maildir" "$out/builder/mail-maildir.pst" > "$out/builder/mail-maildir.log" 2>&1
+# A sample of real mail (never needed on a machine that is not ours) and the 100,000-row folder are made only when asked for.
+if [ -n "${ONEMAIL_WITH_MAILDIR:-}" ]; then
+  cli convert --to pst "$corpus/enron-sample/maildir" "$out/builder/mail-maildir.pst" > "$out/builder/mail-maildir.log" 2>&1
+fi
+dur outlookeml "$out/eml"
+cli convert --to pst "$out/eml" "$out/builder/from-eml.pst" > "$out/builder/from-eml.log" 2>&1
 for f in "$corpus"/pst/tika/*.pst; do cli convert --to pst "$f" "$out/builder/from-$(basename "$f")" > "$out/builder/from-$(basename "$f").log" 2>&1; done
 cli convert --to pst "$here/testdata/msg/generated" "$out/builder/from-msg.pst" > "$out/builder/from-msg.log" 2>&1
 for d in libical thunderbird ezvcard; do
@@ -46,15 +51,22 @@ for f in "$out"/edited-incremental/edited-ours-delete.pst "$out"/edited-incremen
 done
 
 # 4. 100,000 rows built, then edited row by row (incremental) and by rewrite.
-dur tables-make "$out/large/base-100k.pst" 100000 > "$out/large/make.log" 2>&1
-for mode in incremental rewrite; do
-  for op in add delete move; do
-    dur tables "$out/large/base-100k.pst" "$out/large/$op-$mode.pst" $mode $op 200 > "$out/large/$op-$mode.log" 2>&1
+if [ -n "${ONEMAIL_LARGE:-}" ]; then
+  dur tables-make "$out/large/base-100k.pst" 100000 > "$out/large/make.log" 2>&1
+  for mode in incremental rewrite; do
+    for op in add delete move; do
+      dur tables "$out/large/base-100k.pst" "$out/large/$op-$mode.pst" $mode $op 200 > "$out/large/$op-$mode.log" 2>&1
+    done
   done
-done
+fi
 
 # 5. MSG and OFT: converted from MIME and Outlook items, plus the committed generated MSGs.
 cp "$here"/testdata/msg/generated/*.msg "$out/msg/"
 cli convert --to msg "$corpus/pst/tika/testPST.pst" "$out/msg/from-tika-pst" > "$out/msg/from-tika-pst.log" 2>&1
+cli convert --to msg "$out/eml" "$out/msg/from-eml" > "$out/msg/from-eml.log" 2>&1
+cli convert --to msg "$out/builder/items-libical.pst" "$out/msg/from-calendar" > "$out/msg/from-calendar.log" 2>&1
+
+# 6. Stores edited through the writable store's view, a folder with an 8-bit name, copies from damaged stores, and MSG/OFT of those items.
+dur outlookset "$out/changed" > "$out/changed.log" 2>&1 || { tail -20 "$out/changed.log"; exit 1; }
 
 ls -R "$out" | grep -c '\.pst$' | sed 's/^/pst files: /'

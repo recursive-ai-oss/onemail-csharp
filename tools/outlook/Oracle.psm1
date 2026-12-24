@@ -5,6 +5,94 @@ $script:OutlookExe = "C:\Program Files\Microsoft Office\root\Office16\OUTLOOK.EX
 $script:ScanPstExe = "C:\Program Files\Microsoft Office\root\Office16\SCANPST.EXE"
 $script:ResiliencyKey = "HKCU:\Software\Microsoft\Office\16.0\Outlook\Resiliency"
 
+Add-Type -Namespace OneMailOracle -Name Input -MemberDefinition @'
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] public struct Last { public uint Size; public uint Tick; }
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref Last last);
+'@
+# Seconds since the last keyboard or mouse input of this desktop session.
+function Get-IdleSeconds {
+    $l = New-Object OneMailOracle.Input+Last; $l.Size = 8
+    if (-not [OneMailOracle.Input]::GetLastInputInfo([ref]$l)) { return 0 }
+    ([uint32]([Environment]::TickCount -band 0x7FFFFFFF) - ($l.Tick -band 0x7FFFFFFF)) / 1000.0
+}
+
+# Ends Outlook only when it is one these scripts started (on the oracle profile, importing it, or started for automation), and only while
+# nobody is using the machine; otherwise the run stops and leaves it alone.
+function Stop-OurOutlook {
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name='OUTLOOK.EXE'")) {
+        if ($p.CommandLine -notmatch 'OneMailOracle|profile\.prf|-Embedding') { throw "an Outlook that this run did not start is open; stopping without touching it" }
+        if ((Get-IdleSeconds) -lt 60) { throw "somebody is using the machine; stopping" }
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# The Outlook settings of this user: registry keys and value names, the default profile, the profiles and the files in Outlook's folders.
+function Get-OutlookState {
+    $root = "HKCU:\Software\Microsoft\Office\16.0\Outlook"
+    $keys = @(); $values = @(); $saved = @()
+    if (Test-Path $root) {
+        foreach ($k in @(Get-Item $root) + @(Get-ChildItem $root -Recurse -ErrorAction SilentlyContinue)) {
+            $keys += $k.Name
+            foreach ($n in $k.GetValueNames()) {
+                $values += "$($k.Name)|$n"
+                $saved += [ordered]@{ id = "$($k.Name)|$n"; kind = "$($k.GetValueKind($n))"; data = $k.GetValue($n, $null, 'DoNotExpandEnvironmentNames') }
+            }
+        }
+    }
+    [ordered]@{
+        defaultProfile = (Get-ItemProperty $root -ErrorAction SilentlyContinue).DefaultProfile
+        profiles = @(Get-ChildItem "$root\Profiles" -ErrorAction SilentlyContinue | ForEach-Object { $_.PSChildName })
+        keys = $keys; values = $values; saved = $saved
+        files = @("$env:APPDATA\Microsoft\Outlook", "$env:LOCALAPPDATA\Microsoft\Outlook", "$env:USERPROFILE\Documents\Outlook Files" | ForEach-Object { Get-ChildItem $_ -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName } })
+    }
+}
+
+function Get-Digest([string]$Text) {
+    $hash = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))
+    "{0}:{1}" -f $Text.Length, ((($hash | ForEach-Object { $_.ToString("x2") }) -join '').Substring(0, 16))
+}
+
+# What Outlook shows of one item, in the shape PstOracle outlookview writes. Attachments are saved under $Scratch to be hashed; an
+# attached message is opened again and described the same way.
+function Describe-Item($it, [string]$Scratch, [int]$Depth = 0) {
+    $d = [ordered]@{ subject = [string]$it.Subject; class = [string]$it.MessageClass; recipients = 0; attachments = $it.Attachments.Count }
+    try { $d.recipients = $it.Recipients.Count } catch { }
+    try { $d.unread = [bool]$it.UnRead } catch { }
+    try { $d.sender = [string]$it.SenderName } catch { $d.sender = "" }
+    try { $d.size = [int]$it.Size } catch { }
+    $d.sentUtc = ""
+    try { if ($it.SentOn -and $it.SentOn.Year -lt 4000) { $d.sentUtc = $it.SentOn.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss") } } catch { }
+    try { $d.body = Get-Digest (([regex]::Replace([string]$it.Body, '\s+', ' ')).Trim()) } catch { $d.bodyError = $_.Exception.Message }
+    try {
+        $text = [regex]::Replace([string]$it.HTMLBody, '(?is)<head\b.*?</head>|<style\b.*?</style>|<script\b.*?</script>|<!--.*?-->|<[^>]*>', ' ')
+        $d.html = Get-Digest ([regex]::Replace([Net.WebUtility]::HtmlDecode($text), '\s+', ''))
+    } catch { }
+    $d.rcpt = @()
+    try { $d.rcpt = @(for ($k = 1; $k -le $it.Recipients.Count; $k++) { $r = $it.Recipients.Item($k); "$($r.Type)|$($r.Name)|$($r.Address)" }) } catch { $d.rcptError = $_.Exception.Message }
+    $d.att = @(for ($k = 1; $k -le $it.Attachments.Count; $k++) {
+        $a = $it.Attachments.Item($k)
+        $e = [ordered]@{}
+        try {
+            New-Item -ItemType Directory -Force $Scratch | Out-Null
+            $file = Join-Path $Scratch ("a-" + [guid]::NewGuid().ToString('N'))
+            if ($a.Type -eq 5 -and $Depth -lt 4) {
+                $a.SaveAsFile("$file.msg")
+                $inner = $it.Application.Session.OpenSharedItem("$file.msg")
+                $e.embedded = Describe-Item $inner $Scratch ($Depth + 1)
+                $inner.Close(1)
+                [void][Runtime.InteropServices.Marshal]::ReleaseComObject($inner)
+            } else {
+                $e.name = [string]$a.FileName
+                $a.SaveAsFile($file)
+                $e.sha = (Get-FileHash $file -Algorithm SHA256).Hash.Substring(0, 16).ToLowerInvariant()
+            }
+            Remove-Item "$file*" -Force -ErrorAction SilentlyContinue
+        } catch { $e.error = $_.Exception.Message }
+        $e
+    })
+    $d
+}
+
 function Save-Shot([string]$Path) {
     $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
     $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
@@ -31,11 +119,10 @@ function Invoke-DialogButton([string]$Window, [string]$Button) {
 # Outlook that was ended abruptly asks about safe mode next time; clearing its resiliency record avoids the prompt.
 function Clear-OutlookResiliency { Remove-Item $script:ResiliencyKey -Recurse -ErrorAction SilentlyContinue }
 
-# Only processes this run started are ended: callers pass the ids they got from Start-Process or from before/after process lists.
 function Stop-OutlookGracefully($App) {
     try { if ($App) { $App.Quit() } } catch { }
     for ($i = 0; $i -lt 40 -and (Get-Process OUTLOOK -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
-    Get-Process OUTLOOK -ErrorAction SilentlyContinue | Stop-Process -Force
+    Stop-OurOutlook
     Clear-OutlookResiliency
 }
 
@@ -46,18 +133,19 @@ function Initialize-OutlookProfile([string]$Profile, [string]$Dir) {
     Remove-Item "HKCU:\Software\Microsoft\Office\16.0\Outlook\Profiles\$Profile" -Recurse -ErrorAction SilentlyContinue
     Remove-Item "$Dir\stores\profile-store.pst" -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force "$Dir\stores" | Out-Null
+    New-Item -ItemType Directory -Force "$Dir\bin" | Out-Null
     $prf = "$Dir\bin\profile.prf"
     (Get-Content "$PSScriptRoot\profile.prf.template" -Raw).Replace("%PROFILE%", $Profile).Replace("%PST%", "$Dir\stores\profile-store.pst") | Set-Content $prf -Encoding ASCII
     $p = Start-Process $script:OutlookExe -ArgumentList "/importprf", $prf -PassThru
     for ($i = 0; $i -lt 60 -and -not (Test-Path "HKCU:\Software\Microsoft\Office\16.0\Outlook\Profiles\$Profile"); $i++) { Start-Sleep 1 }
     Start-Sleep 20
-    Get-Process OUTLOOK -ErrorAction SilentlyContinue | Stop-Process -Force
+    Stop-OurOutlook
     Clear-OutlookResiliency
 }
 
-# Starts Outlook on the dedicated profile (ending any Outlook already running: this machine's owner does not use it) and returns its Application object.
+# Starts Outlook on the dedicated profile (ending only an Outlook these scripts started) and returns its Application object.
 function Start-OutlookSession([string]$Profile, [string]$Dir) {
-    Get-Process OUTLOOK -ErrorAction SilentlyContinue | Stop-Process -Force
+    Stop-OurOutlook
     Clear-OutlookResiliency
     Initialize-OutlookProfile $Profile $Dir
     Start-Sleep 2
@@ -118,7 +206,7 @@ function Stop-DialogWatcher($Job) { if ($Job) { Stop-Job $Job -ErrorAction Silen
 
 # One record per folder, depth first: path below the root, container class, Items.Count, and up to $Sample items. When the folder has more
 # items than the sample, the sample is spread evenly over the folder.
-function Get-OutlookFolders($Folder, [string]$Path, [int]$Sample) {
+function Get-OutlookFolders($Folder, [string]$Path, [int]$Sample, [string]$Scratch) {
     $name = $Folder.Name
     $here = if ($Path) { "$Path/$name" } else { $name }
     $rows = @()
@@ -131,16 +219,12 @@ function Get-OutlookFolders($Folder, [string]$Path, [int]$Sample) {
         for ($i = 1; $i -le $count -and $rows.Count -lt $Sample; $i += $step) {
             try {
                 $it = $items.Item($i)
-                $rows += [ordered]@{
-                    subject = [string]$it.Subject; class = [string]$it.MessageClass; recipients = $it.Recipients.Count; attachments = $it.Attachments.Count
-                    unread = [bool]$it.UnRead; sender = [string]$it.SenderName; size = [int]$it.Size
-                    sentUtc = if ($it.SentOn -and $it.SentOn.Year -lt 4000) { $it.SentOn.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss") } else { "" }
-                }
+                $rows += Describe-Item $it $Scratch
             } catch { $rows += [ordered]@{ error = $_.Exception.Message; index = $i } }
         }
     }
     [ordered]@{ path = $here; class = "$($Folder.DefaultMessageClass)"; count = $count; countError = $countError; sampled = $rows.Count; items = $rows }
-    foreach ($sub in $Folder.Folders) { Get-OutlookFolders $sub $here $Sample }
+    foreach ($sub in $Folder.Folders) { Get-OutlookFolders $sub $here $Sample $Scratch }
 }
 
 Export-ModuleMember -Function * -Variable OutlookExe, ScanPstExe

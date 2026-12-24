@@ -20,6 +20,7 @@
     <Compile Include="../OneMail.Tests/Pst/StoreChecks.cs" />
     <Compile Include="../OneMail.Tests/Pst/PstStoreCompare.cs" />
     <Compile Include="../OneMail.Tests/Pst/NdbChecker.cs" />
+    <Compile Include="../OneMail.Tests/Pst/PstDamage.cs" />
   </ItemGroup>
 
   <ItemGroup>
