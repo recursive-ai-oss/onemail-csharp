@@ -45,7 +45,10 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
 
     /// <summary>Converts every item of a calendar: one per UID of VEVENT, one per VTODO.</summary>
     /// <param name="source">A VCALENDAR component.</param>
-    /// <returns>One result per item, in document order.</returns>
+    /// <returns>
+    /// One result per item, in document order. A calendar with no VEVENT or VTODO (only a journal or free/busy, say) gives an empty list, which
+    /// holds no report; <see cref="Convert"/> reports <c>NoEventOrTask</c> and each component left out.
+    /// </returns>
     public static IReadOnlyList<ConversionResult<MapiMessage>> ConvertAll(IcsComponent source)
     {
         ArgumentNullException.ThrowIfNull(source);
