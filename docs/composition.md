@@ -125,11 +125,15 @@ Top posting: the author's `Text`/`Html` (if given), then the quote.
   carried as an empty file. A MIME original forwarded as an attachment goes as its own bytes, and such a part is reported the same way.
   "Damaged" means the value cannot be read whole (a PST value that has lost some of its data blocks included); bytes that are all
   there but wrong (a failed checksum) are carried, and the original's `Defects` shows them.
+- A carried attachment whose `Content-ID` cannot be written as a message identifier of at most 512 characters goes without it, and one whose
+  media type is not a type and subtype of at most 255 ASCII characters goes as `application/octet-stream`. Each is reported with
+  `AttachmentHeaderNotCarried` and the file name.
 - What else of an original did not read whole is named by what it is. A body, or on a forward a value of a message inside the original, is
   `BodyNotAvailable` (`incomplete`). An attachment left out is `AttachmentSkipped`. Anything else is `OriginalIncomplete`: on a forward a recipient, a property,
   an attachment that is not listed at all, or a cut with nothing visibly missing; on a reply to all, recipients. A TNEF stream cut before any attachment is read
-  may have lost the body, so it says `BodyNotAvailable`, unless the message's property list was read whole and holds the body. A TNEF
-  recipient table without every row it promises, or a stream cut before the table and the attachments, has lost recipients (a cut inside the first 9 bytes of the table attribute is not noticed). A MIME original cut by the reader's size limit lacks a body when the cut is in the body.
+  may have lost the body, so it says `BodyNotAvailable`, unless the message's property list was read whole and holds the body, or the body is a
+  whole `attBody` attribute and no property list was reached. A TNEF
+  recipient table without every row it promises, or a stream cut before the table and the attachments, has lost recipients, also when the cut falls inside an attribute's 9-byte header. A MIME original cut by the reader's size limit lacks a body when the cut is in the body.
 - A body the source cannot give whole is quoted as far as it goes, with `BodyNotAvailable` (`incomplete`). A MIME original cut by
   the reader's size limit is not attached to an attachment forward (`AttachmentSkipped`, `original`), and the part the limit cut
   is not carried.

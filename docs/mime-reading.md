@@ -152,7 +152,7 @@ free text as RFC 2047 encoded words (also where UTF-8 headers were asked for), a
 white space, which a reader has to take out again (RFC 2557 §4.4.1; base64); `MimeHeader.Value` keeps it. Anything else, such as an address, a message identifier or
 a `List-*` URL of about 1,000 bytes, has no other form: `MimeWriter`, `MimeHeader` and so `OutgoingMessage` throw
 `ArgumentException`. Replies and forwards leave such an identifier of the original out and report it
-(`InvalidMessageIdDropped`; a carried attachment's `Content-ID` of that length is left out without a report); conversions leave it out and report it (see [`conversion.md`](conversion.md#header-lines)). Header
+(`InvalidMessageIdDropped`; a carried attachment's `Content-ID` of that length is left out and reported, `AttachmentHeaderNotCarried`); conversions leave it out and report it (see [`conversion.md`](conversion.md#header-lines)). Header
 fields copied as bytes from a message that was read are not changed.
 
 ### Delimiter lines in an edited tree
