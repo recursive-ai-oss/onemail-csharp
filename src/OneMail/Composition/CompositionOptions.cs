@@ -170,6 +170,13 @@ public enum CompositionDefectKind
     /// attachment that is not listed at all, or a cut with nothing visibly missing.
     /// </summary>
     OriginalIncomplete,
+
+    /// <summary>
+    /// An attachment was carried without something its headers cannot hold: its <c>Content-ID</c> (one that cannot be written as a message
+    /// identifier of at most 512 characters), or its media type (one that is not a type and subtype of at most 255 ASCII characters; it
+    /// goes as <c>application/octet-stream</c>). The detail names the attachment.
+    /// </summary>
+    AttachmentHeaderNotCarried,
 }
 
 /// <summary>One thing the composer repaired or skipped.</summary>
