@@ -691,7 +691,8 @@ public static class MessageComposer
                 return (IsCutStream(e.Reason) && (bodySaid || skipped)) || (bodySaid && NamesBody(e.Reason));
             }
 
-            if (!entries.TrueForAll(Named))
+            // A recipient table cut off in its header leaves no entry of its own.
+            if (!entries.TrueForAll(Named) || (!bodySaid && mapi.Message is Tnef.TnefMessage { RecipientsCut: true }))
             {
                 Incomplete();
             }
@@ -771,7 +772,7 @@ public static class MessageComposer
 
             // A TNEF stream has the message's properties before its attachments: cut with none read, it may have lost the body,
             // unless the property list was read whole and holds one.
-            if (m is Tnef.TnefMessage tnefMessage && !(any && tnefMessage.MessagePropertiesWhole) && m.Attachments.Count == 0 && m.Defects.Any(static d => IsCutStream(d.Detail)))
+            if (m is Tnef.TnefMessage tnefMessage && !(any && (tnefMessage.MessagePropertiesWhole || tnefMessage.LegacyBodyWhole)) && m.Attachments.Count == 0 && m.Defects.Any(static d => IsCutStream(d.Detail)))
             {
                 return true;
             }
