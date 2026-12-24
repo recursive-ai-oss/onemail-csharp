@@ -87,7 +87,7 @@ public sealed class PstReplyAllTests
         using PstStore store = PstMessagingTests.Open(file);
         var item = new MapiMailItem(store.EnumerateMessages(PstMessageSet.Normal, Ct).Single(), default);
         ComposedMessage reply = item.CreateReplyAll();
-        TestContext.Current.TestOutputHelper!.WriteLine(item.ToRecipients.Count + " | " + string.Join("; ", item.Defects.Select(d => d.Code)) + " | " + string.Join("; ", item.Message.Defects.Select(d => d.Kind + " [" + d.Location + "] " + d.Detail)));
+        TestContext.Current.TestOutputHelper?.WriteLine(item.ToRecipients.Count + " | " + string.Join("; ", item.Defects.Select(d => d.Code)) + " | " + string.Join("; ", item.Message.Defects.Select(d => d.Kind + " [" + d.Location + "] " + d.Detail)));
         Assert.Equal(what != "none", reply.Defects.Any(d => d.Kind == CompositionDefectKind.OriginalIncomplete));
         Assert.Equal(what != "none", item.Message.Defects.Any(static d => d.Detail.Contains("recipient", StringComparison.Ordinal)));
         Assert.Equal(what != "none", item.Defects.Any());

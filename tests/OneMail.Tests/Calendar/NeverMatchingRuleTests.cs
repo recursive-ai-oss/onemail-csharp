@@ -37,7 +37,8 @@ public sealed class NeverMatchingRuleTests
             Assert.Single(CalendarRecurrence.Expand(calendar, OccurrenceWindow.All, null, report));
         }
 
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), clock.Elapsed.ToString());
+        // The browser runtime interprets, and shared test machines vary; walking these rules in full would take many minutes there.
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(OperatingSystem.IsBrowser() ? 60 : 10), clock.Elapsed.ToString());
         Assert.Equal(limited, report.Defects.Any(d => d.Kind == RecurrenceDefectKind.IterationLimit && d.Detail == rule));
     }
 

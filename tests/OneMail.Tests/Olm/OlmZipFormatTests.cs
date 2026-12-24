@@ -44,7 +44,7 @@ public class OlmZipFormatTests
 
         using OlmArchive recovered = Open(zip, recovery: true);
         Assert.Equal(["m0", "m1", "m2"], recovered.Enumerate().Select(i => i.Subject).Order());
-        TestContext.Current.TestOutputHelper!.WriteLine($"recovery {change}: {string.Join(" | ", recovered.Defects)}");
+        TestContext.Current.TestOutputHelper?.WriteLine($"recovery {change}: {string.Join(" | ", recovered.Defects)}");
     }
 
     [Fact]
