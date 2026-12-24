@@ -17,22 +17,6 @@ $watcher = Start-DialogWatcher -Log $dialogLog
 $app = Start-OutlookSession -Profile $Profile -Dir $Dir
 "outlook $($app.Version) build $($app.Build)"
 
-function Describe-Item($it) {
-    $d = [ordered]@{ class = $it.MessageClass; subject = $it.Subject; bodyLength = ([string]$it.Body).Length; htmlLength = 0; unread = $null; size = $it.Size }
-    try { $d.htmlLength = ([string]$it.HTMLBody).Length } catch { }
-    try { $d.unread = [bool]$it.UnRead } catch { }
-    $d.recipientCount = $it.Recipients.Count
-    $d.recipients = @(for ($k = 1; $k -le $it.Recipients.Count; $k++) { $r = $it.Recipients.Item($k); [ordered]@{ name = $r.Name; type = $r.Type; address = $r.Address } })
-    $d.attachmentCount = $it.Attachments.Count
-    $d.attachments = @(for ($k = 1; $k -le $it.Attachments.Count; $k++) {
-        $a = $it.Attachments.Item($k)
-        $e = [ordered]@{ name = $a.DisplayName; file = $a.FileName; type = $a.Type; size = $null }
-        try { $e.size = $a.Size } catch { }
-        $e
-    })
-    $d
-}
-
 $files = Get-ChildItem $Set -Recurse -File | Where-Object { $_.Extension -in ".msg", ".oft" } | Sort-Object FullName
 foreach ($f in $files) {
     $rel = $f.FullName.Substring($Set.TrimEnd('\').Length + 1)
@@ -51,7 +35,7 @@ foreach ($f in $files) {
         $res.opened = $true
     } catch { $res.opened = $false; $res.error = "open: " + $_.Exception.Message }
     if ($it) {
-        try { $res.stage = "describe"; $res.item = Describe-Item $it } catch { $res.error = "describe: " + $_.Exception.Message }
+        try { $res.stage = "describe"; $res.item = Describe-Item $it "$Dir\work\att" } catch { $res.error = "describe: " + $_.Exception.Message }
         try {
             $res.stage = "resave"
             $back = "$work.resaved.msg"
@@ -65,7 +49,7 @@ foreach ($f in $files) {
     Start-Sleep -Milliseconds 500
     $res.dialogs = @(if (Test-Path $dialogLog) { Get-Content $dialogLog | Select-Object -Skip $mark })
     $json = Join-Path $Out (($rel -replace '[\\/]', '__') + ".outlook.json")
-    ($res | ConvertTo-Json -Depth 8 -Compress) | Set-Content $json -Encoding UTF8
+    ($res | ConvertTo-Json -Depth 20 -Compress) | Set-Content $json -Encoding UTF8
     Remove-Item $work -Force -ErrorAction SilentlyContinue
     "{0}: opened={1} dialogs={2} stage={3} {4} {5}" -f $rel, $res.opened, $res.dialogs.Count, $res.stage, $res.error, $res.resaveError
 }

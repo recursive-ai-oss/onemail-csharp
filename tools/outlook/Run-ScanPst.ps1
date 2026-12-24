@@ -36,7 +36,7 @@ public static class W32 {
   public static string Texts(IntPtr top) { var r = new List<string>(); EnumChildWindows(top, (c, l) => { if (IsWindowVisible(c)) { var t = Text(c); if (t.Length > 0) r.Add(t); } return true; }, IntPtr.Zero); return string.Join(" / ", r); }
 }
 '@
-$ScanPst = $script:ScanPstExe
+$ScanPst = $ScanPstExe
 New-Item -ItemType Directory -Force $Out, "$Out\work" | Out-Null
 $ID_EDIT = 1004; $ID_START = 1012; $ID_CLOSE = 1013
 
