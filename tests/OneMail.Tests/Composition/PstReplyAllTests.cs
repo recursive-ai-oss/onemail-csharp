@@ -1,13 +1,14 @@
 using RecursiveAI.OneMail.Composition;
 using RecursiveAI.OneMail.Conversion.OxcMail;
 using RecursiveAI.OneMail.Mapi;
+using RecursiveAI.OneMail.Msg;
 using RecursiveAI.OneMail.Pst.Messaging;
 using RecursiveAI.OneMail.Pst.Ndb;
 using RecursiveAI.OneMail.Tests.Pst;
 
 namespace RecursiveAI.OneMail.Tests.Composition;
 
-/// <summary>A PST message whose recipients or attachments cannot be read whole says so, on the item, in a reply to all and in a conversion.</summary>
+/// <summary>A PST message whose recipients or attachments cannot be read whole says so, on the item, in a reply to all, a forward, conversions and a copy into another store.</summary>
 public sealed class PstReplyAllTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -92,6 +93,7 @@ public sealed class PstReplyAllTests
         Assert.Equal(what != "none", item.Message.Defects.Any(static d => d.Detail.Contains("recipient", StringComparison.Ordinal)));
         Assert.Equal(what != "none", item.Defects.Any());
         Assert.Equal(what != "none", SaysDamaged(item));
+        SaysSoEverywhereElse(item, what != "none");
     }
 
     [Fact]
@@ -109,6 +111,36 @@ public sealed class PstReplyAllTests
         Assert.NotEmpty(item.Defects);
         Assert.Contains(item.Message.Defects, static d => d.Detail.Contains("the attachments are lost", StringComparison.Ordinal));
         Assert.True(SaysDamaged(item));
+        SaysSoEverywhereElse(item, true);
+    }
+
+    // A forward, a message file, a new PST and an edited one. ReplaceMessage frees what it replaces, so it refuses such an item.
+    private static void SaysSoEverywhereElse(MapiMailItem item, bool lost)
+    {
+        Assert.Equal(lost, item.CreateForward().Defects.Any(static d => d.Kind == CompositionDefectKind.OriginalIncomplete));
+        using var msg = new MemoryStream();
+        Assert.Equal(lost, MsgWriter.Write(item.Message, msg).Defects.Any(static d => d.Kind == MsgWriteDefectKind.SourceIncomplete));
+
+        using var ms = new MemoryStream();
+        Nid old;
+        using (PstBuilder b = PstBuilder.Create(ms, leaveOpen: true, new PstBuilderOptions { Encryption = NdbEncryption.None }))
+        {
+            old = b.IpmSubtree.CreateFolder("Inbox").AddMessage(PstBuilderTests.Message("to be replaced", 1, 0, "body"));
+            b.IpmSubtree.CreateFolder("Copies").AddMessage(item.Message);
+            Assert.Equal(lost, b.Defects.Any(static d => d.Kind == PstWriteDefectKind.SourceIncomplete));
+            b.Complete();
+        }
+
+        using PstWritableStore w = PstStore.OpenForWriting(ms, leaveOpen: true);
+        Exception? refused = Record.Exception(() => w.ReplaceMessage(old, item.Message));
+        if (lost)
+        {
+            Assert.Equal(PstEditFailure.Damaged, Assert.IsType<PstEditException>(refused).Reason);
+        }
+        else
+        {
+            Assert.Null(refused);
+        }
     }
 
     private static bool SaysDamaged(MapiMailItem item) => new MapiToMimeConverter().Convert(item.Message).Report.Any(static e => e.Code == "SourceDamaged");
@@ -152,6 +184,7 @@ public sealed class PstReplyAllTests
             Assert.Equal(expected.Select(static k => k.ToString()), item.Defects.Select(static d => d.Code));
             Assert.Equal(recipientsLost, item.CreateReplyAll().Defects.Any(static d => d.Kind == CompositionDefectKind.OriginalIncomplete));
             Assert.Equal(recipientsLost || attachmentsLost, SaysDamaged(item));
+            SaysSoEverywhereElse(item, recipientsLost || attachmentsLost);
         }
     }
 }

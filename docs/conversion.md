@@ -235,7 +235,7 @@ An exception of a series keeps the series' people. An override reports `NoMapiMa
 only one of the two), `ATTENDEE` (one added or left out, or another `CN`, `ROLE`, `PARTSTAT`, `RSVP`, `CUTYPE`, `DELEGATED-TO`,
 `DELEGATED-FROM` or `MEMBER`) and `X-MS-OLK-SENDER` (another delegate, or none where the series has one). One that repeats the series'
 people, in any order, reports nothing, also where it leaves names out. A component reported for the calendar as a whole is in the first item's
-report.
+report; where there is no event or task, `ConvertAll` returns no item and so no report.
 
 ### Recurrence rules Outlook cannot hold
 

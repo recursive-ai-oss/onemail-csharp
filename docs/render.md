@@ -77,7 +77,7 @@ callback is the only place a caller can bring remote content in, and then it is 
 
 ## Pages
 
-- **PDF** is paginated by OneRender as print media: lines are not cut, tables repeat their header rows, links to `#id` become page links, and the page count is
+- **PDF** is paginated by OneRender as print media: lines are not cut, tables repeat header rows that are at most a quarter of the page high, links to `#id` become page links, and the page count is
   `RenderResult.PageCount`.
 - **PNG** is not paginated: the message is laid out at the page width and cut into page-high strips, so a strip boundary can cut through a line. The first
   strip starts at the top margin and the last ends with the bottom margin. `FirstPage`/`LastPage` choose strips; `PageCount` is always the total.
@@ -92,9 +92,10 @@ render on each pool thread loads the faces.
 
 ## Text copied from a PDF
 
-Right-to-left text draws correctly, but what a PDF reader copies or extracts from it can be wrong (seen with OneRender 1.12.1 and poppler 26.01). Hebrew comes
-out with its letters reversed. Arabic can come out reversed or with a space between the letters, and with the Arabic font package some letters are missing from
-the extracted text. Search or index the message itself, not the PDF.
+Right-to-left text draws correctly, but what a PDF reader copies or extracts from it can be wrong (seen with OneRender 1.12.1 and `pdftotext` 26.01). Hebrew comes
+out with its letters reversed, with the default fonts and with the Hebrew font package. Arabic can come out reversed, and letters can be missing: in one measured
+sentence 7 were missing with the Arabic font package, and 1 with the default fonts, which also put a space between all letters. Search or index the message
+itself, not the PDF.
 
 ## Defects and limits
 
