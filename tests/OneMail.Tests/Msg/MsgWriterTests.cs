@@ -44,6 +44,20 @@ public class MsgWriterTests
         Assert.False(File.Exists(path));
     }
 
+    [Theory]
+    [InlineData(MapiType.Integer32, 4, 6)]
+    [InlineData(MapiType.Integer64, 8, 12)]
+    [InlineData(MapiType.Time, 8, 12)]
+    [InlineData(MapiType.Integer64, 8, 4)]
+    [InlineData((MapiType)0x1003, 4, 6)]
+    public void ANumberThatDoesNotHaveItsDeclaredLengthIsRefused(MapiType type, int declared, int actual)
+    {
+        var m = Simple();
+        m.Properties.Add(MapiProperty.CreateLazy(new MapiTag(0x6600, (ushort)type), new MapiStreamValue(() => new MemoryStream(new byte[actual]), declared)));
+
+        Assert.Throws<ArgumentException>(() => MsgWriter.ToArray(m));
+    }
+
     [Fact]
     public void EveryFixtureReadsBackPropertyExact()
     {

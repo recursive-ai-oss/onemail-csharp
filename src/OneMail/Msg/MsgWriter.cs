@@ -29,6 +29,7 @@ public static class MsgWriter
     /// <param name="message">The message.</param>
     /// <param name="options">Options, or null for the defaults.</param>
     /// <returns>Every finding up to the first error (an error is last), or the warnings a write would return. Empty when the model is written exactly as it is.</returns>
+    /// <exception cref="ArgumentException">A lazy number or time does not give exactly the number of bytes its property declares.</exception>
     public static IReadOnlyList<MsgWriteDefect> Check(MapiMessage message, MsgWriterOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(message);
