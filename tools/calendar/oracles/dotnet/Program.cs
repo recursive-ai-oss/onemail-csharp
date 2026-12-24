@@ -57,13 +57,13 @@ foreach (string f in Directory.EnumerateFiles(root, "*", SearchOption.AllDirecto
     }
     catch (Exception e)
     {
-        w.WriteLine(JsonSerializer.Serialize(new Dictionary<string, object> { ["file"] = rel, ["error"] = e.GetType().Name, ["detail"] = e.StackTrace?.Split((char)10)[0] }));
+        w.WriteLine(JsonSerializer.Serialize(new Dictionary<string, object?> { ["file"] = rel, ["error"] = e.GetType().Name, ["detail"] = e.StackTrace?.Split((char)10)[0] }));
     }
 }
 
 return 0;
 
-static void Add(List<object[]> facts, string name, IEnumerable<TextProperty> props)
+static void Add(List<object[]> facts, string name, IEnumerable<TextProperty?>? props)
 {
     foreach (TextProperty? p in props ?? [])
     {

@@ -50,6 +50,7 @@ public static class MsgWriter
     /// <param name="options">Options, or null for the defaults (Unicode strings, a message rather than a template).</param>
     /// <returns>What was written and every repair made.</returns>
     /// <exception cref="MsgWriteException">The model breaks a limit; nothing was written.</exception>
+    /// <exception cref="ArgumentException">A value's stream does not give exactly the number of bytes its property declares.</exception>
     /// <exception cref="IOException">The output cannot be written, or a value's source fails while it is copied.</exception>
     public static MsgWriteResult Write(MapiMessage message, Stream output, MsgWriterOptions? options = null)
     {
@@ -86,6 +87,7 @@ public static class MsgWriter
     /// <param name="cancellationToken">Cancels the write between streams. The output may then hold a partial file.</param>
     /// <returns>What was written and every repair made.</returns>
     /// <exception cref="MsgWriteException">The model breaks a limit; nothing was written.</exception>
+    /// <exception cref="ArgumentException">A value's stream does not give exactly the number of bytes its property declares.</exception>
     public static async ValueTask<MsgWriteResult> WriteAsync(MapiMessage message, Stream output, MsgWriterOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(output);
@@ -125,6 +127,7 @@ public static class MsgWriter
     /// <param name="options">Options, or null for the defaults.</param>
     /// <returns>What was written and every repair made.</returns>
     /// <exception cref="MsgWriteException">The model breaks a limit; no file is created.</exception>
+    /// <exception cref="ArgumentException">A value's stream does not give exactly the number of bytes its property declares.</exception>
     public static MsgWriteResult Write(MapiMessage message, string path, MsgWriterOptions? options = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
@@ -153,6 +156,7 @@ public static class MsgWriter
     /// <param name="options">Options, or null for the defaults.</param>
     /// <returns>The file's bytes.</returns>
     /// <exception cref="MsgWriteException">The model breaks a limit.</exception>
+    /// <exception cref="ArgumentException">A value's stream does not give exactly the number of bytes its property declares.</exception>
     public static byte[] ToArray(MapiMessage message, MsgWriterOptions? options = null)
     {
         using var ms = new MemoryStream();

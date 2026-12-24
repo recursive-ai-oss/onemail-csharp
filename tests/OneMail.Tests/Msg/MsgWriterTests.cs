@@ -30,6 +30,20 @@ public class MsgWriterTests
         return f.Message;
     }
 
+    [Theory]
+    [InlineData(3)]
+    [InlineData(5)]
+    public void AValueThatDoesNotHaveItsDeclaredLengthIsRefusedAndLeavesNoFile(int declared)
+    {
+        // Four bytes declared as three or five: writing what fits would cut the value without a word.
+        var m = Simple();
+        m.Properties.Add(MapiProperty.CreateLazy(new MapiTag(0x6001, (ushort)MapiType.Binary), new MapiStreamValue(() => new MemoryStream([1, 2, 3, 4]), declared)));
+        string path = Path.Combine(Path.GetTempPath(), Path.GetRandomFileName() + ".msg");
+
+        Assert.Throws<ArgumentException>(() => MsgWriter.Write(m, path));
+        Assert.False(File.Exists(path));
+    }
+
     [Fact]
     public void EveryFixtureReadsBackPropertyExact()
     {

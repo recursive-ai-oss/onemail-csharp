@@ -6,8 +6,20 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [1.0.5] - Unreleased
 
+### Security
+
+- OLM reading: a small archive whose entries are compressed with PPMd could keep the reader busy for minutes and make it allocate gigabytes, because each entry, however small, can ask the decoder for up to 256 MiB. Measured on 1.0.4: a 247 KB archive with 1,000 such entries took 34 seconds, allocated 256 GB in total and peaked at 2 GB, with and without `Recovery`. One with 5,000 entries (1.2 MB) had not finished after 2 minutes. 1.0.0 to 1.0.3 read OLM archives the same way (not measured). A PPMd entry that asks for more than 1 MiB is now left unread, with an `ArchiveLimitExceeded` defect, and the entries beside it are still read. Outlook does not write PPMd.
+
+### Changed
+
+- Now built on OneArchive 1.3.0, OneHtml 1.14.0 and OneRender 1.12.1.
+- MSG and OFT writing: a value whose stream holds more bytes than the property declares is refused with `ArgumentException`. Before, the file was written with the value cut off and nothing was reported. MSG and OFT files are otherwise written byte for byte as before.
+- PDF and PNG output can differ from 1.0.4 where a page has a repeated table header or footer, or clipped content that runs over a page break: see the OneRender 1.12.0 changes. None of the pages in our rendering sample changed.
+
 ### Fixed
 
+- OLM reading: an archive whose end record counted fewer entries than its directory holds was read without the others and without a defect, also with `Recovery`. It is now refused, and `Recovery` reads all of its entries.
+- MSG recovery: the name of a damaged directory entry that has no terminating null is read whole.
 - Writing and composing: a very long word in a subject, display name, file name or other field could give a header line over the 998 bytes RFC 5322 allows. Such fields are now encoded or split; an address, message identifier or URL that cannot be is refused with `ArgumentException`, or left out and reported in replies and conversions.
 - Calendar card: `ToText()` showed link URLs with characters that can reorder the rest of the line.
 - Calendar: someone acting for the organizer or for an answering attendee, named only by the standard `SENT-BY`, was lost and the calendar user became the sender. `SENT-BY` is now read and written for events; one that can't be kept is reported.
