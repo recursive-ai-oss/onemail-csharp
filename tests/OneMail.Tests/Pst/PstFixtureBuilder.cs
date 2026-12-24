@@ -53,6 +53,9 @@ public sealed class FxMessage
     /// <summary>Store the message's node but give the folder's table no row for it.</summary>
     public bool NoRow { get; init; }
 
+    /// <summary>Further properties of the message; one with a tag the builder sets itself replaces it.</summary>
+    public List<(ushort Id, ushort Type, byte[] Value)> Extra { get; init; } = [];
+
     /// <summary>The identifier the folder's contents table row carries, when it is to differ from the node's.</summary>
     public uint? RowNid { get; init; }
 
@@ -264,6 +267,12 @@ public sealed class PstFixtureBuilder
         foreach ((Guid set, string name, string value) in m.NamedStrings)
         {
             props.Add(new PcSpec(NameId(set, null, name), StrType, Str(value)));
+        }
+
+        foreach ((ushort id, ushort type, byte[] value) in m.Extra)
+        {
+            props.RemoveAll(p => p.Id == id);
+            props.Add(new PcSpec(id, type, value));
         }
 
         TestNode pc = PcBuilder.Build(nid, Sorted(props));

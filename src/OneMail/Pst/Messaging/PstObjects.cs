@@ -498,6 +498,45 @@ public sealed class PstMessage : MapiMessage
         return false;
     }
 
+    // A subnode tree that cannot be read takes the recipient and attachment tables with it; an empty list must not pass for the whole.
+    private bool ReportLostSubnodes(HeapNode heap, string location, string what)
+    {
+        bool lost = false;
+        foreach (LtpDefect d in heap.Defects)
+        {
+            if (d.Kind == LtpDefectKind.SubnodesUnreadable)
+            {
+                lost = true;
+                _ctx.Report(this, MapiDefectKind.LowerLayerDefect, location, d.Offset, d.Kind + ": " + d.Detail + "; the " + what + " are lost");
+            }
+        }
+
+        return lost;
+    }
+
+    // MS-PST 2.4.5.3: every message has a recipient table. Writers leave it out when there is nobody to list, so its absence is a loss
+    // only when the message itself names someone (PidTagDisplayTo, Cc, Bcc: MS-OXOMSG 2.2.1.7 to 2.2.1.9, empty when there is nobody).
+    private void ReportAbsentRecipientTable(string location)
+    {
+        foreach (ushort id in (ReadOnlySpan<ushort>)[0x0E04, 0x0E03, 0x0E02])
+        {
+            if (GetString(id) is { } names && names.AsSpan().Trim("; \0").Length > 0)
+            {
+                _ctx.Report(this, MapiDefectKind.RecipientCountMismatch, location, 0, "the message names recipients but has no recipient table");
+                return;
+            }
+        }
+    }
+
+    // MS-PST 2.4.6.1: the attachment table is there when mfHasAttach (MS-OXCMSG 2.2.1.6) is set, which PidTagHasAttachments repeats.
+    private void ReportAbsentAttachmentTable(string location)
+    {
+        if (((GetInt32(0x0E07) ?? 0) & 0x10) != 0 || GetBoolean(0x0E1B) == true)
+        {
+            _ctx.Report(this, MapiDefectKind.AttachmentCountMismatch, location, 0, "the message says it has attachments but has neither an attachment table nor an attachment");
+        }
+    }
+
     private bool TakeHeap(HeapNode heap, string location, string what)
     {
         if (Budget.TryTakeHeap(heap.Length))
@@ -546,8 +585,19 @@ public sealed class PstMessage : MapiMessage
 
         using (heap)
         {
-            if (heap.Subnodes is not { } subs || !subs.TryGet(new Nid(NidRecipientTable), out SubnodeEntry entry))
+            if (heap.Subnodes is not { } subs)
             {
+                if (!ReportLostSubnodes(heap, _location + " recipients", "recipients"))
+                {
+                    ReportAbsentRecipientTable(_location + " recipients");
+                }
+
+                return list;
+            }
+
+            if (!subs.TryGet(new Nid(NidRecipientTable), out SubnodeEntry entry))
+            {
+                ReportAbsentRecipientTable(_location + " recipients");
                 return list;
             }
 
@@ -578,6 +628,7 @@ public sealed class PstMessage : MapiMessage
                     PstNode tnode = _ctx.AsRead(PstNode.Of(entry));
                     byte[] row = new byte[Math.Max(4, tc.RowSize)];
                     int rows = tc.RowCount;
+                    int unread = 0;
                     for (uint r = 0; r < rows; r++)
                     {
                         if (list.Count >= _ctx.Options.MaxRecipients)
@@ -593,12 +644,19 @@ public sealed class PstMessage : MapiMessage
 
                         if (!tc.TryReadRow(r, row))
                         {
+                            unread++;
                             continue;
                         }
 
                         var rcp = new PstRecipient(this);
                         FillFromRow(tc, tnode, th, row, rcp, loc + " " + r);
                         list.Add(rcp);
+                    }
+
+                    // What the table layer says is about rows and blocks; this says what was lost with them.
+                    if (unread > 0)
+                    {
+                        _ctx.Report(this, MapiDefectKind.ContextUnreadable, loc, 0, $"{unread} of {rows} rows of the recipient table cannot be read");
                     }
 
                     _ctx.ReportHeap(this, loc, th);
@@ -650,6 +708,11 @@ public sealed class PstMessage : MapiMessage
         {
             if (heap.Subnodes is not { } subs)
             {
+                if (!ReportLostSubnodes(heap, _location + " attachments", "attachments"))
+                {
+                    ReportAbsentAttachmentTable(_location + " attachments");
+                }
+
                 return list;
             }
 
@@ -712,6 +775,10 @@ public sealed class PstMessage : MapiMessage
                 if (nids.Count > 0)
                 {
                     _ctx.Report(this, MapiDefectKind.AmbiguousAttachmentTableMissing, loc, 0, $"the message has {nids.Count} attachment subnodes but no attachment table; the subnodes are used");
+                }
+                else
+                {
+                    ReportAbsentAttachmentTable(loc);
                 }
             }
 
