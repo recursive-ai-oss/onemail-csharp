@@ -331,7 +331,7 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
         {
             MapiMessage m = a.Message;
             var org = a.Organizer;
-            Sender(e, m);
+            string? sentBy = Sender(e, m);
             bool response = a.Kind is OutlookAppointmentKind.MeetingResponseAccepted or OutlookAppointmentKind.MeetingResponseTentative or OutlookAppointmentKind.MeetingResponseDeclined;
             if (response)
             {
@@ -347,6 +347,7 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
                     string stat = a.Kind switch { OutlookAppointmentKind.MeetingResponseAccepted => "ACCEPTED", OutlookAppointmentKind.MeetingResponseTentative => "TENTATIVE", _ => "DECLINED" };
                     Calendar.ContentProperty p = Person("ATTENDEE", org.Value.Name, ad);
                     p.Parameters.Set("PARTSTAT", stat);
+                    SetSentBy(p, sentBy);
                     e.Component.Add(p);
                 }
 
@@ -355,7 +356,9 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
 
             if (org is { Address: { } oa })
             {
-                e.Component.Add(Person("ORGANIZER", org.Value.Name, oa));
+                Calendar.ContentProperty p = Person("ORGANIZER", org.Value.Name, oa);
+                SetSentBy(p, sentBy);
+                e.Component.Add(p);
             }
             else if (org is not null)
             {
@@ -404,9 +407,18 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
             }
         }
 
+        private static void SetSentBy(Calendar.ContentProperty user, string? address)
+        {
+            if (address is not null)
+            {
+                user.Parameters.Set("SENT-BY", "mailto:" + address);
+            }
+        }
+
         // The organizer is the sent-representing group. A sender who is someone else (a delegate) is X-MS-OLK-SENDER, on meetings only
-        // (MS-OXCICAL 2.1.3.1.1.20.61); a sender who is the organizer is not written, and the import takes it from ORGANIZER.
-        private void Sender(IcsComponent e, MapiMessage m)
+        // (MS-OXCICAL 2.1.3.1.1.20.61), and the SENT-BY address this returns (RFC 5545 3.2.18), which has no name. A sender who is the
+        // organizer is not written, and the import takes it from ORGANIZER.
+        private string? Sender(IcsComponent e, MapiMessage m)
         {
             string? name = m.GetString(MapiPid.SenderName);
             string? address = a.SenderSmtp;
@@ -414,7 +426,7 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
             string? forAddress = a.SentRepresentingSmtp;
             if ((name is null && address is null) || (forName is null && forAddress is null))
             {
-                return; // no sender, or the sender stands as the organizer
+                return null; // no sender, or the sender stands as the organizer
             }
 
             void Lost(LossKind kind, string why) => report.Add("mapi", "PidTagSenderName", kind, "SenderNotCarried", why);
@@ -433,14 +445,25 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
                     Lost(LossKind.Dropped, "The sender has no SMTP address.");
                 }
             }
-            else if (forAddress is null || !a.IsMeeting || !o.MicrosoftExtensions)
+            else if (forAddress is null)
             {
-                Lost(LossKind.Dropped, "The sender is not the organizer, and X-MS-OLK-SENDER is not written for this item.");
+                Lost(LossKind.Dropped, "The sender is not the organizer, and the organizer has no SMTP address to name the sender beside.");
             }
             else
             {
-                e.Component.Add(Person("X-MS-OLK-SENDER", name, address));
+                if (a.IsMeeting && o.MicrosoftExtensions)
+                {
+                    e.Component.Add(Person("X-MS-OLK-SENDER", name, address));
+                }
+                else if (!string.IsNullOrEmpty(name) && !string.Equals(name, address, StringComparison.OrdinalIgnoreCase))
+                {
+                    Lost(LossKind.Approximated, "SENT-BY carries the sender's address; X-MS-OLK-SENDER, which would carry the name, is not written for this item.");
+                }
+
+                return address;
             }
+
+            return null;
         }
 
         private static Calendar.ContentProperty Person(string name, string? cn, string address)

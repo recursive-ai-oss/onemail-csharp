@@ -46,8 +46,10 @@ CLASS, PRIORITY, TRANSP and `X-MICROSOFT-CDO-BUSYSTATUS`, SEQUENCE, CREATED, LAS
 VALARM from the reminder, RRULE/EXDATE/RDATE, exceptions, VTIMEZONE from the item's definition. Everything else is in the report
 (`NoIcalMapping`, store bookkeeping as `Internal`).
 
-A sender who is not the organizer (a delegate) travels as `X-MS-OLK-SENDER` on meetings (MS-OXCICAL 2.1.3.1.1.20.61). Without it the import gives the
-organizer as the sender too. Line breaks of DESCRIPTION and NOTE are read into the body as CRLF, the form Outlook holds.
+A sender who is not the organizer (a delegate) is written as `SENT-BY` on `ORGANIZER`, or on the answering `ATTENDEE` of a reply (RFC 5545
+3.2.18), and on meetings also as `X-MS-OLK-SENDER` (MS-OXCICAL 2.1.3.1.1.20.61), unless the Microsoft extensions are off. `SENT-BY` has no name, so
+without `X-MS-OLK-SENDER` the sender's name is lost (`SenderNotCarried`). The import reads both; where they name different senders
+`X-MS-OLK-SENDER` wins (ambiguity OC18). With neither, the organizer is the sender too. Line breaks of DESCRIPTION and NOTE are read into the body as CRLF, the form Outlook holds.
 
 ## iCalendar to item (`IcsToMapiConverter`)
 

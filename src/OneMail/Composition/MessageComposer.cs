@@ -653,7 +653,8 @@ public static class MessageComposer
             if (intent != Intent.Forward)
             {
                 // A reply carries only the quote; a reply to all also goes to whoever could still be read.
-                if (intent == Intent.ReplyAll && (mapi.Message.Recipients.Any(static r => r.Defects.Any(d => SourceLosses.IsLoss(d)))
+                if (intent == Intent.ReplyAll && (mapi.Message is Tnef.TnefMessage { RecipientsCut: true }
+                    || mapi.Message.Recipients.Any(static r => r.Defects.Any(d => SourceLosses.IsLoss(d)))
                     || mapi.Message.Defects.Any(static d => d.Kind == MapiDefectKind.RecipientCountMismatch
                         || (SourceLosses.IsLoss(d) && d.Detail.Contains("recipient", StringComparison.Ordinal)))))
                 {
@@ -768,8 +769,9 @@ public static class MessageComposer
                 }
             }
 
-            // A TNEF stream has the message's properties before its attachments: cut with none read, it may have lost the body.
-            if (m is Tnef.TnefMessage && m.Attachments.Count == 0 && m.Defects.Any(static d => IsCutStream(d.Detail)))
+            // A TNEF stream has the message's properties before its attachments: cut with none read, it may have lost the body,
+            // unless the property list was read whole and holds one.
+            if (m is Tnef.TnefMessage tnefMessage && !(any && tnefMessage.MessagePropertiesWhole) && m.Attachments.Count == 0 && m.Defects.Any(static d => IsCutStream(d.Detail)))
             {
                 return true;
             }

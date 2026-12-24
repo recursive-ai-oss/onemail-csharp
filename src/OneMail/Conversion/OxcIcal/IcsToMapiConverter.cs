@@ -1120,6 +1120,67 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
             _p.Str(MapiPid.SenderSmtpAddress, address);
         }
 
+        // The sender is the calendar user unless someone acts for them: X-MS-OLK-SENDER (MS-OXCICAL 2.1.3.1.1.20.61), which also has a name,
+        // else SENT-BY (RFC 5545 3.2.18) of the calendar user. Where both can be read and disagree, X-MS-OLK-SENDER wins and SENT-BY is reported.
+        private void SenderAndDelegate(IcsCalAddress? user, IcsCalAddress? organizer, bool reply)
+        {
+            string principal = reply ? "ATTENDEE" : "ORGANIZER";
+            string? own = user is null ? null : Mailto(user.Address);
+            var olk = ev.Component.FindProperties("X-MS-OLK-SENDER").FirstOrDefault();
+            string? olkAddress = olk is null ? null : Mailto(olk.GetText());
+            (string Name, string Address)? from = olk is null && own is not null ? (user!.CommonName ?? own, own) : null;
+            if (user?.SentBy is { } sentBy)
+            {
+                string? by = Mailto(sentBy);
+                if (by is null || !by.Contains('@', StringComparison.Ordinal) || (by.Contains(':', StringComparison.Ordinal) && !sentBy.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)))
+                {
+                    SentByLost(principal, "SENT-BY is not a mailto address.");
+                }
+                else if (own is null)
+                {
+                    SentByLost(principal, "SENT-BY names who acts for a calendar user who has no mailto address.");
+                }
+                else if (olkAddress is not null)
+                {
+                    if (!string.Equals(by, olkAddress, StringComparison.OrdinalIgnoreCase))
+                    {
+                        SentByLost(principal, "SENT-BY and X-MS-OLK-SENDER name different senders; X-MS-OLK-SENDER is used.");
+                    }
+                }
+                else
+                {
+                    from = string.Equals(by, own, StringComparison.OrdinalIgnoreCase) ? (user.CommonName ?? own, own) : (by, by);
+                }
+            }
+
+            if (olk is not null && olkAddress is not null)
+            {
+                from = (olk.GetParameter("CN") ?? olkAddress, olkAddress);
+            }
+            else if (olk is not null)
+            {
+                report.Add("ics", "X-MS-OLK-SENDER", LossKind.Dropped, "OrganizerNotMailto", "X-MS-OLK-SENDER is not a mailto address.");
+            }
+
+            if (from is { } s)
+            {
+                Sender(s.Name, s.Address);
+            }
+
+            // Only the sender of the item can have someone acting for them; a recipient has no place for it.
+            if (reply && organizer?.SentBy is not null)
+            {
+                SentByLost("ORGANIZER", "The organizer of a reply is its recipient, who has no place for a delegate.");
+            }
+
+            if (!reply && ev.Attendees.Any(static a => a.SentBy is not null))
+            {
+                SentByLost("ATTENDEE", "A recipient has no place for a delegate.");
+            }
+        }
+
+        private void SentByLost(string property, string why) => report.Add("ics", property + ";SENT-BY", LossKind.Dropped, "SentByNotCarried", why);
+
         private void People()
         {
             // RFC 5546 3.2.3 and 3.2.7: in a REPLY or COUNTER the sender is the attendee who answers and the organizer is the addressee, which is
@@ -1136,28 +1197,13 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
                 _p.Str(MapiPid.SentRepresentingAddressType, "SMTP");
                 _p.Str(MapiPid.SentRepresentingEmailAddress, oa);
                 _p.Str(MapiPid.SentRepresentingSmtpAddress, oa);
-                if (ev.Component.FindProperties("X-MS-OLK-SENDER").FirstOrDefault() is null)
-                {
-                    Sender(sender.CommonName ?? oa, oa);
-                }
             }
             else if (sender is not null)
             {
                 report.Add("ics", reply ? "ATTENDEE" : "ORGANIZER", LossKind.Dropped, "OrganizerNotMailto", $"The {(reply ? "replying ATTENDEE" : "ORGANIZER")} is not a mailto address.");
             }
 
-            // MS-OXCICAL 2.1.3.1.1.20.61: the delegate who sends for the organizer.
-            if (ev.Component.FindProperties("X-MS-OLK-SENDER").FirstOrDefault() is { } from)
-            {
-                if (Mailto(from.GetText()) is { } fa)
-                {
-                    Sender(from.GetParameter("CN") ?? fa, fa);
-                }
-                else
-                {
-                    report.Add("ics", "X-MS-OLK-SENDER", LossKind.Dropped, "OrganizerNotMailto", "X-MS-OLK-SENDER is not a mailto address.");
-                }
-            }
+            SenderAndDelegate(sender, org, reply);
 
             // MS-OXCICAL 2.1.3.1.1.20.2.5: PidTagResponseRequested is one flag for the whole message. It is true when any ATTENDEE asks for a
             // response or the item is an appointment (IPM.Appointment), false otherwise; the export writes that one value on every ATTENDEE.

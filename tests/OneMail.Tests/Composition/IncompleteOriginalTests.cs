@@ -49,6 +49,28 @@ public sealed class IncompleteOriginalTests
     [Fact]
     public void ATnefStreamCutBeforeItsBodyLacksTheBody() => Check(Tnef(400), [Body], [Body], [Body], [Body]);
 
+    // A stream that has the message's properties first and ends inside the recipient table (MS-OXTNEF 2.1.3 allows either order).
+    private static MapiMailItem TnefCutInItsRecipients()
+    {
+        var ms = new MemoryStream();
+        TnefMessageWriter.Write(PstBuilderTests.Message("cut", 2, 0, "one two"), ms);
+        byte[] bytes = ms.ToArray();
+        IReadOnlyList<TnefAttributeRecord> all = TnefDocument.Read(bytes).Attributes;
+        TnefAttributeRecord table = all.Single(static a => (a.Id & 0xFFFF) == 0x9004);
+        var cut = new MemoryStream();
+        cut.Write(bytes, 0, 6);
+        foreach (TnefAttributeRecord a in all.Where(a => a != table))
+        {
+            cut.Write(bytes, (int)a.Offset, (int)a.RawLength);
+        }
+
+        cut.Write(bytes, (int)table.Offset, 9 + ((int)table.Length / 2) + 4);
+        return new MapiMailItem(TnefMessage.Read(cut.ToArray()), default);
+    }
+
+    [Fact]
+    public void ATnefStreamCutInItsRecipientsIsIncompleteForThoseItReaches() => Check(TnefCutInItsRecipients(), [Other], [Other], [], [Other]);
+
     // The MSG file with one value stream renamed away, so that the property is listed and has no value.
     private static MapiMailItem Msg(string stream, int occurrence = 0)
     {

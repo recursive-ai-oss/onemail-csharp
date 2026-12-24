@@ -46,6 +46,11 @@ public sealed class TnefMessage : MapiMessage
     /// <summary>Defects beyond <see cref="TnefReaderOptions.MaxDefects"/>, which are counted and not kept.</summary>
     public int DroppedDefects { get; internal set; }
 
+    // What a stream cut short still gave whole: the message's own property list, and every recipient.
+    internal bool MessagePropertiesWhole { get; set; }
+
+    internal bool RecipientsCut { get; set; }
+
     /// <summary>Reads a message from a TNEF stream.</summary>
     /// <param name="source">The stream bytes; keep the source open while the message's attachment data is used.</param>
     /// <param name="options">Limits, or null for the defaults.</param>
@@ -242,10 +247,15 @@ internal static class TnefMessageBuilder
         AttachmentParts? current = null;
         TnefAttributeRecord? version = null;
         TnefAttributeRecord? oem = null;
+        bool recipientTable = false;
+        bool cut = false;
+        bool attachmentLevel = false;
 
         foreach (TnefAttributeRecord a in cx.Doc.Attributes)
         {
             ushort low = (ushort)(a.Id & 0xFFFF);
+            attachmentLevel |= a.LevelValue != 1;
+            cut |= a.IsTruncated;
             if (a.LevelValue == 1)
             {
                 switch (low)
@@ -259,12 +269,13 @@ internal static class TnefMessageBuilder
                     case 0x9003:
                         using (var c = new TnefCursor(src, a.DataOffset, a.AvailableLength))
                         {
-                            reader.ReadList(c, msgProps);
+                            msg.MessagePropertiesWhole = reader.ReadList(c, msgProps) && a.AvailableLength == a.Length;
                         }
 
                         break;
                     case 0x9004:
-                        ReadRecipientTable(cx, reader, a, rows);
+                        recipientTable = true;
+                        msg.RecipientsCut |= !ReadRecipientTable(cx, reader, a, rows);
                         break;
                     case 0x8000 or 0x8004 or 0x8005 or 0x8006 or 0x8007 or 0x8008 or 0x8009 or 0x800C or 0x800D or 0x8020
                         or 0x0600 or 0x0000 or 0x0001 or 0x0002 or 0x0006 or 0x0007 or 0x0008 or 0x0009:
@@ -322,6 +333,9 @@ internal static class TnefMessageBuilder
                 }
             }
         }
+
+        // The recipient table comes before the attachments: a stream that ends before both may have lost it.
+        msg.RecipientsCut |= cut && !recipientTable && !attachmentLevel;
 
         CheckVersion(cx, version);
         ReadCodePage(cx, oem, out MailEncoding? oemEncoding);
@@ -410,20 +424,24 @@ internal static class TnefMessageBuilder
         }
     }
 
-    private static void ReadRecipientTable(Context cx, TnefPropertyReader reader, TnefAttributeRecord a, List<List<TnefParsedProperty>> rows)
+    // False when the table does not give every row it promises.
+    private static bool ReadRecipientTable(Context cx, TnefPropertyReader reader, TnefAttributeRecord a, List<List<TnefParsedProperty>> rows)
     {
         using var c = new TnefCursor(cx.Doc.Source, a.DataOffset, a.AvailableLength);
         if (!c.TryReadUInt32(out uint count))
         {
             cx.Add(TnefDefectKind.PropertyListTruncated, a.DataOffset, "recipient table has no row count");
-            return;
+            return false;
         }
+
+        bool whole = true;
 
         // Each row holds at least its own 4-byte count.
         if (count > c.Remaining / 4)
         {
             cx.Add(TnefDefectKind.PropertyListTruncated, a.DataOffset, count + " rows promised, " + c.Remaining + " bytes left");
             count = (uint)(c.Remaining / 4);
+            whole = false;
         }
 
         if (count > cx.Options.MaxRecipients)
@@ -439,9 +457,11 @@ internal static class TnefMessageBuilder
             rows.Add(row);
             if (!ok)
             {
-                break;
+                return false;
             }
         }
+
+        return whole;
     }
 
     private static TnefAttachment BuildAttachment(Context cx, AttachmentParts parts, int depth, MailEncoding? oemEncoding)
