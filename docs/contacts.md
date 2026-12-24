@@ -107,7 +107,7 @@ The result is an `IPM.Contact` message; `PidTagMessageClass`, `PidTagSensitivity
 next section are always set. The rules follow the examples of MS-OXVCARD 2.1.3 literally:
 
 - `TEL`: every rule that matches fires. `TYPE=VOICE,MSG,WORK` fills Business and Other; a fax alone fills Primary Fax; `pref` fills Primary; no type fills Other. The second work (home) number goes to Business2 (Home2).
-- `ADR`: with no recognised type, Business and Other; `postal`, `dom`, `intl`, `parcel` fill Other. `pref` sets `PidLidPostalAddressId`. A fourth address is `AdditionalValueNotMapped`; the extended-address part is merged into the street (`AddressExtendedMerged`).
+- `ADR`: with no recognised type, Business and Other; `postal`, `dom`, `intl`, `parcel` fill Other. Of several of one type the preferred one takes its slot; `pref`, or the lowest 4.0 `PREF`, also sets `PidLidPostalAddressId`. A fourth address is `AdditionalValueNotMapped`; the extended-address part is merged into the street (`AddressExtendedMerged`).
 - `EMAIL`: the first three fill the email slots (`PidLidEmail1..3`); more are `AdditionalValueNotMapped`.
 - `BDAY`: `PidTagBirthday` is the date at 11:59 UTC, `PidLidBirthdayLocal` the date at 0:00 (`TimeOfDayDropped` when the card had a time). A partial date is `PartialDate` and not stored; `X-MS-ANNIVERSARY` and 4.0 `ANNIVERSARY` likewise.
 - `N` components written as lists are stored as the comma-joined text; several organisation units are joined with ", " (`OrgUnitsMerged`).

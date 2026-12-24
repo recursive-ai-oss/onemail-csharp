@@ -203,7 +203,7 @@ Codes added by these two converters:
 | `RecurrenceNotCarried` | Dropped | item to ICS | a task recurrence with no iCalendar form |
 | `RtfBodyNotCarried` | Dropped | item to ICS | the compressed RTF body; the text is the DESCRIPTION |
 | `OrganizerWithoutSmtpAddress` | Dropped | item to ICS | an organizer with no SMTP address cannot be a mailto |
-| `SenderNotCarried` | Dropped or Approximated | item to ICS | a sender other than the organizer with no `X-MS-OLK-SENDER` to go in (not a meeting, extensions off, no SMTP address), or another name on the organizer's address |
+| `SenderNotCarried` | Dropped or Approximated | item to ICS | the name of a sender other than the organizer where only `SENT-BY` is written (not a meeting, extensions off), such a sender or the organizer without an SMTP address, or another name on the organizer's address |
 | `LineBreaksNormalized` | Approximated | item to ICS or vCard | a lone CR or LF in the body or notes; line breaks read back as CRLF |
 | `TrailingLineBreaksNotCarried` | Internal | item to ICS | line breaks at the end of the body are not written |
 | `AmbiguousShortMonth`, `AmbiguousFirstInstance` | Approximated | item to ICS | see ambiguities OC1, OC2 |
@@ -222,6 +222,7 @@ Codes added by these two converters:
 | `RangeThisAndFutureNotCarried` | Approximated | ICS to item | `RECURRENCE-ID;RANGE=THISANDFUTURE` changes every later instance; an Outlook exception changes one |
 | `SubMinuteTimeDropped` | Approximated | ICS to item | a series keeps its times in whole minutes (MS-OXOCAL 2.2.1.44.5) |
 | `ClassNotMapped`, `OrganizerNotMailto`, `ParameterNotMapped` | Dropped | ICS to item | CLASS value, ORGANIZER URI or ATTENDEE parameter with no MAPI field |
+| `SentByNotCarried` | Dropped | ICS to item | a `SENT-BY` that is not a mailto address or whose calendar user has none, that names someone other than `X-MS-OLK-SENDER`, that stands on a recipient, or that only an override of a series has. A task takes no `ORGANIZER` or `ATTENDEE`, which are `NoMapiMapping` with their `SENT-BY` |
 | `AttendeeRoleNotCarried`, `AttendeeTypeApproximated`, `PartstatNotCarried`, `RsvpIsPerMessage` | Approximated or Dropped | ICS to item | ROLE=CHAIR and other roles with no recipient type, CUTYPE other than individual and resource (ROOM becomes a resource), PARTSTAT values with no track status, and one response-requested flag for the whole item (MS-OXCICAL 2.1.3.1.1.20.2) |
 | `AdditionalAttendeesInReply` | Dropped | ICS to item | a REPLY or COUNTER names one ATTENDEE, the one who answers; the others are not converted |
 | `StatusNotExported` | Dropped | ICS to item | STATUS other than CANCELLED only stands in for a missing busy status and is never written back (MS-OXCICAL 2.1.3.1.1.20.23); `CANCELLED` is kept in the appointment state flags |

@@ -60,6 +60,119 @@ public class ConversionLossTests
         Assert.Contains(plain.Report, l => l.Code == "SenderNotCarried");
     }
 
+    private const string Delegated = "ORGANIZER;CN=Alice;SENT-BY=\"mailto:dan@example.com\":mailto:alice@example.com\r\nATTENDEE;CN=Bob:mailto:bob@example.net\r\n";
+
+    private static (MapiMessage Message, LossReport Report) ImportReporting(string method, string lines)
+    {
+        string text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//Test//EN\r\nMETHOD:" + method + "\r\nBEGIN:VEVENT\r\nUID:u-1@example.com\r\nDTSTAMP:20240301T000000Z\r\n"
+            + "DTSTART:20240305T100000Z\r\nSUMMARY:Review\r\n" + lines + "END:VEVENT\r\nEND:VCALENDAR\r\n";
+        ConversionResult<MapiMessage> r = new IcsToMapiConverter().Convert(IcsDocument.Calendars(ContentDocument.Parse(Encoding.UTF8.GetBytes(text))).First());
+        return (r.Value, r.Report);
+    }
+
+    [Theory]
+    [InlineData("REQUEST", Delegated)]
+    [InlineData("REPLY", "ORGANIZER:mailto:bob@example.net\r\nATTENDEE;CN=Alice;PARTSTAT=ACCEPTED;SENT-BY=\"mailto:dan@example.com\":mailto:alice@example.com\r\n")]
+    [InlineData("PUBLISH", "ORGANIZER;CN=Alice;SENT-BY=\"mailto:dan@example.com\":mailto:alice@example.com\r\n")]
+    public void SentByNamesTheSenderAndComesBack(string method, string people)
+    {
+        (MapiMessage m, LossReport report) = ImportReporting(method, people);
+        Assert.Equal("dan@example.com", Text(m, MapiPid.SenderEmailAddress));
+        Assert.Equal("alice@example.com", Text(m, MapiPid.SentRepresentingEmailAddress));
+        Assert.DoesNotContain(report, l => l.Code == "SentByNotCarried");
+
+        (MapiMessage back, LossReport exported, string ics) = RoundTrip(m);
+        Assert.Contains("SENT-BY=\"mailto:dan@example.com\"", ics.Replace("\r\n ", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.Equal("dan@example.com", Text(back, MapiPid.SenderEmailAddress));
+        Assert.Equal("alice@example.com", Text(back, MapiPid.SentRepresentingEmailAddress));
+        Assert.DoesNotContain(exported, l => l.Code == "SenderNotCarried");
+    }
+
+    [Fact]
+    public void WithoutTheMicrosoftExtensionsOnlyTheSendersNameIsLost()
+    {
+        MapiMessage m = Import("REQUEST", People + "X-MS-OLK-SENDER;CN=Dan:mailto:dan@example.com\r\n");
+        ConversionResult<ContentDocument> plain = new MapiToIcsConverter(new OxcIcalExportOptions { MicrosoftExtensions = false }).Convert(m);
+        string ics = Encoding.UTF8.GetString(plain.Value.ToArray()).Replace("\r\n ", string.Empty, StringComparison.Ordinal);
+
+        Assert.Contains("SENT-BY=\"mailto:dan@example.com\"", ics, StringComparison.Ordinal);
+        Assert.DoesNotContain("X-MS-OLK-SENDER", ics, StringComparison.Ordinal);
+        Assert.Equal(LossKind.Approximated, Assert.Single(plain.Report, l => l.Code == "SenderNotCarried").Kind);
+    }
+
+    [Theory]
+    [InlineData("mailto:dan@example.com", "X-MS-OLK-SENDER;CN=Eve:mailto:eve@example.com\r\n", "eve@example.com", true)]
+    [InlineData("mailto:dan@example.com", "X-MS-OLK-SENDER;CN=Dan:mailto:DAN@example.com\r\n", "DAN@example.com", false)]
+    [InlineData("mailto:dan@example.com", "X-MS-OLK-SENDER:invalid:nomail\r\n", "dan@example.com", false)]
+    [InlineData("urn:uuid:1", "", "alice@example.com", true)]
+    [InlineData("mailto:", "", "alice@example.com", true)]
+    [InlineData("mailto:alice@example.com", "", "alice@example.com", false)]
+    public void SentByIsUsedOrReported(string sentBy, string lines, string sender, bool reported)
+    {
+        (MapiMessage m, LossReport report) = ImportReporting("REQUEST", "ORGANIZER;CN=Alice;SENT-BY=\"" + sentBy + "\":mailto:alice@example.com\r\n" + lines);
+        Assert.Equal(sender, Text(m, MapiPid.SenderEmailAddress));
+        Assert.Equal(reported, report.Any(l => l.Code == "SentByNotCarried"));
+    }
+
+    [Fact]
+    public void SentByOfARecipientIsReported()
+    {
+        (_, LossReport report) = ImportReporting("REQUEST", "ORGANIZER:mailto:alice@example.com\r\nATTENDEE;SENT-BY=\"mailto:dan@example.com\":mailto:bob@example.net\r\n");
+        Assert.Equal("ATTENDEE;SENT-BY", Assert.Single(report, l => l.Code == "SentByNotCarried").Name);
+    }
+
+    private const string Dan = ";SENT-BY=\"mailto:dan@example.com\"";
+
+    [Theory]
+    [InlineData("", Dan, "", "ORGANIZER;SENT-BY")]
+    [InlineData(Dan, ";SENT-BY=\"mailto:eve@example.com\"", "", "ORGANIZER;SENT-BY")]
+    [InlineData("", "", Dan, "ATTENDEE;SENT-BY")]
+    [InlineData(Dan, Dan, "", null)]
+    [InlineData(Dan, "", "", null)]
+    public void SentByOfAnOverrideIsReportedWhereTheSeriesDoesNotHoldIt(string series, string overridden, string attendee, string? name)
+    {
+        const string To = ":mailto:alice@example.com\r\n";
+        (_, LossReport report) = ImportReporting("REQUEST", "RRULE:FREQ=DAILY;COUNT=3\r\nORGANIZER" + series + To + "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:u-1@example.com\r\n"
+            + "RECURRENCE-ID:20240306T100000Z\r\nDTSTART:20240306T120000Z\r\nORGANIZER" + overridden + To + "ATTENDEE" + attendee + ":mailto:bob@example.net\r\n");
+        Assert.Equal(name is null ? [] : [name], report.Where(l => l.Code == "SentByNotCarried").Select(l => l.Name));
+    }
+
+    [Theory]
+    [InlineData("REQUEST", "", "SentByNotCarried")]
+    [InlineData("PUBLISH", "", "SentByNotCarried")]
+    [InlineData("REPLY", "ATTENDEE;PARTSTAT=ACCEPTED:mailto:carol@example.net\r\n", "AdditionalAttendeesInReply")]
+    public void SentByOfAnAttendeeWhoIsNotAnsweringIsReported(string method, string first, string code)
+    {
+        (_, LossReport report) = ImportReporting(method, "ORGANIZER:mailto:alice@example.com\r\n" + first + "ATTENDEE" + Dan + ":mailto:bob@example.net\r\n");
+        Assert.Contains(report, l => l.Code == code && l.Name.StartsWith("ATTENDEE", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ATaskReportsThePropertiesThatCarrySentBy()
+    {
+        string text = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//Test//EN\r\nBEGIN:VTODO\r\nUID:t-1@example.com\r\nDTSTAMP:20240301T000000Z\r\nSUMMARY:Task\r\n"
+            + "ORGANIZER" + Dan + ":mailto:alice@example.com\r\nATTENDEE" + Dan + ":mailto:bob@example.net\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        LossReport report = new IcsToMapiConverter().Convert(IcsDocument.Calendars(ContentDocument.Parse(Encoding.UTF8.GetBytes(text))).First()).Report;
+        Assert.Equal(["ORGANIZER", "ATTENDEE"], report.Where(l => l.Code == "NoMapiMapping").Select(l => l.Name));
+    }
+
+    [Theory]
+    [InlineData("3.0", "HOME", "TYPE=home", "TYPE=home,pref")]
+    [InlineData("3.0", "WORK", "TYPE=work", "TYPE=work,pref")]
+    [InlineData("3.0", "POSTAL", "TYPE=postal", "TYPE=postal,pref")]
+    [InlineData("4.0", "HOME", "TYPE=home;PREF=2", "TYPE=home;PREF=1")]
+    [InlineData("4.0", "WORK", "TYPE=work", "TYPE=work;PREF=50")]
+    public void ThePreferredAddressTakesItsSlot(string version, string kind, string first, string preferred)
+    {
+        string card = "BEGIN:VCARD\r\nVERSION:" + version + "\r\nFN:A\r\nADR;" + first + ":;;1 Way;Oldtown;ST;1;US\r\nADR;" + preferred + ":;;1 Way;Newtown;ST;1;US\r\nEND:VCARD\r\n";
+        var contact = new RecursiveAI.OneMail.Contacts.MapiContact(new VCardToContactConverter().Convert(ContentDocument.Parse(Encoding.UTF8.GetBytes(card)).Components.First()).Value);
+        RecursiveAI.OneMail.Contacts.ContactAddressKind slot = kind switch { "HOME" => RecursiveAI.OneMail.Contacts.ContactAddressKind.Home, "WORK" => RecursiveAI.OneMail.Contacts.ContactAddressKind.Business, _ => RecursiveAI.OneMail.Contacts.ContactAddressKind.Other };
+
+        Assert.Equal("Newtown", contact.Address(slot).City);
+        Assert.Equal(slot.ToString(), contact.MailingAddress.ToString());
+        Assert.Contains("Oldtown", new[] { RecursiveAI.OneMail.Contacts.ContactAddressKind.Business, RecursiveAI.OneMail.Contacts.ContactAddressKind.Home, RecursiveAI.OneMail.Contacts.ContactAddressKind.Other }.Select(k => contact.Address(k).City));
+    }
+
     [Theory]
     [InlineData("Agenda:\r\n- budget", false)]
     [InlineData("Agenda:\n- budget", true)]

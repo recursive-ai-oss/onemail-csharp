@@ -325,14 +325,14 @@ public sealed class VCardToContactConverter : IItemConversion<Component, MapiMes
         // How Outlook 16 places ADR properties (observed by opening vCards in it; MS-OXVCARD 2.1.3.3.1 only gives the table): an address whose TYPE names
         // a slot takes it if it is free (work first, then home, then postal, which is the only one of the "other" types that names Other), and an address
         // that names none, or whose slot is taken, goes to the first free slot in the order Business, Home, Other. A fourth address has no slot.
+        // Of several that name one slot, the preferred one takes it (TYPE=pref; in 4.0 the lowest PREF, RFC 6350 5.3).
         private void ImportAddresses()
         {
             ContactSlot? mailing = null;
-            var overflow = new List<VCardAddress>();
             var placedBy = new Dictionary<VCardAddress, ContactSlot>(ReferenceEqualityComparer.Instance);
             // Read once: each read of the view makes new records, and the slot an address went to is remembered by record.
             VCardAddress[] addresses = [.. _v.Addresses];
-            foreach (VCardAddress a in addresses)
+            foreach (VCardAddress a in addresses.OrderBy(Preference))
             {
                 _used.Add(a.Property);
                 List<string> types = a.Types.Select(t => t.ToLowerInvariant()).ToList();
@@ -342,13 +342,9 @@ public sealed class VCardToContactConverter : IItemConversion<Component, MapiMes
                     SetAddress(w, a);
                     placedBy[a] = w;
                 }
-                else
-                {
-                    overflow.Add(a);
-                }
             }
 
-            foreach (VCardAddress a in overflow)
+            foreach (VCardAddress a in addresses.Where(a => !placedBy.ContainsKey(a)))
             {
                 ContactSlot? free = null;
                 foreach (ContactSlot candidate in new[] { ContactSlot.Business, ContactSlot.Home, ContactSlot.Other })
@@ -371,9 +367,9 @@ public sealed class VCardToContactConverter : IItemConversion<Component, MapiMes
                 }
             }
 
-            foreach (VCardAddress a in addresses)
+            foreach (VCardAddress a in addresses.Where(a => Preference(a) < int.MaxValue).OrderBy(Preference))
             {
-                if (mailing is null && placedBy.TryGetValue(a, out ContactSlot placed) && a.Types.Any(t => t.Equals("pref", StringComparison.OrdinalIgnoreCase)))
+                if (mailing is null && placedBy.TryGetValue(a, out ContactSlot placed))
                 {
                     mailing = placed;
                 }
@@ -408,6 +404,11 @@ public sealed class VCardToContactConverter : IItemConversion<Component, MapiMes
                 CopyMailing(sel);
             }
         }
+
+        // 1 is most preferred; an address with no preference comes last.
+        private static int Preference(VCardAddress a) =>
+            int.TryParse(a.Property.GetParameter("PREF"), NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n
+            : a.Types.Any(static t => t.Equals("pref", StringComparison.OrdinalIgnoreCase)) ? 1 : int.MaxValue;
 
         private string Part(MapiNamedProperty? n, ushort tag) =>
             (n is { } nn ? _m.Properties.Get(nn)?.AsString() : _m.Properties.Get(tag)?.AsString()) ?? string.Empty;
