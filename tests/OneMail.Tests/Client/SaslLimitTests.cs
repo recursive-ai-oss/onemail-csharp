@@ -90,6 +90,46 @@ public class SaslLimitTests
         }
     }
 
+    [Theory]
+    [InlineData(Protocol.Smtp)]
+    [InlineData(Protocol.Imap)]
+    [InlineData(Protocol.Pop3)]
+    public async Task ARefusedSignInLeavesTheConnectionForAnotherMethod(Protocol protocol)
+    {
+        // XOAUTH2's error challenge, then the refusal; then PLAIN on the same connection.
+        (string refused, string accepted) = protocol switch
+        {
+            Protocol.Smtp => ("535 5.7.8 no\r\n", "235 ok\r\n"),
+            Protocol.Imap => ("A0001 NO no\r\n", "A0002 OK done\r\n"),
+            _ => ("-ERR no\r\n", "+OK done\r\n"),
+        };
+        (ProtocolConnection c, ScriptedStream wire) = ClientTestSupport.Scripted(Greeting(protocol) + Challenge(protocol, "e30=") + refused + accepted, Insecure);
+        var first = new SaslXOAuth2("u", "t");
+        var second = new SaslPlain("u", "p");
+        switch (protocol)
+        {
+            case Protocol.Smtp:
+                var smtp = new SmtpRawConnection(c);
+                Assert.Equal(535, (await smtp.AuthenticateAsync(first, Ct)).Code);
+                Assert.Equal(235, (await smtp.AuthenticateAsync(second, Ct)).Code);
+                break;
+            case Protocol.Imap:
+                var imap = new ImapRawConnection(c);
+                await imap.ReadGreetingAsync(Ct);
+                Assert.False((await imap.AuthenticateAsync(first, Ct)).IsOk);
+                Assert.True((await imap.AuthenticateAsync(second, Ct)).IsOk);
+                break;
+            default:
+                var pop = new Pop3RawConnection(c);
+                await pop.ReadGreetingAsync(Ct);
+                Assert.False((await pop.AuthenticateAsync(first, Ct)).IsOk);
+                Assert.True((await pop.AuthenticateAsync(second, Ct)).IsOk);
+                break;
+        }
+
+        Assert.Contains("PLAIN", wire.SentText, StringComparison.Ordinal);
+    }
+
     // Repeats one line, cancelling after a number of reads. It ends after a bound, so that a client that does not look at the token
     // fails the test instead of hanging it.
     private sealed class FloodStream(string head, string line, int cancelAfter, CancellationTokenSource cts) : Stream
@@ -172,7 +212,7 @@ public class SaslLimitTests
             ProtocolConnection c = ProtocolConnection.FromStream(client, "localhost", Insecure);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Authenticate(protocol, c, new SaslCramMd5("u", "p"), cts.Token).WaitAsync(TimeSpan.FromSeconds(30), Ct));
             // Disposed: the pipe under it refuses further reads.
-            await Assert.ThrowsAsync<InvalidOperationException>(async () => await c.Reader.ReadLineAsync(Ct));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => c.Reader.ReadLineAsync(Ct).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Ct));
         }
     }
 
