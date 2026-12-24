@@ -30,18 +30,23 @@ public static class PgpKeySource
         }
     }
 
-    /// <summary>A source over a fixed list of certificates, matching by the address in each user ID.</summary>
+    /// <summary>
+    /// A source over a fixed list of certificates, matching by the address in each user ID. Copies of one certificate (the same primary key) are joined into one,
+    /// so that a revocation in any of them counts.
+    /// </summary>
     /// <param name="certificates">The certificates; the list is copied.</param>
     /// <returns>The source.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="certificates"/> is null.</exception>
     public static IPgpKeySource FromCertificates(IEnumerable<PgpCertificate> certificates)
     {
         ArgumentNullException.ThrowIfNull(certificates);
-        return new ListSource(certificates.ToList());
+        // Joined before any matching by address: the copy that carries a revocation need not name the address.
+        return new ListSource(PgpKeyCopies.Join(certificates));
     }
 
     /// <summary>
     /// Finds one certificate per address that can encrypt at <paramref name="at"/> (bound, unexpired, not revoked, with an encryption-capable key) and whose own key certified a User ID naming the address.
+    /// All copies of a key that the lookups return, for whichever address, are joined and judged as one certificate.
     /// </summary>
     /// <param name="source">Where to look.</param>
     /// <param name="addresses">The recipient addresses.</param>
@@ -55,12 +60,19 @@ public static class PgpKeySource
         ArgumentNullException.ThrowIfNull(addresses);
         var certificates = new List<PgpCertificate>();
         var missing = new List<string>();
+        var lookups = new List<(string Address, IReadOnlyList<PgpCertificate> Found)>();
         foreach (string address in addresses)
         {
-            IReadOnlyList<PgpCertificate> found = await source.FindAsync(address, cancellationToken).ConfigureAwait(false);
+            lookups.Add((address, await source.FindAsync(address, cancellationToken).ConfigureAwait(false)));
+        }
+
+        // Every answer is in before any key is judged: a revocation may arrive with the lookup of another address.
+        Dictionary<string, PgpCertificate> joined = PgpKeyCopies.Join(lookups.SelectMany(static l => l.Found)).ToDictionary(static c => Convert.ToHexString(c.Fingerprint), StringComparer.Ordinal);
+        foreach ((string address, IReadOnlyList<PgpCertificate> found) in lookups)
+        {
             // A User ID counts only when the certificate's own key certified it: an uncertified User ID packet can be added to anyone's public certificate,
             // and mail encrypted to the address would then go to the key of whoever added it.
-            PgpCertificate? usable = found.Where(c => c.UserIds.Any(u => PgpMimeProcessor.UserIdAddress(u).Equals(address, StringComparison.OrdinalIgnoreCase) && PgpUserIds.HasSelfSignature(c, u, at)))
+            PgpCertificate? usable = found.Select(c => joined[Convert.ToHexString(c.Fingerprint)]).Where(c => c.UserIds.Any(u => PgpMimeProcessor.UserIdAddress(u).Equals(address, StringComparison.OrdinalIgnoreCase) && PgpUserIds.HasSelfSignature(c, u, at)))
                 .FirstOrDefault(c => c.Keys.Any(k => k.StateAt(at) is { IsValid: true } st && (st.Usage & (PgpKeyUsage.EncryptCommunications | PgpKeyUsage.EncryptStorage)) != 0));
             if (usable is null)
             {

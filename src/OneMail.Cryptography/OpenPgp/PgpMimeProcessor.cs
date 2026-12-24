@@ -12,14 +12,17 @@ namespace RecursiveAI.OneMail.Cryptography.OpenPgp;
 /// <summary>Keys, passwords, time and limits for <see cref="PgpMimeProcessor"/>.</summary>
 public sealed class PgpOpenOptions
 {
+    private IReadOnlyList<PgpCertificate> _certificates = [];
+    private IReadOnlyList<PgpCertificate> _secretKeys = [];
+
     /// <summary>The reference time: signatures made after it, and keys expired by it, are not valid. Required: the library never reads a clock.</summary>
     public required DateTimeOffset Now { get; init; }
 
-    /// <summary>Certificates whose keys may have made the signatures. Which certificates to supply is the caller's trust decision: a signature is judged for the key that made it, nothing more. Default none.</summary>
-    public IReadOnlyList<PgpCertificate> Certificates { get; init; } = [];
+    /// <summary>Certificates whose keys may have made the signatures. Which certificates to supply is the caller's trust decision: a signature is judged for the key that made it, nothing more. Copies of one key (the same primary key), here or in <see cref="SecretKeys"/>, are judged as one certificate: a revocation in any of them counts. Default none.</summary>
+    public IReadOnlyList<PgpCertificate> Certificates { get => _certificates; init => _certificates = value; }
 
     /// <summary>Certificates with secret keys used to decrypt. Their own public parts also count as <see cref="Certificates"/>.</summary>
-    public IReadOnlyList<PgpCertificate> SecretKeys { get; init; } = [];
+    public IReadOnlyList<PgpCertificate> SecretKeys { get => _secretKeys; init => _secretKeys = value; }
 
     /// <summary>Passwords (UTF-8 octets) that unlock the secret keys.</summary>
     public IReadOnlyList<byte[]> KeyPasswords { get; init; } = [];
@@ -51,6 +54,19 @@ public sealed class PgpOpenOptions
 
     /// <summary>OneCrypto's packet limits; null means <see cref="OpenPgpLimits.Default"/>.</summary>
     public OpenPgpLimits? Limits { get; init; }
+
+    /// <summary>
+    /// These options with every copy of a key counted together: <see cref="Certificates"/> becomes one public certificate per primary key, from both lists,
+    /// and each secret key gains what the other copies hold. Made afresh for each call, since the caller's lists may change.
+    /// </summary>
+    internal PgpOpenOptions WithJoinedKeys()
+    {
+        List<PgpCertificate> all = [.. Certificates, .. SecretKeys];
+        var joined = (PgpOpenOptions)MemberwiseClone();
+        joined._certificates = PgpKeyCopies.Join(all.Select(static c => c.ToPublicCertificate()));
+        joined._secretKeys = [.. SecretKeys.Select(s => PgpKeyCopies.With(s, all))];
+        return joined;
+    }
 }
 
 /// <summary>
@@ -84,6 +100,7 @@ public static class PgpMimeProcessor
     {
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(options);
+        options = options.WithJoinedKeys();
         var result = new PgpResult(message);
         var layers = new List<PgpLayer>();
         var unprotectedParts = new List<string>();
@@ -871,7 +888,7 @@ public static class PgpMimeProcessor
     private static PgpReadOptions ReadOptions(PgpOpenOptions o, bool decrypt = false) => new()
     {
         Now = o.Now,
-        Certificates = [.. o.Certificates, .. o.SecretKeys],
+        Certificates = o.Certificates,
         SecretKeys = decrypt || o.SecretKeys.Count > 0 ? o.SecretKeys : [],
         KeyPasswords = o.KeyPasswords,
         MessagePasswords = o.MessagePasswords,
@@ -1252,6 +1269,7 @@ public static class PgpMimeProcessor
     {
         ArgumentNullException.ThrowIfNull(part);
         ArgumentNullException.ThrowIfNull(options);
+        options = options.WithJoinedKeys();
         var layer = new PgpLayer(PgpLayerKind.Encrypted) { Entity = part };
         var issues = new List<PgpIssue>();
         string? name = StripPgpSuffix(part.FileName);

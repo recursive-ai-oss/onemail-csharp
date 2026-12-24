@@ -160,7 +160,15 @@ public sealed class SmimeTests : IDisposable
             Chain = new ValidationOptions { TrustAnchors = [TrustAnchor.FromCertificate(SmimeIdentity.Root)], ReferenceTime = SmimeIdentity.Now },
         };
         SmimeSignerResult ok = SmimeTestOptions.Open(wire, anchored).Signers.Single();
-        Assert.Equal(SmimeChainStatus.Passed, ok.Chain);
+        // No revocation data is supplied, so the chain is good with a warning, and still trusted.
+        Assert.Equal(SmimeChainStatus.Warning, ok.Chain);
+        Assert.True(ok.IsTrusted);
+
+        var required = new SmimeOpenOptions
+        {
+            Chain = new ValidationOptions { TrustAnchors = [TrustAnchor.FromCertificate(SmimeIdentity.Root)], ReferenceTime = SmimeIdentity.Now, RevocationRequired = RevocationScope.EndEntity },
+        };
+        Assert.False(SmimeTestOptions.Open(wire, required).Signers.Single().IsTrusted);
         Assert.True(ok.IsValid);
 
         SmimeIdentity stranger = SmimeIdentity.Rsa("x@example.test");

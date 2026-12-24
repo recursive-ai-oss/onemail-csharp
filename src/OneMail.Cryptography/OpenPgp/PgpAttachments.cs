@@ -20,7 +20,7 @@ public sealed class PgpAttachedKey
     /// <summary>The attachment's file name, if it has one.</summary>
     public string? FileName { get; }
 
-    /// <summary>The public certificates the part holds; empty when it holds none that parse. Secret key material is never accepted.</summary>
+    /// <summary>The public certificates the part holds; empty when it holds none that parse. Secret key material is never accepted. Copies of one key are listed as they arrived: pass all of them on, so that a revocation among them counts.</summary>
     public IReadOnlyList<PgpCertificate> Certificates { get; }
 
     /// <summary>True when the part was inside the decrypted or verified content. Whether that content was authenticated is <see cref="PgpResult.IsAuthenticated"/>; either way the key is the sender's claim, not evidence.</summary>

@@ -44,6 +44,15 @@ public sealed class PgpWkdKeySource : IPgpKeySource
             return [];
         }
 
-        return [.. KeyDiscovery.ForAddress(found.Body, address).Certificates];
+        IReadOnlyList<PgpCertificate> all = KeyDiscovery.ReadAll(found.Body, null).Certificates;
+        List<PgpCertificate> joined = PgpKeyCopies.Join(all);
+        if (joined.Count == all.Count)
+        {
+            return [.. KeyDiscovery.ForAddress(found.Body, address).Certificates];
+        }
+
+        // Join before cutting to the address: a copy that only carries a revocation may have no User ID and would be cut away.
+        byte[] response = [.. joined.SelectMany(static c => c.ExportPublic())];
+        return [.. KeyDiscovery.ForAddress(response, address).Certificates];
     }
 }
