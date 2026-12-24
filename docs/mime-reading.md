@@ -145,6 +145,16 @@ syntax (addresses, identifiers, dates, `Content-*`) keep it as UTF-8 (RFC 6532),
 refused. A modified tree re-serialises only the entities on the path to a change; untouched entities, bodies, preambles and
 epilogues are copied from the source as ranges.
 
+No generated header line is longer than 998 bytes, the line end not counted (RFC 5322 §2.1.1). A field that folding can bring under
+the limit is only folded, if need be straight after the colon. Otherwise it is written in another form that reads back the same:
+free text as RFC 2047 encoded words (also where UTF-8 headers were asked for), a long display name as encoded words, long
+`Content-Type` and `Content-Disposition` parameters as RFC 2231 continuations, and `Content-Location` and `Thread-Index` split by
+white space, which readers take out again (RFC 2557 §4.4.1; base64). Anything else, such as an address, a message identifier or
+a `List-*` URL of about 1,000 bytes, has no other form: `MimeWriter`, `MimeHeader` and so `OutgoingMessage` throw
+`ArgumentException`. Replies and forwards leave such an identifier of the original out and report it
+(`InvalidMessageIdDropped`); conversions leave it out and report it (see [`conversion.md`](conversion.md#header-lines)). Header
+fields copied as bytes from a message that was read are not changed.
+
 ### Delimiter lines in an edited tree
 
 RFC 2046 section 5.1.1 gives the line end in front of a delimiter line to the delimiter. When parts are added, removed, moved or

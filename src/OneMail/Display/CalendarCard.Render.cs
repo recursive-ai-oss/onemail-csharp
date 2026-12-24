@@ -123,7 +123,8 @@ public sealed partial class CalendarCard
         Line(sb, CalendarCardStrings.Where, Location is null ? null : DisplayText.Isolate(Location));
         foreach (CalendarCardLink l in Links)
         {
-            Line(sb, l.Label, l.Url);
+            // The same cleaning as in ToHtml: a host or a mail address can hold characters that reorder the rest of the line.
+            Line(sb, l.Label, DisplayText.Clean(l.Url, marks: false));
         }
 
         Line(sb, CalendarCardStrings.Organizer, Organizer);

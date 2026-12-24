@@ -4,6 +4,13 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [1.0.5] - Unreleased
+
+### Fixed
+
+- Writing and composing: a very long word in a subject, display name, file name or other field could give a header line over the 998 bytes RFC 5322 allows. Such fields are now encoded or split; an address, message identifier or URL that cannot be is refused with `ArgumentException`, or left out and reported in replies and conversions.
+- Calendar card: `ToText()` showed link URLs with characters that can reorder the rest of the line.
+
 ## [1.0.4] - 2026-12-24
 
 ### Security

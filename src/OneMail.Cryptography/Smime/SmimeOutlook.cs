@@ -73,7 +73,7 @@ public static class SmimeOutlook
         }
 
         var item = new MapiMailItem(message, new MailProvenance(MailFormat.Unknown, null, null, 0, 0, 0));
-        if (item.From.Count > 0 && entity.Headers.GetFirst("From") is null)
+        if (item.From.Count > 0 && item.From[0].Address.Length <= 320 && entity.Headers.GetFirst("From") is null)
         {
             entity.Headers.Add("From", CopiedHeader.Clean(item.From[0].Address));
         }

@@ -48,7 +48,7 @@ public static class FidelityMatrix
     [
         "AddressSpellingFromTransportHeader", "AddressUnresolved", "AttachmentByReference", "AttachmentWithoutData", "BccNotWritten", "BodyLineBreaksNormalized",
         "CompositeTypeOnFlatData", "DateBeforeFileTimeEpoch", "DateFromDeliveryTime", "DateSubSecondDropped", "DefaultValueNotWritten", "EmbeddedMessageTooDeep",
-        "EmptyValueNotWritten", "ExchangeAddressWrittenAsSmtp", "HtmlFromRtf", "InvalidMediaType", "MessageClassNotCarried", "NamedPropertyValueSetAside",
+        "EmptyValueNotWritten", "ExchangeAddressWrittenAsSmtp", "HeaderLineTooLong", "HtmlFromRtf", "InvalidMediaType", "MessageClassNotCarried", "NamedPropertyValueSetAside",
         "NoInternetMapping", "ReplyToUnresolved", "RtfCarriedAsTextRtf", "RtfRedundant", "RtfUndecodable", "StoreBookkeeping", "SubjectPrefixMarkerRemoved",
         "SubjectWhitespaceTrimmed", "TextFromRtf", "TransportHeaderLineSkipped", "TransportHeaderOverridden", "TransportHeadersNotUsed", "TransportHeadersRewritten", "ValueOutOfRange",
     ];
@@ -82,7 +82,7 @@ public static class FidelityMatrix
 
     private static readonly string[] OlmToCard = ["MemberName", "NotAContact", "Unmapped"];
 
-    private static readonly string[] OlmToMime = ["AddressUnresolved", "AttachmentWithoutData", "BccNotWritten", "ConversationTopicWhitespaceTrimmed", "DateZoneNotStored", "EmbeddedMessageAsData", "Unmapped", "OlmFieldDiffersFromSource"];
+    private static readonly string[] OlmToMime = ["AddressUnresolved", "AttachmentWithoutData", "BccNotWritten", "ConversationTopicWhitespaceTrimmed", "DateZoneNotStored", "EmbeddedMessageAsData", "HeaderLineTooLong", "Unmapped", "OlmFieldDiffersFromSource"];
 
     private static readonly string[] Forms = [.. Enum.GetNames<Calendar.Forms.FormLossKind>().Where(n => n != "None").Select(n => "Form" + n)];
 

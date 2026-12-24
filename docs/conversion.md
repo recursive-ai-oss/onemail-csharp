@@ -256,12 +256,18 @@ dropped silently: each case has its entry, and `tools/oxocal` counts them (`docs
 codes (folders, flags, keywords, mbox line endings). The matrix of what each source and target carries, and those codes, are in
 [`fidelity.md`](fidelity.md).
 
+## Header lines
+
+No header line written is longer than 998 bytes (see [Writing](mime-reading.md#writing)). A field, an address or a message
+identifier that cannot be written that way is left out and reported (`HeaderLineTooLong`, or `AddressUnresolved` and
+`ReplyToUnresolved` for an address).
+
 ## Loss codes
 
 `AddressSpellingFromTransportHeader`, `AddressUnresolved`, `AttachmentByReference`, `AttachmentIncomplete`, `AttachmentWithoutData`, `BccNotWritten`,
 `BodyLineBreaksNormalized`, `CompositeTypeOnFlatData`, `DateBeforeFileTimeEpoch`, `DateFromDeliveryTime`, `DateSubSecondDropped`, `DateZoneNotStored`,
 `DefaultValueNotWritten`, `EmbeddedMessageTooDeep`, `EmptyValueNotWritten`, `ExchangeAddressWrittenAsSmtp`, `ExtraAuthorsNotMapped`,
-`GroupFlattened`, `HtmlFromRtf`, `InReplyToFirstOnly`, `InvalidMediaType`, `MessageClassNotCarried`, `NamedPropertyValueSetAside`,
+`GroupFlattened`, `HeaderLineTooLong`, `HtmlFromRtf`, `InReplyToFirstOnly`, `InvalidMediaType`, `MessageClassNotCarried`, `NamedPropertyValueSetAside`,
 `NoInternetMapping`, `PartHeaderNotMapped`, `PartsTooDeep`, `RepeatedHeaderNotMapped`, `ReplyToUnresolved`, `RtfCarriedAsTextRtf`,
 `RtfRedundant`, `RtfUndecodable`, `SignatureNotVerifiable`, `SourceDamaged`, `SourceLimit`, `SourceTruncated`, `StoreBookkeeping`, `SubjectPrefixMarkerRemoved`,
 `SubjectWhitespaceTrimmed`, `TextFromRtf`, `ThreadIndexNotBase64`, `TransportHeaderLineSkipped`, `TransportHeaderOverridden`,

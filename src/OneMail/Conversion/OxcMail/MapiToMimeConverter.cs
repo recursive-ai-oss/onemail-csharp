@@ -174,10 +174,10 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
             }
 
             final.Add(("MIME-Version", "1.0", false));
-            for (int i = 0; i < final.Count; i++)
+            int at = 0;
+            foreach ((string name, string value, bool wire) in final)
             {
-                HeaderValueForm form = final[i].Wire ? HeaderValueForm.Wire : HeaderValueForm.Text;
-                root.Headers.Insert(i, new MimeHeader(final[i].Name, OneLine(final[i].Value), "\r\n"u8, form));
+                HeaderLines.Insert(root, ref at, name, OneLine(value), wire ? HeaderValueForm.Wire : HeaderValueForm.Text, report, "mapi", path);
             }
 
             _ = anyAttachments;
@@ -457,7 +457,7 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
                     type = "application/octet-stream";
                 }
 
-                if (!IsMediaType(type))
+                if (!IsMediaType(type) || type!.Length > 255)
                 {
                     if (!string.IsNullOrEmpty(type))
                     {
@@ -480,12 +480,12 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
             part.Headers.Add("Content-Disposition", dispType + (fileName is null ? string.Empty : MimeHeaderValue.Parameter("filename", OneLine(fileName))));
             if (cid is not null)
             {
-                part.Headers.Add("Content-ID", "<" + OneLine(cid) + ">");
+                HeaderLines.Add(part, "Content-ID", "<" + OneLine(cid) + ">", report, "mapi", where);
             }
 
             if (!string.IsNullOrWhiteSpace(location))
             {
-                part.Headers.Add("Content-Location", OneLine(location));
+                HeaderLines.Add(part, "Content-Location", OneLine(location), report, "mapi", where);
             }
 
             foreach (MapiProperty p in a.Properties)
@@ -573,14 +573,14 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
                 var list = new List<string>();
                 foreach (byte[] e in OneOffEntryId.ParseList(replyTo.GetBytes().Span))
                 {
-                    if (OneOffEntryId.TryParse(e, out string name, out string type, out string address) && string.Equals(type, "SMTP", StringComparison.OrdinalIgnoreCase) && address.Length > 0 && FieldSyntax.IsSingleAddress(address.Trim()))
+                    if (OneOffEntryId.TryParse(e, out string name, out string type, out string address) && string.Equals(type, "SMTP", StringComparison.OrdinalIgnoreCase) && address.Length > 0 && MimeWriterSupport.FitsAsToken(address) && FieldSyntax.IsSingleAddress(address.Trim()))
                     {
                         list.Add(FormatMailbox(name, address));
                     }
                     else
                     {
                         // MS-OXCMAIL 2.1.3.1.2 would look up an address-book EntryID in the directory; without one the address is not known.
-                        report.Add("mapi", "PidTagReplyRecipientEntries", LossKind.Dropped, "ReplyToUnresolved", "A reply-to entry is not a one-off SMTP address and cannot be resolved without a directory.", path);
+                        report.Add("mapi", "PidTagReplyRecipientEntries", LossKind.Dropped, "ReplyToUnresolved", "A reply-to entry is not a one-off SMTP address and cannot be resolved without a directory, or its address is too long for a header line.", path);
                     }
                 }
 
@@ -786,7 +786,11 @@ public sealed class MapiToMimeConverter : IItemConversion<MapiMessage, MimeEntit
                     continue;
                 }
 
-                if (a.Smtp is not null && !FieldSyntax.IsSingleAddress(a.Smtp.Trim()))
+                if (a.Smtp is not null && !MimeWriterSupport.FitsAsToken(a.Smtp))
+                {
+                    report.Add("mapi", header, LossKind.Dropped, "AddressUnresolved", "The stored address is too long for a header line, so it is not written.", path);
+                }
+                else if (a.Smtp is not null && !FieldSyntax.IsSingleAddress(a.Smtp.Trim()))
                 {
                     report.Add("mapi", header, LossKind.Dropped, "AddressUnresolved", "The stored address holds characters that would read as more than one address, so it is not written.", path);
                 }
