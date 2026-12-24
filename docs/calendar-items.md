@@ -44,7 +44,9 @@ give `DTSTART;TZID=`. `WKST` is always written (OC4) and `INTERVAL` is omitted w
 Mapped: UID (from the global object ID, OC5), DTSTAMP, DTSTART/DTEND with TZID or UTC or DATE (all-day), SUMMARY, LOCATION, DESCRIPTION,
 CLASS, PRIORITY, TRANSP and `X-MICROSOFT-CDO-BUSYSTATUS`, SEQUENCE, CREATED, LAST-MODIFIED, ORGANIZER, ATTENDEE (CN, ROLE, PARTSTAT, RSVP),
 VALARM from the reminder, RRULE/EXDATE/RDATE, exceptions, VTIMEZONE from the item's definition. Everything else is in the report
-(`NoIcalMapping`, store bookkeeping as `Internal`).
+(`NoIcalMapping`, store bookkeeping as `Internal`). An exception's VEVENT carries the reminder and categories it has in Outlook, including those it
+takes from the series (MS-OXOCAL 2.2.10.2; values its ExceptionInfo block does not override), since a VEVENT with a RECURRENCE-ID stands on its own. A task reminder is a VALARM with a date-time
+TRIGGER (`PidLidReminderTime`, MS-OXORMDR 3.1.4.1.1).
 
 A sender who is not the organizer (a delegate) is written as `SENT-BY` on `ORGANIZER`, or on the answering `ATTENDEE` of a reply (RFC 5545
 3.2.18), and on meetings also as `X-MS-OLK-SENDER` (MS-OXCICAL 2.1.3.1.1.20.61), unless the Microsoft extensions are off. `SENT-BY` has no name, so
@@ -62,6 +64,20 @@ organizer the recipient (OC11). Attendees are recipients (type from ROLE and CUT
 reported (OC12). A VTODO's series uses the same templates, without a zone.
 A floating time or a date takes UTC (`FloatingTimeAssumedUtc`, OC3). A task's UID must fit the 16-byte `PidLidTaskGlobalId`: a UID of ours
 (32 hex digits, `@onemail`) comes back unchanged, any other is replaced by a derived GUID and reported (`UidReplacedByGuid`).
+
+### Reminders, categories and contacts
+
+An alarm with `ACTION:NONE` means no reminder and is skipped.
+
+- **Events.** A duration TRIGGER is the reminder's minutes; a date-time TRIGGER is its distance from DTSTART (MS-OXCICAL 2.1.3.1.1.20.62). On a
+  series a date-time TRIGGER is reported as approximated, because the interval applies before every occurrence.
+- **Tasks.** The reminder is the instant the alarm fires (`PidLidReminderSet`, `PidLidReminderTime`, `PidLidReminderSignalTime`): the TRIGGER date-time,
+  or the duration counted from DTSTART, or from DUE with `RELATED=END`. A date, a floating time or an unknown zone names no instant; such an alarm,
+  and one on a completed or cancelled task, is reported and not written.
+- **Changed occurrences.** An override's alarms are its own (RFC 5545 3.6.1): a reminder that differs from the series', or none, is written to the
+  exception block and its embedded message; an override that repeats the series' alarms inherits them. Outlook keeps no reminder on one occurrence
+  of a series that has none (MS-OXORMDR 2.2.1.1), and an exception has its series' categories and contacts (MS-OXOCAL 2.2.10.2), so those are
+  reported. An override whose alarms cannot be read keeps the series' reminder, and the alarm is reported.
 
 ## How it is checked
 

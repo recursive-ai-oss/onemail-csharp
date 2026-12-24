@@ -543,22 +543,7 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
                 e.SetText("STATUS", "CANCELLED");   // RFC 5546 §3.2.5
             }
 
-            if (m.Properties.Get(Keywords) is { } kw && kw.ValueCount > 0)
-            {
-                List<string> words = [];
-                for (int i = 0; i < kw.ValueCount; i++)
-                {
-                    if (kw.AsString(m.String8Encoding, null, i) is { Length: > 0 } w)
-                    {
-                        words.Add(ContentValues.Escape(w));
-                    }
-                }
-
-                if (words.Count > 0)
-                {
-                    e.Component.Add(new Calendar.ContentProperty("CATEGORIES", string.Join(',', words)));
-                }
-            }
+            Categories(e, m);
 
             if (m.Properties.Get(MapiPid.CreationTime, MapiType.Time)?.AsTime() is { } ct)
             {
@@ -573,18 +558,43 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
 
         internal static readonly MapiNamedProperty Keywords = new(MapiPropertySets.PublicStrings, "Keywords");
 
+        private static void Categories(IcsComponent e, MapiMessage m)
+        {
+            if (m.Properties.Get(Keywords) is not { } kw)
+            {
+                return;
+            }
+
+            List<string> words = [];
+            for (int i = 0; i < kw.ValueCount; i++)
+            {
+                if (kw.AsString(m.String8Encoding, null, i) is { Length: > 0 } w)
+                {
+                    words.Add(ContentValues.Escape(w));
+                }
+            }
+
+            if (words.Count > 0)
+            {
+                e.Component.Add(new Calendar.ContentProperty("CATEGORIES", string.Join(',', words)));
+            }
+        }
+
         // PidTagHtml is binary; the code page is not stored with it here, so UTF-8 is read (the importer writes UTF-8).
         private static string? HtmlText(MapiProperty p) => p.Type == MapiType.Binary ? Encoding.UTF8.GetString(p.GetBytes().Span) : p.AsString();
 
         private void Alarm(Calendar.Component ev)
         {
-            if (!a.ReminderSet)
+            if (a.ReminderSet)
             {
-                return;
+                Reminder(ev, a.ReminderMinutes);
             }
+        }
 
+        private static void Reminder(Calendar.Component ev, long? delta)
+        {
             // MS-OXCICAL 2.1.3.1.1.20.62: 0x5AE980E1 stands for the 15-minute default.
-            int minutes = a.ReminderMinutes is { } d and not 0x5AE980E1 ? d : 15;
+            long minutes = delta is { } d and not 0x5AE980E1 ? d : 15;
             Calendar.Component al = new("VALARM");
             al.Add(new Calendar.ContentProperty("TRIGGER", "-PT" + minutes.ToString(CultureInfo.InvariantCulture) + "M"));
             al.Add(new Calendar.ContentProperty("ACTION", "DISPLAY"));
@@ -626,13 +636,19 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
                 e.Component.Add(new Calendar.ContentProperty("TRANSP", b is 0 or 4 ? "TRANSPARENT" : "OPAQUE"));
             }
 
-            if (x.Info.ReminderSet == true && x.Info.ReminderDelta is { } rd)
+            // MS-OXOCAL 2.2.10.2: an exception has its series' categories (PidNameKeywords on the embedded message is not used),
+            // and the reminder values its ExceptionInfo does not override are the series'.
+            Categories(e, a.Message);
+            if (a.ReminderSet)
             {
-                Calendar.Component al = new("VALARM");
-                al.Add(new Calendar.ContentProperty("TRIGGER", "-PT" + rd.ToString(CultureInfo.InvariantCulture) + "M"));
-                al.Add(new Calendar.ContentProperty("ACTION", "DISPLAY"));
-                al.Add(new Calendar.ContentProperty("DESCRIPTION", "Reminder"));
-                ev.Add(al);
+                if (x.Info.ReminderSet != false)
+                {
+                    Reminder(ev, (long?)x.Info.ReminderDelta ?? a.ReminderMinutes);
+                }
+            }
+            else if (x.Info.ReminderSet == true && x.Info.ReminderDelta is { } rd)
+            {
+                Reminder(ev, rd);
             }
 
             if (em is not null)
@@ -808,17 +824,32 @@ public sealed class MapiToIcsConverter : IItemConversion<MapiMessage, Calendar.C
                 }
             }
 
+            // MS-OXORMDR 3.1.4.1.1: PidLidReminderTime is when the reminder was set to fire; the signal time moves when it is snoozed.
+            DateTimeOffset? signal = m.Properties.Get(OutlookNames.ReminderSignalTime, MapiType.Time)?.AsTime();
+            DateTimeOffset? fires = t.ReminderSet ? t.ReminderTime ?? signal : null;
+            if (fires is { } at)
+            {
+                Calendar.Component al = new("VALARM");
+                todo.Add(al);
+                new IcsComponent(al).SetTime("TRIGGER", new IcsTime(DateTime.SpecifyKind(at.UtcDateTime, DateTimeKind.Utc), IcsTimeKind.Utc));
+                al.FindProperty("TRIGGER")!.Parameters.Set("VALUE", "DATE-TIME");
+                al.Add(new Calendar.ContentProperty("ACTION", "DISPLAY"));
+                al.Add(new Calendar.ContentProperty("DESCRIPTION", "Reminder"));
+            }
+
             foreach (MapiProperty p in m.Properties)
             {
                 if (p.Name is { } n)
                 {
-                    if (TaskCarried.Contains(n) || n == Exporter.Keywords)
+                    bool written = fires is not null && (n == OutlookNames.ReminderSet || n == OutlookNames.ReminderTime || (n == OutlookNames.ReminderSignalTime && signal == fires));
+                    if (written || TaskCarried.Contains(n) || n == Exporter.Keywords)
                     {
                         continue;
                     }
 
                     // A reminder that is off is nothing to lose.
-                    bool derived = Derived.Contains(n) || (!t.ReminderSet && (n == OutlookNames.ReminderSet || n == OutlookNames.ReminderDelta));
+                    bool snooze = n == OutlookNames.ReminderSignalTime && fires is not null;
+                    bool derived = (Derived.Contains(n) && !snooze) || (fires is not null && n == OutlookNames.ReminderDelta) || (!t.ReminderSet && (n == OutlookNames.ReminderSet || n == OutlookNames.ReminderDelta));
                     report.Add("mapi", n.ToString(), derived ? LossKind.Internal : LossKind.Dropped, derived ? "DerivedProperty" : "NoIcalMapping",
                         derived ? "Recomputed from the iCalendar fields on import." : "MS-OXCICAL maps no VTODO field from this property.");
                     continue;

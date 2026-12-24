@@ -410,6 +410,18 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
 
     private static DateTime UtcOf(IcsTime t, ItemZone zone) => t.Kind == IcsTimeKind.Utc ? t.Value : zone.ToUtc(t.Value);
 
+    // The instant a time names, or null for a date, a floating time or a zone that is not known.
+    private static DateTime? InstantOf(IcsTime t, TimeZoneResolver zones) => t.Kind switch
+    {
+        IcsTimeKind.Utc => t.Value,
+        IcsTimeKind.Zoned => zones.Resolve(t.TzId)?.ToUtc(t.Value, out _),
+        _ => null,
+    };
+
+    // ACTION:NONE marks "no reminder"; some programs give it a date-time TRIGGER decades back, which must not become one.
+    private static IEnumerable<IcsComponent> Alarms(IcsComponent item) =>
+        item.Alarms.Where(a => !string.Equals(a.Component.FindProperty("ACTION")?.Value, "NONE", StringComparison.OrdinalIgnoreCase));
+
     private static readonly byte[] GoidHeader = [0x04, 0x00, 0x00, 0x00, 0x82, 0x00, 0xE0, 0x00, 0x74, 0xC5, 0xB7, 0x10, 0x1A, 0x82, 0xE0, 0x08];
 
     // MS-OXCICAL 2.1.3.1.1.20.26: a UID that is the hex of a GlobalObjectId goes back to its bytes; any other UID is carried inside a "vCal-Uid" payload.
@@ -454,6 +466,7 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
     {
         private readonly Props _p = new();
         private ItemZone _zone = ItemZone.Utc(zones);
+        private int? _reminder;
         private bool _allDay;
         private static readonly HashSet<string> Consumed = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -532,6 +545,8 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
                 _p.Int(0x3FDE, 65001);
             }
 
+            // The exceptions of a series are compared with its reminder; Alarm() reports on it in its place.
+            _reminder = ReminderOf(ev, ev.Start is { } first ? UtcOf(first, _zone) : null, new LossReport());
             Recurrence(startLocal, endLocal, s);
             Meta();
             People();
@@ -1020,6 +1035,11 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
                     info.BusyStatus = string.Equals(tr, "TRANSPARENT", StringComparison.OrdinalIgnoreCase) ? 0u : 2u;
                 }
 
+                if (o is not null)
+                {
+                    ExceptionExtras(o, info, _zone.ToUtc(s));
+                }
+
                 r.Exceptions.Add(info);
                 if (o is not null)
                 {
@@ -1053,6 +1073,15 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
             if (info.BusyStatus is { } b)
             {
                 mp.NInt(OutlookNames.BusyStatus, (int)b);
+            }
+
+            if (info.ReminderSet is { } set)
+            {
+                mp.NBool(OutlookNames.ReminderSet, set);
+                if (info.ReminderDelta is { } delta)
+                {
+                    mp.NInt(OutlookNames.ReminderDelta, (int)delta);
+                }
             }
 
             if (o.Description is { } d)
@@ -1496,31 +1525,109 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
 
         private void Alarm()
         {
-            IcsComponent? al = ev.Alarms.FirstOrDefault(a => a.Trigger is not null);
-            if (al?.Trigger is { } t)
+            if (ReminderOf(ev, ev.Start is { } s ? UtcOf(s, _zone) : null, report) is { } minutes)
             {
-                int minutes = t.Offset is { } off ? (int)Math.Abs(off.ToTimeSpan().TotalMinutes) : 15;
-                if (t.Offset is { Negative: false })
-                {
-                    report.Add("ics", "VALARM", LossKind.Approximated, "AlarmAfterStart", "An alarm after the start is stored as a reminder before it (Outlook reminders are only 'before').");
-                }
-
-                if (t.RelatedToEnd)
-                {
-                    report.Add("ics", "VALARM", LossKind.Approximated, "AlarmRelatedToEnd", "An alarm related to the end is stored relative to the start.");
-                }
-
                 _p.NBool(OutlookNames.ReminderSet, true);
                 _p.NInt(OutlookNames.ReminderDelta, minutes);
+                if (ev.RecurrenceRules.Count > 0 && Alarms(ev).First(a => a.Trigger is not null).Trigger is { Absolute: not null })
+                {
+                    report.Add("ics", "VALARM", LossKind.Approximated, "NoMapiMapping", "An alarm at a fixed time fires once; an Outlook series has one interval before each occurrence, taken from the first.");
+                }
             }
-            else if (ev.Alarms.Any())
+        }
+
+        // The reminder of a VEVENT in minutes before its start, from its first VALARM that has a TRIGGER.
+        private int? ReminderOf(IcsComponent item, DateTime? startUtc, LossReport losses)
+        {
+            int? minutes = null;
+            IcsComponent? al = Alarms(item).FirstOrDefault(a => a.Trigger is not null);
+            if (al?.Trigger is { } t)
             {
-                report.Add("ics", "VALARM", LossKind.Dropped, "AlarmWithoutTrigger", "A VALARM without a usable TRIGGER was not converted.");
+                if (t.Offset is { } off)
+                {
+                    minutes = (int)Math.Abs(off.ToTimeSpan().TotalMinutes);
+                    if (!off.Negative)
+                    {
+                        AlarmAfterStart(losses);
+                    }
+
+                    if (t.RelatedToEnd)
+                    {
+                        losses.Add("ics", "VALARM", LossKind.Approximated, "AlarmRelatedToEnd", "An alarm related to the end is stored relative to the start.");
+                    }
+                }
+                else if (t.Absolute is { } at && InstantOf(at, zones) is { } fires && startUtc is { } start)
+                {
+                    // MS-OXCICAL 2.1.3.1.1.20.62: a date-time TRIGGER is stored as its distance from DTSTART.
+                    double before = (start - fires).TotalMinutes;
+                    minutes = (int)Math.Abs(before);
+                    if (before <= -1)
+                    {
+                        AlarmAfterStart(losses);
+                    }
+                }
+                else
+                {
+                    losses.Add("ics", "VALARM", LossKind.Dropped, "AlarmWithoutTrigger", "A VALARM with a date-time TRIGGER needs its time zone and a DTSTART to count from; it was not converted.");
+                }
+            }
+            else if (Alarms(item).Any())
+            {
+                losses.Add("ics", "VALARM", LossKind.Dropped, "AlarmWithoutTrigger", "A VALARM without a usable TRIGGER was not converted.");
             }
 
-            if (ev.Alarms.Count() > 1)
+            if (Alarms(item).Count() > 1)
             {
-                report.Add("ics", "VALARM", LossKind.Dropped, "AdditionalAlarms", "Outlook keeps one reminder; the first alarm was converted.");
+                losses.Add("ics", "VALARM", LossKind.Dropped, "AdditionalAlarms", "Outlook keeps one reminder; the first alarm was converted.");
+            }
+
+            return minutes;
+        }
+
+        private static void AlarmAfterStart(LossReport losses) =>
+            losses.Add("ics", "VALARM", LossKind.Approximated, "AlarmAfterStart", "An alarm after the start is stored as a reminder before it (Outlook reminders are only 'before').");
+
+        // What a changed occurrence says about its reminder, categories and contacts that differs from its series.
+        private void ExceptionExtras(IcsComponent o, ExceptionInfo info, DateTime startUtc)
+        {
+            string which = o.Component.FindProperty("RECURRENCE-ID")?.Value ?? "(unknown)";
+            // Programs repeat the series' alarm on an override; that is the inherited reminder, whatever the override's start is.
+            bool repeated = o.Alarms.Select(a => a.Trigger).SequenceEqual(ev.Alarms.Select(a => a.Trigger));
+            if (_reminder is null)
+            {
+                if (!repeated && Alarms(o).Any())
+                {
+                    // MS-OXORMDR 2.2.1.1: a series without a reminder turns reminders off for its exceptions too.
+                    report.Add("ics", "VALARM", LossKind.Dropped, "NoMapiMapping", $"The override {which} has an alarm and its series has no reminder; Outlook keeps no reminder for one occurrence of such a series.");
+                }
+            }
+            else if (!repeated)
+            {
+                // RFC 5545 3.6.1: an override's alarms are its own, so one without a VALARM has no reminder.
+                int? own = ReminderOf(o, startUtc, report);
+                // Alarms that could not be read are reported, and leave the series' reminder rather than none.
+                if (own != _reminder && (own is not null || !Alarms(o).Any()))
+                {
+                    info.Overrides |= ExceptionOverrides.ReminderSet;
+                    info.ReminderSet = own is not null;
+                    if (own is { } minutes)
+                    {
+                        info.Overrides |= ExceptionOverrides.ReminderDelta;
+                        info.ReminderDelta = (uint)minutes;
+                    }
+                }
+            }
+
+            // MS-OXOCAL 2.2.10.2: an exception takes its categories and contacts from the series.
+            if (!new HashSet<string>(o.Categories, StringComparer.OrdinalIgnoreCase).SetEquals(ev.Categories))
+            {
+                report.Add("ics", "CATEGORIES", LossKind.Dropped, "NoMapiMapping", $"The override {which} has other categories than its series; an Outlook exception has the categories of its series.");
+            }
+
+            List<string> contacts = o.Component.FindProperties("CONTACT").Select(p => p.GetText()).ToList();
+            if (contacts.Count > 0 && !contacts.SequenceEqual(ev.Component.FindProperties("CONTACT").Select(p => p.GetText())))
+            {
+                report.Add("ics", "CONTACT", LossKind.Dropped, "NoMapiMapping", $"The override {which} has its own CONTACT, which an Outlook exception cannot hold.");
             }
         }
 
@@ -1665,8 +1772,63 @@ public sealed class IcsToMapiConverter : IItemConversion<IcsComponent, MapiMessa
             }
 
             ReportSubComponents(todo, report);
+            Reminder(p, ts);
 
             return p.Message;
+        }
+
+        // MS-OXORMDR 3.1.4.1.1: a task's reminder is the instant it fires, not an interval before a start.
+        private void Reminder(Props p, int status)
+        {
+            List<IcsComponent> alarms = Alarms(todo).ToList();
+            if (alarms.Count == 0)
+            {
+                return;
+            }
+
+            if (status is 2 or 4)
+            {
+                report.Add("ics", "VALARM", LossKind.Dropped, "NoMapiMapping", "A completed or cancelled task is given no reminder.");
+                return;
+            }
+
+            foreach (IcsComponent alarm in alarms)
+            {
+                if (alarm.Trigger is { } trigger && FiresAt(trigger) is { } utc)
+                {
+                    p.NBool(OutlookNames.ReminderSet, true);
+                    p.NTime(OutlookNames.ReminderTime, utc);
+                    p.NTime(OutlookNames.ReminderSignalTime, utc);
+                    p.NInt(OutlookNames.ReminderDelta, 0);
+                    if (alarms.Count > 1)
+                    {
+                        report.Add("ics", "VALARM", LossKind.Dropped, "AdditionalAlarms", "Outlook keeps one reminder; the first usable alarm was converted.");
+                    }
+
+                    return;
+                }
+            }
+
+            report.Add("ics", "VALARM", LossKind.Dropped, "AlarmWithoutTrigger", "The instant the alarm fires is not known: it needs a TRIGGER date-time, or a DTSTART or DUE (RELATED=END) with a time and a known zone.");
+        }
+
+        private DateTime? FiresAt(IcsTrigger trigger)
+        {
+            if (trigger.Absolute is { } at)
+            {
+                return InstantOf(at, zones);
+            }
+
+            if (trigger.Offset is not { } off || (trigger.RelatedToEnd ? todo.Due : todo.Start) is not { } anchor || InstantOf(anchor, zones) is null)
+            {
+                return null;
+            }
+
+            // RFC 5545 3.3.6: weeks and days are days on the clock, the rest is exact time.
+            int sign = off.Negative ? -1 : 1;
+            IcsTime day = anchor with { Value = OutlookMinutes.Add(anchor.Value, TimeSpan.FromDays(sign * Math.Min((off.Weeks * 7.0) + off.Days, 1_000_000))) };
+            double seconds = sign * ((off.Hours * 3600.0) + (off.Minutes * 60.0) + off.Seconds);
+            return InstantOf(day, zones) is { } utc ? OutlookMinutes.Add(utc, TimeSpan.FromSeconds(Math.Clamp(seconds, -1e11, 1e11))) : null;
         }
 
         // A task's series is days only (MS-OXOTASK): the same templates as an appointment's, dates without a zone.

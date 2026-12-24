@@ -193,7 +193,7 @@ Codes added by these two converters:
 | Code | Kind | Direction | Meaning |
 |---|---|---|---|
 | `NoIcalMapping` | Dropped | item to ICS | the MAPI property has no iCalendar form in MS-OXCICAL |
-| `NoMapiMapping` | Dropped | ICS to item | the iCalendar property has no MAPI form in MS-OXCICAL; a component of the calendar other than `VEVENT`, `VTODO` and `VTIMEZONE`, or of a task or override other than `VALARM`, is not converted; or an override differs from its series in its people (below) |
+| `NoMapiMapping` | Dropped | ICS to item | the iCalendar property has no MAPI form in MS-OXCICAL; a component of the calendar other than `VEVENT`, `VTODO` and `VTIMEZONE`, or of a task or override other than `VALARM`, is not converted; or an override differs from its series in its people (below); a reminder of an override whose series has none, the other categories or contacts of an override, or the reminder of a completed or cancelled task. Approximated: a date-time TRIGGER on a series |
 | `DerivedProperty` | Internal | both | a property the other side recomputes (end time from duration, clean global object ID) |
 | `StoreBookkeeping` | Internal | item to ICS | entry IDs, search keys, flags |
 | `MessageClassNotCarried` | Dropped | item to ICS | the class is not an appointment, meeting or task |
@@ -212,7 +212,7 @@ Codes added by these two converters:
 | `UnsupportedCalendar` | Dropped | item to ICS | a recurrence in another calendar (Hijri, Hebrew and the like) or a pattern with no iCalendar form: written as a single event |
 | `AttachmentNotCarried` | Dropped | item to ICS | an attachment of the item other than an exception object: iCalendar attachments by value are not written |
 | `AttendeeWithoutAddress` | Approximated | ICS to item | an ATTENDEE without a mailto address is kept by name only |
-| `AdditionalAlarms`, `AlarmWithoutTrigger` | Dropped | ICS to item | Outlook keeps one reminder (the first alarm); a VALARM without a usable TRIGGER |
+| `AdditionalAlarms`, `AlarmWithoutTrigger` | Dropped | ICS to item | Outlook keeps one reminder (the first alarm; on a task the first usable one); a VALARM without a usable TRIGGER, a date-time TRIGGER with no known zone or on an event without DTSTART, or a task alarm whose instant is not known |
 | `AlarmAfterStart`, `AlarmRelatedToEnd` | Approximated | ICS to item | a reminder is always before the start: an alarm after the start, or relative to the end, is stored relative to the start |
 | `UnknownTimeZone`, `FloatingTimeAssumedUtc` | Approximated | ICS to item | no zone, or a zone not defined: UTC |
 | `MethodNotMapped` | Approximated | ICS to item | the METHOD has no message class in MS-OXCICAL 2.1.3.1.1.1 (REFRESH, ADD, DECLINECOUNTER, anything else): an appointment |
