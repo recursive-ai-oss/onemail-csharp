@@ -60,14 +60,14 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 - UTF-16 HTML bodies of Outlook items keep their last character, and a damaged fixed value in a MSG file is read from its own entry.
 - Outlook for Mac archives: one entry over a limit no longer loses the entries after it.
 - Compacting a PST, or adding to one, keeps folders where they were, whatever its top folder is called.
-- Replies and forwards of an original that is not whole name what is missing, and a whole body is no longer reported as not available.
+- Replies and forwards of an original that is not whole name what is missing, and a whole body is no longer reported as not available. One case is not covered yet: a reply to all of a TNEF message whose recipient table is cut short.
 - Flowed text: signature separators and quoted replies keep their lines.
 - Text can be written in iso-8859-10, -14 and -16. Delivery reports and encoded header lines follow RFC 3464 and RFC 2047 exactly.
 - Conversion to TNEF reports lost flags only where flags are lost.
-- vCard: values in ISO-2022-JP are decoded, and the preferred home address is used for an Outlook contact. iCalendar written from Outlook items and Outlook for Mac archives has no trailing NUL in `UID` and correct line ends in time zones.
+- vCard: values in ISO-2022-JP are decoded, and a home address marked as preferred becomes the mailing address of an Outlook contact. Of several home addresses, the first one listed still fills the home address fields. iCalendar written from Outlook items and Outlook for Mac archives has no trailing NUL in `UID` and correct line ends in time zones.
 - SMTP and POP3 authentication keeps to the line limits, raw POP3 commands send UTF-8, and SCRAM with channel binding works with RSASSA-PSS certificates that use SHA-384 or SHA-512.
 - IMAP: a message that holds NUL bytes is appended unchanged where the server has BINARY, and refused where it does not.
-- Conversions between Outlook items and iCalendar carry a sender who is not the organizer, and bodies come back with CRLF line breaks. Properties of a task that iCalendar has no place for, and a contact photo that is left out, are reported. A Maildir target keeps the first 26 keywords, and a store conversion gives a result for a file it can't read.
+- Conversions between Outlook items and iCalendar carry a sender who is not the organizer in Outlook's own `X-MS-OLK-SENDER` property, and bodies come back with CRLF line breaks. The standard `SENT-BY` parameter is not used yet, so a delegate named only there is not carried over. Properties of a task that iCalendar has no place for, and a contact photo that is left out, are reported. A Maildir target keeps the first 26 keywords, and a store conversion gives a result for a file it can't read.
 - IMAP: line and response limits are exact, invalid sequence sets are refused, skipped literals are reported, and the single part of an embedded message has the right number.
 
 ## [1.0.3] - 2026-12-23
