@@ -61,8 +61,8 @@ internal static class MsgWriteTarget
             }
 
             List<string> diffs = MsgModelComparer.Differences(model, f.Message, ignore: k => k is "340D0003" or "3FFD0003" or "3FDE0003"
-                    // The writer fills in what Outlook requires of recipients and attachments (row id, recipient type, attachment number) and says so as a defect.
-                    or "30000003" or "0C150003" or "0E210003");
+                    // The writer fills in what Outlook requires of recipients and attachments (row id, recipient type, attachment number) and of messages (the message flags), and says so as a defect.
+                    or "0E070003" or "30000003" or "0C150003" or "0E210003");
             if (diffs.Count != 0)
             {
                 throw new InvalidOperationException("read-back differs: " + diffs[0]);
