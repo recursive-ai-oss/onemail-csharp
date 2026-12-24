@@ -582,6 +582,7 @@ internal sealed class MsgPlanner
             for (int i = 0; i < count; i++)
             {
                 long len = p.GetByteLength(i);
+                RequireDeclaredLength(p, i, len, fixedSize, where);
                 if (len != fixedSize)
                 {
                     fixedValues ??= Materialise(p, count, where);
@@ -601,6 +602,33 @@ internal sealed class MsgPlanner
         }
 
         return new Prep { Tag = tag, Source = p };
+    }
+
+    // A lazy number or time is read whole, up to what its property declares, so more bytes would be cut without a word. One
+    // declared longer than its type is cut too, and reported as resized.
+    private void RequireDeclaredLength(MapiProperty p, int index, long declared, int fixedSize, string where)
+    {
+        if (!p.IsLazy || declared < 0 || declared > fixedSize)
+        {
+            return;
+        }
+
+        int given = 0;
+        try
+        {
+            using Stream s = p.OpenRead(index);
+            byte[] bytes = new byte[declared + 1];
+            given = s.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
+        }
+        catch (Exception e) when (e is not PstContentGoneException && e is IOException or InvalidOperationException or InvalidDataException)
+        {
+            Fail(MsgWriteDefectKind.ValueUnreadable, where, e.Message);
+        }
+
+        if (given != declared)
+        {
+            throw new ArgumentException($"The value of {where} does not give the {declared} bytes its property declares.");
+        }
     }
 
     private byte[][] Materialise(MapiProperty p, int count, string where)

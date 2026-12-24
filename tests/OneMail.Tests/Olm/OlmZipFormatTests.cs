@@ -47,6 +47,23 @@ public class OlmZipFormatTests
         TestContext.Current.TestOutputHelper?.WriteLine($"recovery {change}: {string.Join(" | ", recovered.Defects)}");
     }
 
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(1)]
+    public void MailOpenSaysAMiscountedArchiveLooksLikeOlm(int change)
+    {
+        byte[] zip = ThreeMessages();
+        int end = zip.Length - 22;
+        ushort count = (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(zip.AsSpan(end + 10)) + change);
+        BinaryPrimitives.WriteUInt16LittleEndian(zip.AsSpan(end + 8), count);
+        BinaryPrimitives.WriteUInt16LittleEndian(zip.AsSpan(end + 10), count);
+
+        var e = Assert.Throws<UnsupportedMailFormatException>(() => Mail.Open(new MemoryStream(zip)).Dispose());
+        Assert.Equal(MailFormat.Unknown, e.Format);
+        Assert.Contains("looks like an OLM archive that cannot be read whole", e.Message);
+        Assert.Contains("onemail recover", e.Message);
+    }
+
     // Past 65,535 entries an archive without zip64 records can only state the count modulo 65,536 (here 4).
     [Fact]
     public void AnArchiveWhoseEntryCountWrappedIsReadInFull()

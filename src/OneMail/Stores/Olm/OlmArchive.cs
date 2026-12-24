@@ -94,20 +94,47 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
 
         try
         {
-            using Stream s = source.OpenRead(0, source.Length);
-            using var zip = new ZipReader(s, new ZipReaderOptions { Limits = new ArchiveLimits { MaxEntryCount = int.MaxValue, MaxTotalSize = long.MaxValue, MaxWindowSize = MaxWindowSize, MaxPpmdMemorySize = MaxPpmdMemorySize }, MaxCentralDirectorySize = 4L << 30 }, leaveOpen: true);
-            ArchiveEntry? e;
-            while ((e = zip.GetNextEntry()) is not null)
-            {
-                if (OlmPaths.IsOlmMarker(e.Name))
-                {
-                    return true;
-                }
-            }
+            return HoldsOlmEntry(source, recovery: false);
         }
         catch (Exception ex) when (OlmPaths.IsReadFailure(ex))
         {
             return false;
+        }
+    }
+
+    // A zip that is refused as it stands (a wrong entry count, a damaged directory) and in which recovery still finds the archive's
+    // folders. Asked only for a zip that nothing else recognised, to say what it looks like.
+    internal static bool LooksLikeDamagedOlm(IRandomAccessSource source)
+    {
+        try
+        {
+            HoldsOlmEntry(source, recovery: false);
+            return false;
+        }
+        catch (Exception ex) when (OlmPaths.IsReadFailure(ex))
+        {
+            try
+            {
+                return HoldsOlmEntry(source, recovery: true);
+            }
+            catch (Exception again) when (OlmPaths.IsReadFailure(again))
+            {
+                return false;
+            }
+        }
+    }
+
+    private static bool HoldsOlmEntry(IRandomAccessSource source, bool recovery)
+    {
+        using Stream s = source.OpenRead(0, source.Length);
+        using var zip = new ZipReader(s, new ZipReaderOptions { Limits = new ArchiveLimits { MaxEntryCount = int.MaxValue, MaxTotalSize = long.MaxValue, MaxWindowSize = MaxWindowSize, MaxPpmdMemorySize = MaxPpmdMemorySize }, MaxCentralDirectorySize = 4L << 30, Recovery = recovery }, leaveOpen: true);
+        ArchiveEntry? e;
+        while ((e = zip.GetNextEntry()) is not null)
+        {
+            if (OlmPaths.IsOlmMarker(e.Name))
+            {
+                return true;
+            }
         }
 
         return false;

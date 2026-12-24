@@ -179,6 +179,9 @@ left out, never written short; anything else is written as read. `Check` reports
 `PropertyAdjusted` (store support mask, message code page, message flags, attach method), `RawStorageEntryDropped`. The conversion layer maps
 them to the `Msg*` loss codes in `conversion.md`.
 
+A value read from a stream that does not give the number of bytes its property declares is refused with `ArgumentException`, numbers and times
+included.
+
 ## How it is checked
 
 - Every readable corpus MSG, PST/OST item and TNEF message written and read back by our reader is property-exact (counts in

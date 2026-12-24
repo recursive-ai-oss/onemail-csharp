@@ -33,6 +33,14 @@ public sealed class UnsupportedMailFormatException : NotSupportedException
         Location = location;
     }
 
+    // Unrecognised, with something to say about what the content looks like.
+    internal UnsupportedMailFormatException(string message, string? location)
+        : base(message + (location is null ? "." : ": " + location))
+    {
+        Format = MailFormat.Unknown;
+        Location = location;
+    }
+
     /// <summary>What the sniffer found; <see cref="MailFormat.Unknown"/> when nothing was recognised.</summary>
     public MailFormat Format { get; }
 
@@ -146,6 +154,12 @@ public sealed class MailContainer : IAsyncEnumerable<IMailItem>, IDisposable, IA
         MailFormat f = MailFormatSniffer.Sniff(source);
         if (f is not (MailFormat.Eml or MailFormat.Mbox or MailFormat.Emlx or MailFormat.Pst or MailFormat.Ost or MailFormat.Msg or MailFormat.Tnef or MailFormat.Olm or MailFormat.Dbx))
         {
+            if (f == MailFormat.Unknown && source.SupportsSyncRead && Stores.Olm.OlmArchive.LooksLikeDamagedOlm(source))
+            {
+                throw new UnsupportedMailFormatException(
+                    "The content looks like an OLM archive that cannot be read whole; OlmArchive.Open with OlmReaderOptions.Recovery, or 'onemail recover', may help", path);
+            }
+
             throw new UnsupportedMailFormatException(f, path);
         }
 

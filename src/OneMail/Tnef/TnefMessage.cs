@@ -51,6 +51,9 @@ public sealed class TnefMessage : MapiMessage
 
     internal bool RecipientsCut { get; set; }
 
+    // The body came from attBody, which is whole, and no property list was there to hold another.
+    internal bool LegacyBodyWhole { get; set; }
+
     /// <summary>Reads a message from a TNEF stream.</summary>
     /// <param name="source">The stream bytes; keep the source open while the message's attachment data is used.</param>
     /// <param name="options">Limits, or null for the defaults.</param>
@@ -250,6 +253,7 @@ internal static class TnefMessageBuilder
         bool recipientTable = false;
         bool cut = false;
         bool attachmentLevel = false;
+        bool propertyList = false;
 
         foreach (TnefAttributeRecord a in cx.Doc.Attributes)
         {
@@ -267,6 +271,7 @@ internal static class TnefMessageBuilder
                         oem = a;
                         break;
                     case 0x9003:
+                        propertyList = true;
                         using (var c = new TnefCursor(src, a.DataOffset, a.AvailableLength))
                         {
                             msg.MessagePropertiesWhole = reader.ReadList(c, msgProps) && a.AvailableLength == a.Length;
@@ -335,7 +340,10 @@ internal static class TnefMessageBuilder
         }
 
         // The recipient table comes before the attachments: a stream that ends before both may have lost it.
+        // A stream that ends inside an attribute header leaves no attribute behind, only a few bytes that start with its level.
+        cut |= cx.Doc.TrailingLength is > 0 and < 9 && StartsMessageAttribute(src, cx.Doc.TrailingOffset);
         msg.RecipientsCut |= cut && !recipientTable && !attachmentLevel;
+        msg.LegacyBodyWhole = !propertyList && legacy.TryGetValue(0x800C, out TnefAttributeRecord? body) && !body.IsTruncated;
 
         CheckVersion(cx, version);
         ReadCodePage(cx, oem, out MailEncoding? oemEncoding);
@@ -422,6 +430,12 @@ internal static class TnefMessageBuilder
         {
             cx.Add(TnefDefectKind.UnsupportedCodePage, oem.Offset, "code page " + cp + " has no decoder; windows-1252 stands in");
         }
+    }
+
+    private static bool StartsMessageAttribute(IRandomAccessSource source, long offset)
+    {
+        Span<byte> level = stackalloc byte[1];
+        return source.ReadFully(offset, level) == 1 && level[0] == 1;
     }
 
     // False when the table does not give every row it promises.

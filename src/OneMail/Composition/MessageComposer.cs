@@ -691,7 +691,8 @@ public static class MessageComposer
                 return (IsCutStream(e.Reason) && (bodySaid || skipped)) || (bodySaid && NamesBody(e.Reason));
             }
 
-            if (!entries.TrueForAll(Named))
+            // A recipient table cut off in its header leaves no entry of its own.
+            if (!entries.TrueForAll(Named) || (!bodySaid && mapi.Message is Tnef.TnefMessage { RecipientsCut: true }))
             {
                 Incomplete();
             }
@@ -771,7 +772,7 @@ public static class MessageComposer
 
             // A TNEF stream has the message's properties before its attachments: cut with none read, it may have lost the body,
             // unless the property list was read whole and holds one.
-            if (m is Tnef.TnefMessage tnefMessage && !(any && tnefMessage.MessagePropertiesWhole) && m.Attachments.Count == 0 && m.Defects.Any(static d => IsCutStream(d.Detail)))
+            if (m is Tnef.TnefMessage tnefMessage && !(any && (tnefMessage.MessagePropertiesWhole || tnefMessage.LegacyBodyWhole)) && m.Attachments.Count == 0 && m.Defects.Any(static d => IsCutStream(d.Detail)))
             {
                 return true;
             }
@@ -1026,6 +1027,11 @@ public static class MessageComposer
 
             string type = a.ContentType.Length <= 255 && a.ContentType.Contains('/', StringComparison.Ordinal) && Ascii.IsValid(a.ContentType) && !a.ContentType.Contains('\0', StringComparison.Ordinal) && a.ContentType.AsSpan().IndexOfAny(" \t\r\n;,\"()<>@[]\\=?".AsSpan()) < 0
                 ? a.ContentType : "application/octet-stream";
+            if (a.ContentType.Length > 0 && type != a.ContentType)
+            {
+                HeaderNotCarried(a);
+            }
+
             string? name = a.FileName is { } fn ? Clean(fn) : null;
             string disposition = (inline ? "inline" : "attachment") + (name is { Length: > 0 } ? HeaderText.Parameter("filename", name, options.Utf8Headers) : string.Empty);
             MimeEntity part;
@@ -1043,9 +1049,16 @@ public static class MessageComposer
             }
 
             part.Headers.Add("Content-Disposition", disposition);
-            if (a.ContentId is { Length: > 0 } cid && IdUsable(cid))
+            if (a.ContentId is { Length: > 0 } cid)
             {
-                part.Headers.Add("Content-ID", "<" + cid + ">");
+                if (IdUsable(cid))
+                {
+                    part.Headers.Add("Content-ID", "<" + cid + ">");
+                }
+                else
+                {
+                    HeaderNotCarried(a);
+                }
             }
 
             return part;
@@ -1095,6 +1108,8 @@ public static class MessageComposer
                 }
             }
         }
+
+        private void HeaderNotCarried(IMailAttachment a) => _defects.Add(new CompositionDefect(CompositionDefectKind.AttachmentHeaderNotCarried, Truncate(a.FileName ?? "attachment")));
 
         private void Skipped(IMailAttachment a) => _defects.Add(new CompositionDefect(CompositionDefectKind.AttachmentSkipped, Truncate(a.FileName ?? a.ContentType)));
 
