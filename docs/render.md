@@ -90,6 +90,12 @@ is not reported. For CJK, emoji and other scripts reference the matching `Recurs
 default provider then falls back to it. `RenderOptions.Fonts` takes an `IFontProvider` for anything else. The engine keeps one font provider per thread, so the first
 render on each pool thread loads the faces.
 
+## Text copied from a PDF
+
+Right-to-left text draws correctly, but what a PDF reader copies or extracts from it can be wrong (seen with OneRender 1.12.1 and poppler 26.01). Hebrew comes
+out with its letters reversed. Arabic can come out reversed or with a space between the letters, and with the Arabic font package some letters are missing from
+the extracted text. Search or index the message itself, not the PDF.
+
 ## Defects and limits
 
 | `RenderDefectKind` | Meaning |

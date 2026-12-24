@@ -23,7 +23,7 @@
     <Copyright>Copyright (c) Recursive AI, LLC</Copyright>
     <PackageLicenseExpression>MIT OR Apache-2.0</PackageLicenseExpression>
     <!-- The one place the package version lives; all packages share it. -->
-    <Version>1.0.4</Version>
+    <Version>1.0.5</Version>
     <RepositoryType>git</RepositoryType>
     <RepositoryUrl>https://github.com/recursive-ai-oss/onemail-csharp</RepositoryUrl>
     <PackageProjectUrl>https://recursiveai.org/onemail/</PackageProjectUrl>
@@ -36,7 +36,7 @@
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <!-- The last version on nuget.org. Each published package sets PackageValidationBaselineVersion from it in its project file; a package
          that has never been published has no baseline. Bump after every release. -->
-    <OneMailPublishedVersion>1.0.3</OneMailPublishedVersion>
+    <OneMailPublishedVersion>1.0.4</OneMailPublishedVersion>
     <EnablePackageValidation>true</EnablePackageValidation>
   </PropertyGroup>
 

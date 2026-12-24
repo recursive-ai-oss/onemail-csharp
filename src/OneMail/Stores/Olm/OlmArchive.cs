@@ -95,7 +95,7 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
         try
         {
             using Stream s = source.OpenRead(0, source.Length);
-            using var zip = new ZipReader(s, new ZipReaderOptions { Limits = new ArchiveLimits { MaxEntryCount = int.MaxValue, MaxTotalSize = long.MaxValue }, MaxCentralDirectorySize = 4L << 30 }, leaveOpen: true);
+            using var zip = new ZipReader(s, new ZipReaderOptions { Limits = new ArchiveLimits { MaxEntryCount = int.MaxValue, MaxTotalSize = long.MaxValue, MaxWindowSize = MaxWindowSize, MaxPpmdMemorySize = MaxPpmdMemorySize }, MaxCentralDirectorySize = 4L << 30 }, leaveOpen: true);
             ArchiveEntry? e;
             while ((e = zip.GetNextEntry()) is not null)
             {
@@ -408,7 +408,7 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
         {
             var zo = new ZipReaderOptions
             {
-                Limits = new ArchiveLimits { MaxEntryCount = _options.MaxEntryCount, MaxTotalSize = _options.MaxTotalSize, MaxExpansionRatio = _options.MaxExpansionRatio },
+                Limits = new ArchiveLimits { MaxEntryCount = _options.MaxEntryCount, MaxTotalSize = _options.MaxTotalSize, MaxExpansionRatio = _options.MaxExpansionRatio, MaxWindowSize = MaxWindowSize, MaxPpmdMemorySize = MaxPpmdMemorySize },
                 VerifyChecksum = verify,
                 ForceStreaming = true,
                 Recovery = true,
@@ -656,6 +656,14 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
 
     private const OlmDefectKind ArchiveDefect = OlmDefectKind.ArchiveUnreadable;
 
+    // Outlook's archives are stored or deflated, which needs at most 64 KiB of history. An entry packed another way may ask for much more,
+    // and each open entry would hold that much memory; 8 MiB still reads everything an ordinary zip tool writes.
+    private const long MaxWindowSize = 8 << 20;
+
+    // A PPMd entry names the size of the model its decoder allocates, whatever the size of the entry. Outlook does not use PPMd, so the
+    // limit is the smallest model the zip format can name: many small entries then stay cheap to read.
+    private const long MaxPpmdMemorySize = 1 << 20;
+
     private static ZipReader NewZip(IRandomAccessSource source, OlmReaderOptions o)
     {
         var limits = new ArchiveLimits
@@ -665,6 +673,8 @@ public sealed class OlmArchive : IDisposable, IAsyncDisposable
             MaxEntryCount = o.Recovery ? o.MaxEntryCount : int.MaxValue,
             MaxTotalSize = o.MaxTotalSize,
             MaxExpansionRatio = o.MaxExpansionRatio,
+            MaxWindowSize = MaxWindowSize,
+            MaxPpmdMemorySize = MaxPpmdMemorySize,
         };
         // LazyDirectory reads the central directory as entries are asked for, so the zip reader's memory does not grow with the entry count
         // (mail exports hold hundreds of thousands of entries). The directory is still validated as a whole before the first entry is returned.
