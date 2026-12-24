@@ -324,6 +324,8 @@ public sealed class ProtocolConnection : IAsyncDisposable, IDisposable
 
     private static int ToMs(TimeSpan t) => t == Timeout.InfiniteTimeSpan || t <= TimeSpan.Zero ? 0 : (int)Math.Min(int.MaxValue, t.TotalMilliseconds);
 
+    internal bool IsDisposed => _disposed;
+
     /// <summary>Closes the connection and returns the buffers to the pool.</summary>
     public void Dispose()
     {

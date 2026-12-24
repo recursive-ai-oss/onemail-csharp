@@ -526,7 +526,7 @@ public sealed partial class ImapClient : IAsyncDisposable, IDisposable
         EnterBusy();
         try
         {
-            ImapCommandResult r = await _raw.ExecuteAsync(cmd, literals, resp =>
+            ImapCommandResult r = await _raw.ExecuteKeepingAsync(cmd, literals, resp =>
             {
                 Observe(resp);
                 each?.Invoke(resp);

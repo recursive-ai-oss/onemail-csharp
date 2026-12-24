@@ -11,7 +11,9 @@ public sealed partial class ImapClient
     /// </summary>
     /// <remarks>
     /// <para>The enumeration ends when <paramref name="stop"/> is cancelled or the consumer stops iterating: the client then sends <c>DONE</c> and reads the server's
-    /// completion, so the connection stays usable. (This is why stopping is a token and not a cancelled read, which would leave the stream mid-response.)</para>
+    /// completion, so the connection stays usable. (This is why stopping is a token and not a cancelled read, which would leave the stream mid-response.)
+    /// After <paramref name="stop"/> the server has the connection's read timeout to send that completion, not counting the time the caller spends on an event;
+    /// past it the connection is closed.</para>
     /// <para>IDLE is restarted every <paramref name="renewEvery"/> (default 29 minutes, RFC 2177 §3) so the server does not time the session out. The connection's read timeout is raised for the duration.</para>
     /// <para>A mailbox must be selected.</para>
     /// </remarks>
@@ -20,6 +22,8 @@ public sealed partial class ImapClient
     /// <returns>The events, in the order the server sent them.</returns>
     /// <exception cref="NotSupportedException">The server has no IDLE.</exception>
     /// <exception cref="InvalidOperationException">No mailbox is selected, or another command is running.</exception>
+    /// <exception cref="TimeoutException">The server did not end IDLE in time after <paramref name="stop"/>; the connection is closed.</exception>
+    /// <exception cref="MailProtocolLimitException">More than <see cref="ProtocolLimits.MaxUntaggedSize"/> was kept in one IDLE cycle; the connection is closed.</exception>
     public async IAsyncEnumerable<ImapEvent> IdleAsync(TimeSpan? renewEvery = null, [EnumeratorCancellation] CancellationToken stop = default)
     {
         RequireCapability("IDLE", "IMAP4rev2");
@@ -44,6 +48,44 @@ public sealed partial class ImapClient
         int doneSent = 1; // 1 = nothing to end
         bool bye = false;
 
+        // A stop asks the server to end IDLE, which a silent or flooding server need not do. After one, it has the read time-out to answer:
+        // the clock runs only while its answer is awaited, not while the caller handles an event. What it sends meanwhile is counted.
+        var clock = new object();
+        bool handling = false; // the caller has an event: a stop requested meanwhile must not start the clock
+        using var grace = new CancellationTokenSource();
+        void Await(bool answer)
+        {
+            lock (clock)
+            {
+                handling = !answer;
+                if (handling)
+                {
+                    grace.CancelAfter(Timeout.InfiniteTimeSpan);
+                }
+                else if (stop.IsCancellationRequested && oldTimeout > TimeSpan.Zero)
+                {
+                    grace.CancelAfter(oldTimeout);
+                }
+            }
+        }
+
+        using CancellationTokenRegistration overdue = stop.Register(() =>
+        {
+            lock (clock)
+            {
+                if (!handling && oldTimeout > TimeSpan.Zero)
+                {
+                    grace.CancelAfter(oldTimeout);
+                }
+            }
+        });
+        TimeoutException Unanswered()
+        {
+            tag = null;
+            conn.Dispose();
+            return new TimeoutException("The server did not end IDLE within " + oldTimeout + " of being asked to; the connection is closed.");
+        }
+
         void SendDone()
         {
             // Called from the token callback or the renewal timer while the loop below is blocked reading: only the writer is touched.
@@ -59,7 +101,15 @@ public sealed partial class ImapClient
         {
             while (!stop.IsCancellationRequested && !bye)
             {
-                tag = await _raw.IdleStartAsync(CancellationToken.None).ConfigureAwait(false);
+                try
+                {
+                    tag = await _raw.IdleStartAsync(grace.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (grace.IsCancellationRequested)
+                {
+                    throw Unanswered();
+                }
+
                 if (tag is null)
                 {
                     ImapResponse refused = await _raw.ReadResponseAsync(null, CancellationToken.None).ConfigureAwait(false);
@@ -69,12 +119,18 @@ public sealed partial class ImapClient
                 Volatile.Write(ref doneSent, 0);
                 using CancellationTokenRegistration reg = stop.Register(SendDone);
                 using var timer = new Timer(_ => SendDone(), null, renew, Timeout.InfiniteTimeSpan);
+                // Responses nothing is done with, and all that follow DONE: a server can send either without end.
+                long kept = 0;
                 while (true)
                 {
                     ImapResponse r;
                     try
                     {
-                        r = await _raw.ReadResponseAsync(null, CancellationToken.None).ConfigureAwait(false);
+                        r = await _raw.ReadResponseAsync(null, grace.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (grace.IsCancellationRequested)
+                    {
+                        throw Unanswered();
                     }
                     catch (MailConnectionClosedException) when (bye)
                     {
@@ -95,6 +151,19 @@ public sealed partial class ImapClient
                     }
 
                     Observe(r);
+                    if (queue.Count == 0 || Volatile.Read(ref doneSent) == 1)
+                    {
+                        try
+                        {
+                            _raw.CountKept(ref kept, r.Cost);
+                        }
+                        catch (MailProtocolLimitException)
+                        {
+                            tag = null;
+                            throw;
+                        }
+                    }
+
                     foreach (ImapEvent e in queue.ToArray())
                     {
                         bye |= e.Kind == ImapEventKind.Bye;
@@ -106,7 +175,9 @@ public sealed partial class ImapClient
                         queue.Clear();
                         foreach (ImapEvent e in batch)
                         {
+                            Await(answer: false);
                             yield return e;
+                            Await(answer: true);
                         }
                     }
                 }
@@ -116,13 +187,14 @@ public sealed partial class ImapClient
         {
             _collector = null;
             conn.ReadTimeout = oldTimeout;
-            if (tag is not null && !bye)
+            if (tag is not null && !bye && !conn.IsDisposed)
             {
                 // The consumer stopped (or something threw) while idling: end IDLE properly so the connection is reusable.
                 try
                 {
                     Volatile.Write(ref doneSent, 0);
                     SendDone();
+                    long kept = 0;
                     while (true)
                     {
                         ImapResponse r = await _raw.ReadResponseAsync(null, CancellationToken.None).ConfigureAwait(false);
@@ -131,8 +203,14 @@ public sealed partial class ImapClient
                             break;
                         }
 
+                        _raw.CountKept(ref kept, r.Cost);
                         Observe(r);
                     }
+                }
+                catch (TimeoutException)
+                {
+                    // Part of the answer is still to come; the next command would take it for its own.
+                    conn.Dispose();
                 }
                 catch (IOException)
                 {

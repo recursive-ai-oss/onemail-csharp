@@ -106,6 +106,9 @@ public sealed partial class ImapResponse
     /// <summary>The first line, verbatim (without line end). Literal bytes are not included.</summary>
     public string FirstLine { get; internal set; } = "";
 
+    // What keeping it costs towards ProtocolLimits.MaxUntaggedSize, apart from the fixed amount for each response.
+    internal long Cost { get; set; }
+
     /// <summary>Whether this is a tagged OK.</summary>
     public bool IsOk => Kind == ImapResponseKind.Tagged && Status == ImapStatus.Ok;
 

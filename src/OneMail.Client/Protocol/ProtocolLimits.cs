@@ -31,6 +31,17 @@ public sealed class ProtocolLimits
     /// <summary>The largest literal that is accepted at all, streamed or not. Default 4 GiB. A larger announcement throws.</summary>
     public long MaxLiteralSize { get; init; } = 4L * 1024 * 1024 * 1024;
 
+    /// <summary>
+    /// The most untagged IMAP data one command may receive and keep: each response counts its length (lines and buffered literals, not
+    /// streamed ones) plus 256, and 32 for each value in it, roughly what keeping it takes. Default 2,147,483,648 (2 GiB): some four million
+    /// short responses, or about 800,000 messages fetched with flags, envelope and body structure into one list. Raise it for a command that has to
+    /// return more, such as <c>Fetch</c> of many large bodies into one list. Messages that <c>FetchAsync</c> hands out one by one, and responses
+    /// given to a callback of <see cref="Imap.Protocol.ImapRawConnection.ExecuteAsync"/>, are not counted. Past the limit the command fails with
+    /// <see cref="MailProtocolLimitException"/> and the connection is closed. In an <c>IDLE</c> cycle it covers the responses that raise no event
+    /// and those that arrive after <c>DONE</c>.
+    /// </summary>
+    public long MaxUntaggedSize { get; init; } = 2L << 30;
+
     /// <summary>The deepest nesting of parenthesised lists. Default 64.</summary>
     public int MaxNesting { get; init; } = 64;
 

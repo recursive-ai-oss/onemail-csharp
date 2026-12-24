@@ -90,6 +90,22 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
     /// <returns>The tag.</returns>
     public string NextTag() => "A" + (++_tag).ToString("D4", System.Globalization.CultureInfo.InvariantCulture);
 
+    // Untagged data a command keeps would otherwise grow for as long as the server sends: the read time-out is per read. kept is the
+    // running total of one command. What has been read is not worth resynchronising, so the connection is closed.
+    internal void CountKept(ref long kept, long cost)
+    {
+        long max = Connection.Options.Limits.MaxUntaggedSize;
+        kept += cost + 256;
+        if (kept > max)
+        {
+            Connection.Dispose();
+            throw new MailProtocolLimitException("One command received more than " + max.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                + " bytes of untagged responses (each counts its length plus 256, and 32 for each value in it). The connection is closed. To allow more, raise ProtocolLimits.MaxUntaggedSize (ProtocolConnectionOptions.Limits).");
+        }
+    }
+
+    internal long LastFetchCost => _responses.LastFetchCost;
+
     // ---- greeting ----
 
     /// <summary>Reads the server greeting (<c>* OK</c>, <c>* PREAUTH</c> or <c>* BYE</c>) and takes any capability list from it.</summary>
@@ -343,6 +359,7 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
         }
 
         if (sync) { w.Flush(); } else { await w.FlushAsync(ct).ConfigureAwait(false); }
+        long kept = 0;
         while (true)
         {
             ImapResponse r = sync ? _responses.ReadResponse() : await _responses.ReadResponseAsync(null, ct).ConfigureAwait(false);
@@ -352,6 +369,7 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
                 return true;
             }
 
+            CountKept(ref kept, r.Cost);
             _pending.Enqueue(r);
             if (r.Kind == ImapResponseKind.Tagged && r.Tag == tag)
             {
@@ -369,7 +387,11 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
     /// <param name="cancellationToken">Cancels the exchange.</param>
     /// <returns>The completion and the collected untagged responses.</returns>
     public ValueTask<ImapCommandResult> ExecuteAsync(ImapCommand command, ImapLiteralHandler? literalHandler = null, Action<ImapResponse>? onUntagged = null, CancellationToken cancellationToken = default) =>
-        ExecuteCore(false, command, literalHandler, null, onUntagged, cancellationToken);
+        ExecuteCore(false, command, literalHandler, null, onUntagged, false, cancellationToken);
+
+    // For a client command, which keeps what its callback is given.
+    internal ValueTask<ImapCommandResult> ExecuteKeepingAsync(ImapCommand command, ImapLiteralHandler? literalHandler, Action<ImapResponse> onUntagged, CancellationToken cancellationToken) =>
+        ExecuteCore(false, command, literalHandler, null, onUntagged, true, cancellationToken);
 
     /// <summary>Synchronous twin of <see cref="ExecuteAsync"/>.</summary>
     /// <param name="command">The command.</param>
@@ -377,18 +399,19 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
     /// <param name="onUntagged">Called for each untagged response instead of collecting it.</param>
     /// <returns>The completion and the collected untagged responses.</returns>
     public ImapCommandResult Execute(ImapCommand command, ImapLiteralHandlerSync? literalHandler = null, Action<ImapResponse>? onUntagged = null) =>
-        SyncBridge.Run(ExecuteCore(true, command, null, literalHandler, onUntagged, default));
+        SyncBridge.Run(ExecuteCore(true, command, null, literalHandler, onUntagged, false, default));
 
-    private async ValueTask<ImapCommandResult> ExecuteCore(bool sync, ImapCommand command, ImapLiteralHandler? ah, ImapLiteralHandlerSync? sh, Action<ImapResponse>? onUntagged, CancellationToken ct)
+    private async ValueTask<ImapCommandResult> ExecuteCore(bool sync, ImapCommand command, ImapLiteralHandler? ah, ImapLiteralHandlerSync? sh, Action<ImapResponse>? onUntagged, bool callerKeeps, CancellationToken ct)
     {
         await SendCore(sync, command, ct).ConfigureAwait(false);
-        return await CompleteCore(sync, command.Tag!, ah, sh, onUntagged, null, ct).ConfigureAwait(false);
+        return await CompleteCore(sync, command.Tag!, ah, sh, onUntagged, null, ct, callerKeeps).ConfigureAwait(false);
     }
 
     private async ValueTask<ImapCommandResult> CompleteCore(bool sync, string tag, ImapLiteralHandler? ah, ImapLiteralHandlerSync? sh, Action<ImapResponse>? onUntagged,
-        Func<ImapResponse, CancellationToken, ValueTask>? onContinuation, CancellationToken ct)
+        Func<ImapResponse, CancellationToken, ValueTask>? onContinuation, CancellationToken ct, bool callerKeeps = false)
     {
         var untagged = new List<ImapResponse>();
+        long kept = 0;
         while (true)
         {
             // Responses that are already buffered are read without looking at the token. Only a sign-in stops between them: it closes the
@@ -413,10 +436,12 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
                     await onContinuation(r, ct).ConfigureAwait(false);
                     break;
                 case ImapResponseKind.Untagged:
+                    if (onUntagged is null || callerKeeps) { CountKept(ref kept, r.Cost); }
                     if (onUntagged is not null) { onUntagged(r); } else { untagged.Add(r); }
                     break;
                 default:
                     // A tagged response for another command (pipelining): keep it for whoever reads for that tag.
+                    CountKept(ref kept, r.Cost);
                     untagged.Add(r);
                     break;
             }
@@ -608,6 +633,7 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
     {
         var cmd = ImapCommand.Create("IDLE");
         await SendAsync(cmd, cancellationToken).ConfigureAwait(false);
+        long kept = 0;
         while (true)
         {
             // Read from the wire, not the queue: anything that arrives before the continuation is queued for the caller.
@@ -617,6 +643,7 @@ public sealed class ImapRawConnection : IAsyncDisposable, IDisposable
                 return cmd.Tag;
             }
 
+            CountKept(ref kept, r.Cost);
             _pending.Enqueue(r);
             if (r.Kind == ImapResponseKind.Tagged)
             {

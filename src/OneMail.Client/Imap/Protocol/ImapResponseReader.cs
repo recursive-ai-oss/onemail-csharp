@@ -42,6 +42,12 @@ public sealed class ImapResponseReader
     public ImapResponse ReadResponse(ImapLiteralHandlerSync? literalHandler = null) =>
         SyncBridge.Run(ReadCore(true, null, literalHandler, default));
 
+    // What each value of a response counts towards ProtocolLimits.MaxUntaggedSize, on top of its bytes.
+    private const int ItemCost = 32;
+
+    // The cost of the last FETCH that ReadFetchAsync decoded itself.
+    internal long LastFetchCost { get; private set; }
+
     internal enum Shape { Tagged, Continuation, Status, Data, Fetch }
 
     /// <summary>
@@ -57,6 +63,8 @@ public sealed class ImapResponseReader
             && Sniff(line.Span, out long number) == Shape.Fetch && !TryFindLiteralMarker(line.Span, out _, out _, out _)
             && ImapFetchFast.TryParse(line.Span, number, _cache, out ImapFetchData? data))
         {
+            // Such a line was not parsed into values; its spaces stand for them.
+            LastFetchCost = line.Length + ((long)ItemCost * System.MemoryExtensions.Count(line.Span, (byte)' '));
             return (null, data);
         }
 
@@ -188,6 +196,7 @@ public sealed class ImapResponseReader
         var parser = new ImapResponseParser(segments, defects, limits);
         ImapResponse response = parser.Parse(shape);
         response.FirstLine = firstLine;
+        response.Cost = total + ((long)ItemCost * parser.Items);
         return response;
     }
 

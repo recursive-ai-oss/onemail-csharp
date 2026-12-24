@@ -15,6 +15,9 @@ internal sealed class ImapResponseParser
     private long _base;
     private int _items;
 
+    // The values parsed so far: a short line can hold hundreds, each an object to keep.
+    internal int Items => _items;
+
     public ImapResponseParser(List<Segment> segments, List<ProtocolDefect> defects, ProtocolLimits limits)
     {
         _segments = segments;

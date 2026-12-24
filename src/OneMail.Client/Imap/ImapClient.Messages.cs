@@ -36,6 +36,10 @@ public sealed partial class ImapClient
         EnterBusy();
         _inFetch = true;
         bool completed = false;
+        // Fetch() keeps every message; a caller of FetchAsync takes them one at a time, so only the rest of what arrives counts.
+        bool collects = _collectingFetch;
+        _collectingFetch = false;
+        long kept = 0;
         try
         {
             await _raw.SendAsync(cmd, cancellationToken).ConfigureAwait(false);
@@ -44,6 +48,7 @@ public sealed partial class ImapClient
                 (ImapResponse? r, ImapFetchData? plain) = await _raw.ReadFetchAsync(cancellationToken).ConfigureAwait(false);
                 if (r is null)
                 {
+                    if (collects) { _raw.CountKept(ref kept, _raw.LastFetchCost); }
                     yield return new ImapMessage(plain!, null);
                     continue;
                 }
@@ -69,6 +74,11 @@ public sealed partial class ImapClient
                     yield break;
                 }
 
+                if (collects || !(r.Kind == ImapResponseKind.Untagged && r.Is("FETCH")))
+                {
+                    _raw.CountKept(ref kept, r.Cost);
+                }
+
                 if (r.Kind == ImapResponseKind.Untagged && r.Is("FETCH"))
                 {
                     if (!r.TryGetFetch(out ImapFetchData d))
@@ -86,33 +96,51 @@ public sealed partial class ImapClient
         }
         finally
         {
-            if (!completed && !cancellationToken.IsCancellationRequested)
+            // A token or time-out that ends the reading of the rest closes the connection; the client is left free to say so on its next call.
+            try
             {
-                // The consumer stopped early: read the rest of the response so the next command starts on a clean stream.
-                try
+                if (!completed && !cancellationToken.IsCancellationRequested && !_raw.Connection.IsDisposed)
                 {
-                    while (true)
+                    // The consumer stopped early: read the rest of the response so the next command starts on a clean stream.
+                    bool clean = false;
+                    try
                     {
-                        ImapResponse r = await _raw.ReadResponseAsync(null, cancellationToken).ConfigureAwait(false);
-                        if (r.Kind == ImapResponseKind.Tagged && r.Tag == cmd.Tag)
+                        while (true)
                         {
-                            break;
+                            ImapResponse r = await _raw.ReadResponseAsync(null, cancellationToken).ConfigureAwait(false);
+                            if (r.Kind == ImapResponseKind.Tagged && r.Tag == cmd.Tag)
+                            {
+                                break;
+                            }
+
+                            if (!(r.Kind == ImapResponseKind.Untagged && r.Is("FETCH")))
+                            {
+                                _raw.CountKept(ref kept, r.Cost);
+                                Observe(r);
+                            }
                         }
 
-                        if (!(r.Kind == ImapResponseKind.Untagged && r.Is("FETCH")))
+                        clean = true;
+                    }
+                    catch (IOException)
+                    {
+                        // The connection is gone; the next command will report it.
+                    }
+                    finally
+                    {
+                        // Part of this answer may still be to come; the next command would take it for its own.
+                        if (!clean)
                         {
-                            Observe(r);
+                            _raw.Connection.Dispose();
                         }
                     }
                 }
-                catch (IOException)
-                {
-                    // The connection is gone; the next command will report it.
-                }
             }
-
-            _inFetch = false;
-            _busy = false;
+            finally
+            {
+                _inFetch = false;
+                _busy = false;
+            }
         }
     }
 
@@ -125,6 +153,7 @@ public sealed partial class ImapClient
     {
         var list = new List<ImapMessage>();
         IAsyncEnumerator<ImapMessage> e = FetchAsync(set, query, uid).GetAsyncEnumerator();
+        _collectingFetch = true;
         try
         {
             while (Wait(e.MoveNextAsync()))
@@ -134,11 +163,14 @@ public sealed partial class ImapClient
         }
         finally
         {
+            _collectingFetch = false;
             e.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
 
         return list;
     }
+
+    private bool _collectingFetch;
 
     private static readonly char[] SectionChars = ['.', '-', ' ', '(', ')', '_'];
 
