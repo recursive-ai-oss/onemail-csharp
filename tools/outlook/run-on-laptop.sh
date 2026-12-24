@@ -17,6 +17,8 @@
 #                  than 2 h is stale: it is removed and the run says so. OUTLOOK_LOCK_HELD=1 skips locking for a caller that holds it.
 #   OUTLOOK_INSTANCE  who is written into the lock (default <this host>:<pid>)
 # The script's output lands in $OUTLOOK_DIR\run\<name>.out.txt and is printed here; the exit code is the script's.
+# Starting Outlook writes to the settings and the OneDrive folder of the signed-in user, even with an empty profile of its own. Never start
+# it, not even as a trial, on a machine that belongs to a person without that person's consent.
 set -u
 script="${1:?usage: run-on-laptop.sh <script.ps1> [args...]}"; shift
 host="${OUTLOOK_HOST:?set OUTLOOK_HOST}"; user="${OUTLOOK_USER:?set OUTLOOK_USER}"

@@ -3,6 +3,8 @@
 # Everything (work files, state, results) stays under -Dir.
 #
 #   Laptop.ps1 -Dir <our folder> -Lock <lock file> -Script <Check-Stores.ps1|...> [-ArgsFile <json of its parameters; {root} is this folder>]
+# Starting Outlook writes to the settings and the OneDrive folder of the signed-in user, even with an empty profile of its own. Never start
+# it, not even as a trial, on a machine that belongs to a person without that person's consent.
 param([Parameter(Mandatory)][string]$Dir, [Parameter(Mandatory)][string]$Lock, [Parameter(Mandatory)][string]$Script, [string]$ArgsFile = "")
 $ErrorActionPreference = "Stop"
 Import-Module "$PSScriptRoot\Oracle.psm1" -Force
