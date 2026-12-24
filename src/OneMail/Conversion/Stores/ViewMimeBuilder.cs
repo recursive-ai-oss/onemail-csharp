@@ -3,6 +3,7 @@ using System.Text;
 using RecursiveAI.OneMail.Conversion.OxcMail;
 using RecursiveAI.OneMail.Mime;
 using RecursiveAI.OneMail.Mime.Transfer;
+using RecursiveAI.OneMail.Mime.Writing;
 using RecursiveAI.OneMail.Stores;
 using RecursiveAI.OneMail.Stores.Olm;
 
@@ -147,7 +148,7 @@ internal static class ViewMimeBuilder
         int at = 0;
         foreach ((string name, string value) in h)
         {
-            root.Headers.Insert(at++, new MimeHeader(name, OneLine(value)));
+            HeaderLines.Insert(root, ref at, name, OneLine(value), HeaderValueForm.Text, report, "view", string.Empty);
         }
 
         return root;
@@ -160,7 +161,7 @@ internal static class ViewMimeBuilder
         List<string> written = [];
         foreach (MailAddress a in list)
         {
-            if (IsAddrSpec(a.Address))
+            if (IsAddrSpec(a.Address) && MimeWriterSupport.FitsAsToken(a.Address))
             {
                 written.Add(MapiToMimeConverter.FormatMailbox(a.Name, a.Address));
             }
@@ -240,7 +241,7 @@ internal static class ViewMimeBuilder
     // Null when there is no content to read (an archive that lacks the attachment's file): an empty part would pass for an empty file.
     private static MimePart? Attachment(IMailAttachment a, LossReport report)
     {
-        string type = FieldSyntax.IsMediaType(a.ContentType) ? a.ContentType : "application/octet-stream";
+        string type = a.ContentType.Length <= 255 && FieldSyntax.IsMediaType(a.ContentType) ? a.ContentType : "application/octet-stream";
         string? name = a.FileName is null ? null : OneLine(a.FileName);
         var part = new MimePart(type + (name is null ? string.Empty : MimeHeaderValue.Parameter("name", name)));
         long length = -1;
@@ -281,7 +282,7 @@ internal static class ViewMimeBuilder
         part.Headers.Add("Content-Disposition", (a.IsInline ? "inline" : "attachment") + (name is null ? string.Empty : MimeHeaderValue.Parameter("filename", name)));
         if (a.ContentId is { } cid)
         {
-            part.Headers.Add("Content-ID", "<" + OneLine(cid) + ">");
+            HeaderLines.Add(part, "Content-ID", "<" + OneLine(cid) + ">", report, "view", a.FileName ?? "attachment");
         }
 
         if (a.Embedded is not null)

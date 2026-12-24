@@ -187,7 +187,14 @@ public sealed class MimeWriter : IDisposable
     /// </summary>
     /// <param name="name">The field name: printable ASCII without a colon.</param>
     /// <param name="value">The value as one logical line. It must not contain a line break or a NUL.</param>
-    /// <exception cref="ArgumentException">The name is not a valid field name, or the value contains CR or LF (which would let a value inject headers) or NUL.</exception>
+    /// <remarks>
+    /// No line written is longer than 998 bytes (RFC 5322 §2.1.1). Where folding at white space cannot achieve that, the field is
+    /// written in another form that reads back the same: free text as RFC 2047 encoded words (UTF-8 text too), a long display name
+    /// as encoded words, long <c>Content-Type</c> and <c>Content-Disposition</c> parameters as RFC 2231 continuations, and
+    /// <c>Content-Location</c> and <c>Thread-Index</c> split by white space that readers remove. Anything else that does not fit,
+    /// such as an address or a message identifier of about 1,000 bytes, is refused.
+    /// </remarks>
+    /// <exception cref="ArgumentException">The name is not a valid field name, the value contains CR or LF (which would let a value inject headers) or NUL, or the field cannot be written in lines of at most 998 bytes.</exception>
     public void WriteHeader(string name, string value)
     {
         ArgumentNullException.ThrowIfNull(name);
@@ -368,7 +375,70 @@ internal static class MimeWriterSupport
             throw new ArgumentException("A header value cannot contain a NUL character.", nameof(value));
         }
 
-        byte[] v = Encoding.UTF8.GetBytes(EncodeText(name, value.Trim(' ', '\t'), form));
+        value = value.Trim(' ', '\t');
+        byte[] field = Fold(name, EncodeText(name, value, form), newline, foldWidth);
+        if (FitsLines(field))
+        {
+            return field;
+        }
+
+        // A word too long for any line: write the field in another form that says the same, if its syntax has one.
+        if (LongHeader.Rewrite(name, value, form, !IsStructured(name) && !HasOwnSyntax(name)) is { } rewritten)
+        {
+            field = Fold(name, rewritten, newline, foldWidth);
+            if (FitsLines(field))
+            {
+                return field;
+            }
+        }
+
+        throw new ArgumentException($"The {(name.Length > 64 ? name[..64] : name)} field cannot be folded or encoded into lines of at most {MaxLineBytes} bytes (RFC 5322 §2.1.1).", nameof(value));
+    }
+
+    // RFC 5322 §2.1.1: a line holds at most 998 characters, not counting the line end.
+    public const int MaxLineBytes = 998;
+
+    // Whether a token, such as an address or a message id in angle brackets, can stand on a folded line of its own.
+    public static bool FitsAsToken(string token) => Encoding.UTF8.GetByteCount(token) <= MaxLineBytes - 3;
+
+    // The message ids of a References or In-Reply-To value that can be written. A value whose words all fit is returned as it is.
+    public static string FittingIds(string value, out bool leftOut)
+    {
+        leftOut = false;
+        string[] words = value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (Array.TrueForAll(words, FitsAsToken))
+        {
+            return value;
+        }
+
+        // Ids written without white space between them can still be folded once it is there.
+        words = value.Replace("><", "> <", StringComparison.Ordinal).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        string[] kept = Array.FindAll(words, FitsAsToken);
+        leftOut = kept.Length < words.Length;
+        return string.Join(' ', kept);
+    }
+
+    private static bool FitsLines(ReadOnlySpan<byte> field)
+    {
+        while (!field.IsEmpty)
+        {
+            int end = field.IndexOf((byte)'\n');
+            ReadOnlySpan<byte> line = end < 0 ? field : field[..end];
+            if (line.TrimEnd((byte)'\r').Length > MaxLineBytes)
+            {
+                return false;
+            }
+
+            field = end < 0 ? [] : field[(end + 1)..];
+        }
+
+        return true;
+    }
+
+    private static byte[] Fold(string name, string text, ReadOnlySpan<byte> newline, int foldWidth)
+    {
+        foldWidth = Math.Min(foldWidth, MaxLineBytes);
+        byte[] v = Encoding.UTF8.GetBytes(text);
         var w = new ArrayBufferWriter<byte>(name.Length + v.Length + 16);
         w.Write(Encoding.ASCII.GetBytes(name));
         w.Write(": "u8);
@@ -393,7 +463,7 @@ internal static class MimeWriterSupport
             int width = encoded || encodedLine ? Math.Min(foldWidth, 76) : foldWidth;
             if (first)
             {
-                if (encoded && col + wordLen > 76 && wordLen < 76)
+                if ((encoded && col + wordLen > 76 && wordLen < 76) || (col + wordLen > MaxLineBytes && wordLen < MaxLineBytes))
                 {
                     // The fold replaces the space after the colon, so the field unfolds to what it was.
                     w.ResetWrittenCount();

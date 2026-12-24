@@ -1357,7 +1357,7 @@ public static class PgpMimeProcessor
                 {
                     if (!IsContentHeader(h.Name) && !protectedHeaders.Contains(h.Name, StringComparer.OrdinalIgnoreCase))
                     {
-                        merged.Headers.Add(h.Name, CopiedHeader.Value(h));
+                        CopiedHeader.AddCopy(merged.Headers, h);
                     }
                 }
 
@@ -1388,7 +1388,7 @@ public static class PgpMimeProcessor
             {
                 if (!IsContentHeader(h.Name))
                 {
-                    plain.Headers.Add(h.Name, CopiedHeader.Value(h));
+                    CopiedHeader.AddCopy(plain.Headers, h);
                 }
             }
 

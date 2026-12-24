@@ -8,6 +8,7 @@ using RecursiveAI.OneMail.Mapi;
 using RecursiveAI.OneMail.Conversion.OxcMail;
 using RecursiveAI.OneMail.Mime;
 using RecursiveAI.OneMail.Mime.Transfer;
+using RecursiveAI.OneMail.Mime.Writing;
 using RecursiveAI.OneMail.Text;
 
 namespace RecursiveAI.OneMail.Composition;
@@ -349,7 +350,7 @@ public static class MessageComposer
 
         private static bool IdUsable(string id)
         {
-            if (id.Length is 0 or > 512)
+            if (id.Length is 0 or > 512 || !MimeWriterSupport.FitsAsToken(id))
             {
                 return false;
             }
@@ -1021,7 +1022,7 @@ public static class MessageComposer
                 return null;
             }
 
-            string type = a.ContentType.Contains('/', StringComparison.Ordinal) && Ascii.IsValid(a.ContentType) && !a.ContentType.Contains('\0', StringComparison.Ordinal) && a.ContentType.AsSpan().IndexOfAny(" \t\r\n;,\"()<>@[]\\=?".AsSpan()) < 0
+            string type = a.ContentType.Length <= 255 && a.ContentType.Contains('/', StringComparison.Ordinal) && Ascii.IsValid(a.ContentType) && !a.ContentType.Contains('\0', StringComparison.Ordinal) && a.ContentType.AsSpan().IndexOfAny(" \t\r\n;,\"()<>@[]\\=?".AsSpan()) < 0
                 ? a.ContentType : "application/octet-stream";
             string? name = a.FileName is { } fn ? Clean(fn) : null;
             string disposition = (inline ? "inline" : "attachment") + (name is { Length: > 0 } ? HeaderText.Parameter("filename", name, options.Utf8Headers) : string.Empty);

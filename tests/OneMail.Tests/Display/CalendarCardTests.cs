@@ -301,6 +301,19 @@ public class CalendarCardTests
     }
 
     [Fact]
+    public void TheTextFormShowsLinkUrlsWithoutCharactersThatReorderTheLine()
+    {
+        CalendarCard c = One("REQUEST", ["DTSTART:20261130T140000Z", "SUMMARY:s", "URL:mailto:a\u2067b@ex\u2066ample.org"]);
+        CalendarCardLink link = Assert.Single(c.Links);
+        Assert.NotEqual(-1, link.Url.AsSpan().IndexOfAny('\u2066', '\u2067'));
+
+        string text = c.ToText();
+
+        Assert.Equal(-1, text.AsSpan().IndexOfAny('\u2066', '\u2067'));
+        Assert.Contains(link.Url.Replace("\u2066", string.Empty, StringComparison.Ordinal).Replace("\u2067", string.Empty, StringComparison.Ordinal) + "\n", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void HostileTextIsInert()
     {
         string x = "<script>alert(1)</script><img src=x onerror=alert(1)>\"'&\u202e";

@@ -709,6 +709,14 @@ public static class Rfc2047
         return sb.ToString();
     }
 
+    // The whole text, white space included, as UTF-8 encoded words: they read back as the text and none is longer than 75 characters.
+    internal static string EncodeWhole(string text)
+    {
+        var sb = new StringBuilder(text.Length * 2);
+        AppendWords(sb, text, MailEncoding.Utf8, null);
+        return sb.ToString();
+    }
+
     private static bool IsBlank(char c) => c is ' ' or '	';
 
     private static int TokenEnd(string text, int start)

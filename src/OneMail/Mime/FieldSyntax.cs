@@ -50,7 +50,8 @@ internal static class FieldSyntax
 
         List<string> pieces = SplitParameters(given);
         string type = pieces[0].Trim(' ', '\t');
-        if (!IsMediaType(type))
+        // RFC 6838 §4.2 limits each half to 127 characters; a longer one could not be folded either.
+        if (!IsMediaType(type) || type.Length > 255)
         {
             return Default;
         }
